@@ -695,6 +695,32 @@ def test_clean_attachment_requires_committed_object_and_grant_evidence(file_clin
         """),
             {"id": finalize_attempt},
         ).one() == ("COMMITTED", identity, WHOLE, DIGEST, None, None)
+    other_attachment = _upload_start(fixture)
+    _upload_complete(fixture, other_attachment)
+    before = _snapshot(fixture)
+    with (
+        pytest.raises(DBAPIError) as rejected,
+        fixture.clinic.migration.begin() as connection,
+    ):
+        _update(
+            connection,
+            "attachments",
+            other_attachment,
+            {
+                "state": "CLEAN",
+                "revision": 5,
+                "private_object_id": identity,
+                "finalized_at": datetime.now(UTC),
+                "detected_mime": "application/pdf",
+                "scan_outcome": "CLEAN",
+                "scan_engine": "synthetic",
+                "scan_engine_version": "synthetic-v1",
+                "scan_source_digest": WHOLE,
+            },
+        )
+    assert rejected.value.orig.sqlstate == "23503"
+    assert rejected.value.orig.diag.constraint_name == "attachment_committed_object_fk"
+    assert _snapshot(fixture) == before
     grant = _grant_fields(
         fixture,
         resource_kind="ATTACHMENT",
