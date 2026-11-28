@@ -121,7 +121,7 @@ def github_context(env: dict[str, str]) -> dict:
     """Bind every receipt to the actual checked-out workflow run and PR merge."""
     event = _require(env, "GITHUB_EVENT_NAME", r"(push|pull_request|workflow_dispatch)")
     ref = _require(
-        env, "GITHUB_REF", r"refs/(heads/[A-Za-z0-9._/-]+|pull/[1-9][0-9]*/merge)"
+        env, "GITHUB_REF", r"refs/(heads/[A-Za-z0-9._/&-]+|pull/[1-9][0-9]*/merge)"
     )
     sha = _require(env, "GITHUB_SHA", r"[0-9a-f]{40}")
     run_id = _require(env, "GITHUB_RUN_ID", r"[1-9][0-9]*")
@@ -152,8 +152,8 @@ def github_context(env: dict[str, str]) -> dict:
         base = payload.get("base")
         if not isinstance(head, dict) or not isinstance(base, dict):
             raise ValueError("missing pull-request heads")
-        head_ref = _require(env, "GITHUB_HEAD_REF", r"[A-Za-z0-9._/-]+")
-        base_ref = _require(env, "GITHUB_BASE_REF", r"[A-Za-z0-9._/-]+")
+        head_ref = _require(env, "GITHUB_HEAD_REF", r"[A-Za-z0-9._/&-]+")
+        base_ref = _require(env, "GITHUB_BASE_REF", r"[A-Za-z0-9._/&-]+")
         if (
             payload["number"] != int(match.group(1))
             or head.get("ref") != head_ref

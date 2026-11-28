@@ -114,6 +114,24 @@ def test_request_classifies_full_and_exclusive_modes(env):
         assert json.loads(result["matrix"]) == ["standard"]
 
 
+def test_wave4_ampersand_ref_retains_exact_workflow_identity(env):
+    ref = "refs/heads/feature/wave-4-Supporting-Services-&-Integration-Proof"
+    context = {
+        **env,
+        "GITHUB_REF": ref,
+        "GITHUB_WORKFLOW_REF": f"{env['GITHUB_REPOSITORY']}/.github/workflows/foundation.yml@{ref}",
+    }
+    assert acceptance.github_context(context)["ref"] == ref
+    assert (
+        acceptance.validate_request(context)["workflow"]
+        == context["GITHUB_WORKFLOW_REF"]
+    )
+    with pytest.raises(ValueError):
+        acceptance.github_context(
+            {**context, "GITHUB_WORKFLOW_REF": env["GITHUB_WORKFLOW_REF"]}
+        )
+
+
 @pytest.mark.parametrize(
     "diagnostic",
     [
