@@ -62,6 +62,8 @@ on:
           - w3-migration-replay
           - w3-operation-boundaries
           - w3-boundary-security
+          - w4-file-persistence
+          - w4-file-migration
           - compat-us1
           - compat-us2
           - compat-us3

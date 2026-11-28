@@ -254,7 +254,14 @@ def test_denied_routes_preserve_current_persistence_boundary():
             ("doctor_admission_confirmations",),
             ("day_reviews",),
             ("day_review_history",),
+            ("attachments",),
+            ("patient_exports",),
+            ("private_objects",),
+            ("export_artifacts",),
+            ("download_grants",),
+            ("staging_attempts",),
+            ("upload_chunks",),
         }
         assert connection.execute(
             "SELECT version_num FROM public.alembic_version"
-        ).fetchall() == [("0072_b20_worker",)]
+        ).fetchall() == [("0073_d10_files",)]

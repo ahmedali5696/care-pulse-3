@@ -38,6 +38,7 @@ visits = Table(
     Column("recommendation", Text),
     Column("followup_decision", JSONB(none_as_null=True)),
     UniqueConstraint("organization_id", "id"),
+    UniqueConstraint("organization_id", "patient_id", "id"),
     UniqueConstraint("organization_id", "appointment_id"),
     ForeignKeyConstraint(
         ["organization_id", "appointment_id"],

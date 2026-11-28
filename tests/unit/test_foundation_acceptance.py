@@ -145,6 +145,8 @@ def test_request_classifies_full_and_exclusive_modes(env):
         "w3-migration-replay",
         "w3-operation-boundaries",
         "w3-boundary-security",
+        "w4-file-persistence",
+        "w4-file-migration",
     ],
 )
 def test_wave3_diagnostic_remains_isolated_from_full_acceptance(env, diagnostic):
@@ -517,13 +519,13 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
     core = inventory.REPORT_COUNTS["ordinary-db-core"]
     clinical = inventory.REPORT_COUNTS["ordinary-db-clinical"]
     assert not core.keys() & clinical.keys()
-    assert (sum(core.values()), sum(clinical.values())) == (499, 165)
-    assert (len(core), len(clinical)) == (13, 15)
+    assert (sum(core.values()), sum(clinical.values())) == (499, 173)
+    assert (len(core), len(clinical)) == (13, 17)
     assert list(clinical)[:2] == ["w3_boundary_security", "w3_queue_scope"]
     db = core | clinical
     stack = inventory.REPORT_COUNTS["ordinary-stack"]
-    assert (sum(db.values()), sum(stack.values())) == (664, 612)
-    assert (len(db), len(stack)) == (28, 33)
+    assert (sum(db.values()), sum(stack.values())) == (672, 612)
+    assert (len(db), len(stack)) == (30, 33)
     assert db["w3_intake"] == 10
     assert (db["w3_queue_policy"], db["w3_placement_races"]) == (11, 4)
     assert (db["w3_visits"], db["w3_visit_races"], stack["w3_visit_bff"]) == (11, 10, 1)
@@ -550,9 +552,10 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
         db["w3_boundary_security"],
         stack["web-ingress"],
     ) == (1, 4, 4, 3)
-    assert sum(len(counts) for counts in inventory.REPORT_COUNTS.values()) == 68
+    assert (db["w4_file_persistence"], db["w4_file_migration"]) == (6, 2)
+    assert sum(len(counts) for counts in inventory.REPORT_COUNTS.values()) == 70
     assert (
-        sum(sum(counts.values()) for counts in inventory.REPORT_COUNTS.values()) == 1494
+        sum(sum(counts.values()) for counts in inventory.REPORT_COUNTS.values()) == 1502
     )
     assert not db.keys() & stack.keys()
     assert not (

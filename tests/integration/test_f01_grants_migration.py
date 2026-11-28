@@ -367,6 +367,7 @@ def test_f01_populated_0040_cutover_preserves_history_and_rolls_back_each_correc
             "0070_b19_legacy_evidence",
             "0071_b20_staff",
             "0072_b20_worker",
+            "0073_d10_files",
         ]
         assert any(row["disposition"] == "ACTIVE" for row in retained["queue_entries"])
         for revision in revisions:
@@ -469,6 +470,9 @@ def test_f01_populated_0040_cutover_preserves_history_and_rolls_back_each_correc
                                 )
                                 assert replacements[row[:6]] == expected
                                 comparison.rollback()
+                    b20_constraints = current_constraints
+                elif target == "0073_d10_files":
+                    assert b20_constraints <= current_constraints
                 else:
                     assert set(original_constraints) <= current_constraints
                 after = _snapshot(connection)
@@ -488,12 +492,26 @@ def test_f01_populated_0040_cutover_preserves_history_and_rolls_back_each_correc
                     WHERE relnamespace='public'::regnamespace AND relkind='r'
                     ORDER BY relname
                 """)
-            ).all() == [
-                (name, True, True)
-                if name in ("user", "verification")
-                else (name, rls, force)
-                for name, rls, force in original_rls
-            ]
+            ).all() == sorted(
+                [
+                    (name, True, True)
+                    if name in ("user", "verification")
+                    else (name, rls, force)
+                    for name, rls, force in original_rls
+                ]
+                + [
+                    (name, True, True)
+                    for name in (
+                        "attachments",
+                        "patient_exports",
+                        "private_objects",
+                        "export_artifacts",
+                        "download_grants",
+                        "staging_attempts",
+                        "upload_chunks",
+                    )
+                ]
+            )
             assert (
                 connection.scalar(
                     text("""

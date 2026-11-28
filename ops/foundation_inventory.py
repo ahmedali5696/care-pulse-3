@@ -41,6 +41,8 @@ REPORT_COUNTS = {
         "w3_cutoff_races": 10,
         "w3_migration": 1,
         "w3_operation_boundaries": 4,
+        "w4_file_persistence": 6,
+        "w4_file_migration": 2,
     },
     "ordinary-stack": {
         "d06": 19,
@@ -118,6 +120,8 @@ EXPECTED_IDENTITY_DIGESTS = {
     "w3_migration": "68613650895a7c2b16cdf73642888fde1a9a0d51cf74fa433bb3a3d10f7c81bb",
     "w3_operation_boundaries": "9b8d776a906a3ea52355725aecf1d138b2a74223fd66babc6ae01b97942f89f5",
     "w3_boundary_security": "466d49747c1f0958b534c5182cfbe60f6fc196af064d3fa238ad68fc8d098d55",
+    "w4_file_persistence": "b4995a39a834d26b416f3a896261d17bceb2d6d439ef5fcc2047704d33023c44",
+    "w4_file_migration": "de7c22e939d93f0336b5ba35cb9767647e9237ed99711a70bad45f8b5df28e60",
     "w3_reconciliation_bff": "f331363b67f757be4160105d5649e56ff292a0b7128aa450302ee39816319e7c",
     "d06": "67c96d46ec3790d9b4ac545cc5255e9507d0606997e9e4205e501453a493d305",
     "b06": "da894800383bf61c614d56f9bc094e0addb63a607d16856085790732646fe02f",
