@@ -18,7 +18,7 @@ from carepulse.identity.receipts import Receipt, insert_tenant_receipt
 from carepulse.notifications.evidence import append_sensitive_audit
 from runtime_identity_fixture import signed_test_transaction
 from sqlalchemy import text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, OperationalError
 from test_appointment_persistence import _patient, _persist_with_status
 from test_patients import patient_backend as patient_backend  # noqa: PLC0414
 from test_pricing import _fresh_receptionist_session, _owner_changes_manager
@@ -1163,6 +1163,27 @@ def test_actual_roles_and_current_signed_purposes_cannot_reach_file_metadata(
         uploader_id=UUID(fixture.foreign.staff_id),
     )
     before = _snapshot(fixture)
+    with clinic.migration.connect() as connection:
+        assert (
+            connection.scalar(
+                text(
+                    "SELECT rolcanlogin FROM pg_roles WHERE rolname='carepulse_runtime'"
+                )
+            )
+            is False
+        )
+    legacy = role_engine("carepulse_runtime")
+    try:
+        with pytest.raises(OperationalError) as denied, legacy.connect():
+            pytest.fail("Retired runtime login unexpectedly succeeded")
+        if denied.value.orig.sqlstate is not None:
+            assert denied.value.orig.sqlstate == "28000"
+        else:
+            assert 'role "carepulse_runtime" is not permitted to log in' in str(
+                denied.value.orig
+            )
+    finally:
+        legacy.dispose()
     for role in (
         "carepulse_api",
         "carepulse_web",
@@ -1170,7 +1191,6 @@ def test_actual_roles_and_current_signed_purposes_cannot_reach_file_metadata(
         "carepulse_gate",
         "carepulse_sender",
         "carepulse_operator",
-        "carepulse_runtime",
         "carepulse_auth",
     ):
         engine = role_engine(role)

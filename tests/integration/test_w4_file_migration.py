@@ -39,11 +39,11 @@ LOGINS = (
     "carepulse_web",
     "carepulse_worker",
     "carepulse_gate",
-    "carepulse_runtime",
     "carepulse_operator",
     "carepulse_auth",
     "carepulse_sender",
 )
+CATALOG_ROLES = ("public", "carepulse_runtime", *LOGINS)
 PROJECTIONS = (
     "f01_d10_attachment_metadata",
     "f01_d10_original_scope",
@@ -170,6 +170,14 @@ def _assert_schema(connection):
 
 
 def _assert_catalog_grants(connection):
+    assert (
+        connection.scalar(
+            text(
+                "SELECT NOT rolcanlogin FROM pg_roles WHERE rolname='carepulse_runtime'"
+            )
+        )
+        is True
+    )
     violations = connection.execute(
         text("""
             SELECT role_name,table_name,privilege
@@ -182,7 +190,7 @@ def _assert_catalog_grants(connection):
                   THEN has_any_column_privilege(role_name,'public.'||table_name,privilege)
                   ELSE false END
         """),
-        {"roles": ["public", *LOGINS], "tables": list(TABLES)},
+        {"roles": list(CATALOG_ROLES), "tables": list(TABLES)},
     ).all()
     assert violations == []
     for projection in PROJECTIONS:
@@ -192,7 +200,7 @@ def _assert_catalog_grants(connection):
                 SELECT role_name FROM unnest(CAST(:roles AS text[])) AS role_name
                 WHERE has_function_privilege(role_name,:signature,'EXECUTE')
             """),
-            {"roles": ["public", *LOGINS], "signature": signature},
+            {"roles": list(CATALOG_ROLES), "signature": signature},
         ).all() == ["carepulse_api"]
         assert connection.execute(
             text("""
