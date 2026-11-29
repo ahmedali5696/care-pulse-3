@@ -262,6 +262,9 @@ def test_denied_routes_preserve_current_persistence_boundary():
             ("staging_attempts",),
             ("upload_chunks",),
             ("b21_cleanup_claims",),
+            ("outbox_deliveries",),
+            ("recipient_notifications",),
+            ("tenant_stream_state",),
         }
         assert connection.execute(
             "SELECT version_num FROM public.alembic_version"
