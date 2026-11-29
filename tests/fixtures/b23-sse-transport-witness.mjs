@@ -25,7 +25,7 @@ const frames = new WeakMap();
 http.ServerResponse.prototype.write = function (chunk, ...args) {
   const token = this.req?.headers["x-carepulse-b23-witness"];
   if (typeof token !== "string" || !/^[0-9a-f]{32}$/.test(token)
-      || !String(this.getHeader("content-type")).startsWith("text/event-stream")
+      || this.req?.url?.split("?", 1)[0] !== "/api/events/stream"
       || Buffer.from(chunk).subarray(0, 3).toString() !== "id:") {
     return originalWrite.call(this, chunk, ...args);
   }
