@@ -60,6 +60,7 @@ Dispatch **Foundation** on the candidate branch with `postgres_diagnostic` set t
 | `w4-export-races` | `test_w4_export_races.py` |
 | `w4-notifications` | `test_w4_notifications.py` |
 | `w4-notification-races` | `test_w4_notification_races.py` |
+| `w4-worker-races` | `test_w4_worker_races.py` |
 
 The diagnostic check uses the same pinned PostgreSQL, migrations, disposable Compose project and synthetic secret lifecycle as Foundation. Use a separate dispatch for each independent database. Check the run's SHA and project ID, pytest counts, and volume and secret cleanup. The log reports the failing phase and test location, plus SQLSTATE or expected and observed blocker PIDs when available. For T041 the diagnostic may additionally report an HTTP status and one allowlisted sanitized error code; arbitrary exception text, query text, parameters, test output and parameter IDs are not emitted.
 
@@ -132,6 +133,7 @@ Reviewed the PostgreSQL integration suites, their shared fixtures and the native
 | `test_w3_placement_races.py` | Both commit orders for Routine placement versus ordinary old-head admission, and future QUEUE policy publication versus first applicable QueueDay creation. Held signed transactions, observed PostgreSQL blockers, domain-row NOWAIT witnesses and committed state/receipt invariants. |
 | `test_w3_reconciliation.py`, `test_w3_cutoff_races.py`, `test_w3_day_review.py` | Both manual absence/check-in, actual worker cutoff/check-in and close/check-in commit orders, held transactions and exact PostgreSQL blocker observations; active-claim rollback, zero losing effects, worker replay and partial batch recovery. |
 | `test_w4_notification_races.py` | Actual worker/source transactions, both publication/authority orders, held barriers and observed PostgreSQL blockers, generation reclaim/finish, pending/rollback and snapshot-watermark order; exact zero losing effects. |
+| `test_w4_worker_races.py` | Worker and sender lease reclaim, finish-vs-reclaim and reclaim-vs-finish fencing, rolled-back/lost-ack finish readback, confirmed pre-handoff fence and unknown-SMTP-ack holding, and discovered cutoff vs signed check-in lock serialization in both commit orders. |
 | `test_w4_events_bff.py` | Actual authenticated BFF/API, held pre-emission revocation/reset and native blocked socket write across the authorization interval; fresh proof and destruction before drain, no residual protected bytes. |
 
 Outside these files, the native PostgreSQL adapter test in `apps/web/auth/postgres-adapter.integration.test.ts` races four one-use proof consumers with `Promise.all`. `test_booking.py` and `test_health.py` use held relation locks to exercise bounded rollback or readiness failure. Startup and topology polling observes service readiness.

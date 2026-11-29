@@ -124,6 +124,7 @@ services:
       - database
     volumes:
       - private_files:/srv/private-files
+      - mail_socket:/run/carepulse-mail:ro
     depends_on:
       - db
     environment:
@@ -142,6 +143,14 @@ services:
       CP_FILE_LEASE_SECONDS: ${CP_FILE_LEASE_SECONDS:-}
       CP_FILE_SCAN_TIMEOUT_SECONDS: ${CP_FILE_SCAN_TIMEOUT_SECONDS:-}
       CP_FILE_DISPOSAL_ENABLED: ${CP_FILE_DISPOSAL_ENABLED:-}
+      CP_WORKER_TICK_SECONDS: ${CP_WORKER_TICK_SECONDS:-}
+      CP_WORKER_NOTIFICATION_BATCH_LIMIT: ${CP_WORKER_NOTIFICATION_BATCH_LIMIT:-}
+      CP_WORKER_NOTIFICATION_LEASE_SECONDS: ${CP_WORKER_NOTIFICATION_LEASE_SECONDS:-}
+      CP_WORKER_NOTIFICATION_MAX_ATTEMPTS: ${CP_WORKER_NOTIFICATION_MAX_ATTEMPTS:-}
+      CP_WORKER_NOTIFICATION_RETRY_SECONDS: ${CP_WORKER_NOTIFICATION_RETRY_SECONDS:-}
+      CP_WORKER_CUTOFF_BATCH_LIMIT: ${CP_WORKER_CUTOFF_BATCH_LIMIT:-}
+      CP_WORKER_MAIL_SOCKET_PATH: /run/carepulse-mail/worker.sock
+      CP_WORKER_MAIL_TIMEOUT_SECONDS: ${CP_WORKER_MAIL_TIMEOUT_SECONDS:-}
     secrets:
       - active_policy
       - worker_db_password
@@ -163,6 +172,9 @@ services:
     networks:
       - application
       - database
+    volumes:
+      - mail_socket:/run/carepulse-mail
+    command: ["--serve-worker"]
     depends_on:
       - db
     environment:
@@ -183,6 +195,7 @@ services:
       CP_DELIVERY_ATTEMPT_TIMEOUT_SECONDS: ${CP_DELIVERY_ATTEMPT_TIMEOUT_SECONDS:?Set synthetic attempt bound}
       CP_DELIVERY_MAX_ATTEMPTS: ${CP_DELIVERY_MAX_ATTEMPTS:?Set synthetic retry limit}
       CP_DELIVERY_RETRY_SECONDS: ${CP_DELIVERY_RETRY_SECONDS:?Set synthetic retry delay}
+      CP_SENDER_TENANT_BATCH_LIMIT: ${CP_SENDER_TENANT_BATCH_LIMIT:?Set synthetic sender tenant batch limit}
       CP_DELIVERY_PRIVATE_KEY_FILE: /run/secrets/delivery_private_key
       CP_DELIVERY_PRIVATE_KEY_FILES: ${CP_DELIVERY_PRIVATE_KEY_FILES:?Set sender key-id path mappings}
     secrets:
@@ -287,6 +300,7 @@ networks:
 volumes:
   db_data:
   private_files:
+  mail_socket:
 
 secrets:
   postgres_password:

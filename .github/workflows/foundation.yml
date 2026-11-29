@@ -69,6 +69,7 @@ on:
           - w4-export-races
           - w4-notifications
           - w4-notification-races
+          - w4-worker-races
           - compat-us1
           - compat-us2
           - compat-us3
@@ -269,6 +270,7 @@ jobs:
             echo "CP_DELIVERY_ATTEMPT_TIMEOUT_SECONDS=5"
             echo "CP_DELIVERY_MAX_ATTEMPTS=3"
             echo "CP_DELIVERY_RETRY_SECONDS=2"
+            echo "CP_SENDER_TENANT_BATCH_LIMIT=16"
             echo "CP_SERVICE_KEY_SOURCE_FILE=$RUNNER_TEMP/foundation-ci-private/service-key"
             echo "CP_AUTH_SECRET_SOURCE_FILE=$RUNNER_TEMP/foundation-ci-private/auth-secret"
             echo "CP_FILE_ENCRYPTION_KEY_SOURCE_FILE=$RUNNER_TEMP/foundation-ci-private/file-key"

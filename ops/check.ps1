@@ -111,11 +111,11 @@ images = re.findall(r'^\s*(?:FROM|image:)\s+(\S+)', Path('compose.yaml').read_te
 require(images == ['postgres:17.11-bookworm@sha256:858bb5e98eed02eb8cafbcdc007f9a65d1b613972028944a8ec2133ccaf80d27','axllent/mailpit:v1.31.6@sha256:23fe39e81bde596a918000b3135c0f85dc8bb4c9ea6be274b051143f3e300387','clamav/clamav:1.5.4-debian13-slim@sha256:d7ede3cefeaf3b8a72ebcdee849d13f504bbca3f3b3cfade5bc7b6ee06a4f62c'], 'compose.yaml approved image references')
 # Fingerprint whole files so added commands cannot evade line-prefix checks.
 approved_bootstrap_files = {
-    '.github/workflows/foundation.yml': '5dae33d8b5d18f005c57a0482970aa766e59fa3cf3ffc527a7adcfaef640ec29',
+    '.github/workflows/foundation.yml': 'f90caaa75f8cc804ee8aa701f377f8b10ddaed64c6ed496aa174a7dd1d97e59b',
     '.github/workflows/fast-feedback.yml': '814f40f9f2a09d6337e5d4e14f1d4851e88301e64c1f28d5e538d3549dccce8b',
-    'compose.yaml': '9fa05dcb722f5d98a3f9d05f9bde25897b6a89edefb0c288e3e350dd043b12f9',
+    'compose.yaml': '665c010860fdb5b0d4786e336cdaba041baa97208c0c4806f0f88ecb62677770',
     'compose.compat.yaml': 'b5db3597e5b57d9cde63858cd66960950a37eca35b546619ee7e5fc962d8ddf2',
-    'apps/api/Dockerfile': '79f49406907612274faec51ee2c40608d7a46f0ffa07cbc64b4d871bfe740d23',
+    'apps/api/Dockerfile': '2a38d64083600e9c14f1395131d2da3674aa187c54bbc442e7970091c70d83cb',
     'apps/web/Dockerfile': 'f4c68d5acdb939573661e8d79b1e08c901fa54cf87993464942eedab8f8df93b',
     'tests/fixtures/b22-pdf-qa-lock.txt': '8233e1dfe14cb79af5d78890d618b95d27d8126821768280c28b112586cf73a1',
 }
@@ -416,6 +416,9 @@ print('PASS approved signed Owner, Receptionist and recovery routes')
             foreach ($suite in @('tests/integration/test_w4_notifications.py', 'tests/integration/test_w4_notification_races.py', 'tests/integration/test_w4_events_bff.py', 'tests/fixtures/b23-sse-transport-witness.mjs')) {
                 if (-not (Test-Path -LiteralPath $suite -PathType Leaf)) { throw "Missing required B-23 verification: $suite" }
             }
+            foreach ($suite in @('tests/unit/test_w4_worker.py', 'tests/integration/test_w4_worker.py', 'tests/integration/test_w4_worker_races.py')) {
+                if (-not (Test-Path -LiteralPath $suite -PathType Leaf)) { throw "Missing required B-25 verification: $suite" }
+            }
             # Linux CI retains the accepted Bash probes; PowerShell checks their exit immediately.
             $integration = @'
 set -euo pipefail
@@ -497,6 +500,7 @@ if [ "$1" = integration-diagnostic ]; then
     w4-export-races) focused_target='tests/integration/test_w4_export_races.py' ;;
     w4-notifications) focused_target='tests/integration/test_w4_notifications.py' ;;
     w4-notification-races) focused_target='tests/integration/test_w4_notification_races.py' ;;
+    w4-worker-races) focused_target='tests/integration/test_w4_worker_races.py' ;;
     *) echo 'FAIL unapproved PostgreSQL diagnostic selection'; exit 1 ;;
   esac
   printf 'Focused PostgreSQL diagnostic only: %s (SHA %s, project %s)\n' "$focused_target" "$GITHUB_SHA" "$CP_CI_PROJECT"
@@ -559,7 +563,7 @@ cleanup() {
         ordinary-stack) export CP_FOUNDATION_COVERAGE=current-head-stack ;;
         historical) export CP_FOUNDATION_COVERAGE=immutable-0040-selected-nodes-on-isolated-postgres ;;
       esac
-      export CP_FOUNDATION_CANDIDATE_SCHEMA=0078_b23_stream
+      export CP_FOUNDATION_CANDIDATE_SCHEMA=0079_b25_worker
       export CP_FOUNDATION_HISTORICAL_SHA=6cf2973c07f6e0ef2d8040d1eb3c235fd1598df7
       export CP_FOUNDATION_HISTORICAL_SCHEMA=0040_t173_numeric_money
       export CP_FOUNDATION_VERIFIED_TESTS="$foundation_tests" CP_FOUNDATION_LANE="$foundation_lane"
@@ -706,7 +710,7 @@ if [ -n "$focused_target" ]; then
   case "$focused_target" in
     tests/integration/test_w3_cutoff_races.py) worker_fixture_args=(-v "$CP_WORKER_DB_PASSWORD_SOURCE_FILE:/run/secrets/worker_db_password:ro" -v "$CP_OPERATOR_SECRET_FILE:/run/secrets/operator_password:ro") ;;
     tests/integration/test_w3_migration.py) worker_fixture_args=(-v "$CP_DB_PASSWORD_FILE:/run/secrets/postgres_password:ro") ;;
-    tests/integration/test_w4_file_persistence.py|tests/integration/test_w4_file_migration.py|tests/integration/test_w4_file_races.py|tests/integration/test_w4_exports.py|tests/integration/test_w4_export_races.py|tests/integration/test_w4_notifications.py|tests/integration/test_w4_notification_races.py)
+    tests/integration/test_w4_file_persistence.py|tests/integration/test_w4_file_migration.py|tests/integration/test_w4_file_races.py|tests/integration/test_w4_exports.py|tests/integration/test_w4_export_races.py|tests/integration/test_w4_notifications.py|tests/integration/test_w4_notification_races.py|tests/integration/test_w4_worker_races.py)
       worker_fixture_args=(-v "$CP_DB_PASSWORD_FILE:/run/secrets/postgres_password:ro"
         -v "$CP_AUTH_DB_PASSWORD_SOURCE_FILE:/run/secrets/auth_db_password:ro"
         -v "$CP_OPERATOR_SECRET_FILE:/run/secrets/operator_password:ro"
@@ -1021,7 +1025,7 @@ fi
 upgrade_head
 seed_identity_policy
 if [ "$foundation_full" = true ]; then
-  if ! test "$(docker compose exec -T db psql --no-psqlrc -At -U carepulse_bootstrap -d carepulse -c 'SELECT version_num FROM public.alembic_version')" = 0078_b23_stream; then
+  if ! test "$(docker compose exec -T db psql --no-psqlrc -At -U carepulse_bootstrap -d carepulse -c 'SELECT version_num FROM public.alembic_version')" = 0079_b25_worker; then
     echo 'FAIL ordinary current schema verification'; exit 1
   fi
   echo 'PASS ordinary current schema verification'
@@ -1092,7 +1096,7 @@ if [ "$foundation_db_lane" = true ] || { [ "$foundation_lane" = standard ] && [ 
   done
 fi
 if [ "$foundation_lane" = ordinary-db-clinical ] || { [ "$foundation_lane" = standard ] && [ "${CP_B04_SPIKE:-false}" = false ] && [ "${CP_T133_MODE:-false}" = false ] && [ -z "${CP_T133_SHA:-}" ]; }; then
-  for suite in w4_file_persistence w4_file_migration w4_file_races w4_exports w4_export_races w4_notifications w4_notification_races; do
+  for suite in w4_file_persistence w4_file_migration w4_file_races w4_exports w4_export_races w4_notifications w4_notification_races w4_worker_races; do
     docker compose --profile test run --rm --no-deps "${identity_fixture_args[@]}" \
       -e CP_CI_PROJECT="$CP_CI_PROJECT" -e CP_COMPOSE_CONFIG_PATH=/tmp/foundation-compose.json \
       -v "$private/foundation-results:/tmp/foundation-results:rw" \
@@ -1827,6 +1831,84 @@ cat "$private/mail-denial.log" >> "$private/denials.log"
 if [ "$code" -eq 0 ] || [ "$code" -eq 124 ]; then echo 'FAIL missing Mailpit did not fail bounded smoke'; exit 1; fi
 docker compose --profile mail start mail
 health_case healthy tests/integration/test_health.py::test_running_service_state
+if [ "${CP_B04_SPIKE:-false}" = false ] && [ "${CP_T133_MODE:-false}" = false ] && [ -z "${CP_T133_SHA:-}" ]; then
+  export CP_MAIL_ENABLED=true
+  export CP_WORKER_TICK_SECONDS=1 CP_WORKER_NOTIFICATION_BATCH_LIMIT=16 CP_WORKER_NOTIFICATION_LEASE_SECONDS=30
+  export CP_WORKER_NOTIFICATION_MAX_ATTEMPTS=3 CP_WORKER_NOTIFICATION_RETRY_SECONDS=1
+  export CP_WORKER_CUTOFF_BATCH_LIMIT=16 CP_WORKER_MAIL_TIMEOUT_SECONDS=2
+  docker compose --profile sender up -d --no-build --no-deps --force-recreate sender
+  for attempt in $(seq 1 25); do
+    if docker compose --profile sender exec -T sender test -S /run/carepulse-mail/worker.sock; then break; fi
+    if [ "$attempt" = 25 ]; then echo 'FAIL bounded B-25 sender socket startup'; exit 1; fi
+    sleep 1
+  done
+  docker compose up -d --no-build --no-deps --force-recreate worker
+  worker_state 0
+  b25_test_args=("${identity_fixture_args[@]}"
+    -e CI=true -e CP_CI_PROJECT="$CP_CI_PROJECT" -e COMPOSE_PROJECT_NAME="$CP_CI_PROJECT"
+    -e CP_COMPOSE_CONFIG_PATH=/tmp/foundation-compose.json
+    -e CP_SIGNING_KEY_ID -e CP_INTERNAL_API_URL
+    -e CP_DELIVERY_KEY_ID -e CP_DELIVERY_PUBLIC_KEY_FILE=/run/secrets/delivery_public_key
+    -e CP_WORKER_MAIL_SOCKET_PATH=/run/carepulse-mail/worker.sock
+    -v "$private/foundation-results:/tmp/foundation-results:rw"
+    -v "$private/compose.json:/tmp/foundation-compose.json:ro"
+    -v "${COMPOSE_PROJECT_NAME}_mail_socket:/run/carepulse-mail:ro"
+    -v "$CP_DB_PASSWORD_FILE:/run/secrets/postgres_password:ro"
+    -v "$CP_RUNTIME_DB_PASSWORD_FILE:/run/secrets/runtime_db_password:ro"
+    -v "$CP_MIGRATION_SECRET_FILE:/run/secrets/migration_password:ro"
+    -v "$CP_OPERATOR_SECRET_FILE:/run/secrets/operator_password:ro"
+    -v "$CP_SERVICE_KEY_SOURCE_FILE:/run/secrets/service_key:ro"
+    -v "$CP_DELIVERY_PUBLIC_KEY_SOURCE_FILE:/run/secrets/delivery_public_key:ro"
+    -v "$CP_FILE_ENCRYPTION_KEY_SOURCE_FILE:/run/secrets/file_encryption_key:ro"
+    -v "$CP_WORKER_DB_PASSWORD_SOURCE_FILE:/run/secrets/worker_db_password:ro"
+    -v "$CP_AUTH_DB_PASSWORD_SOURCE_FILE:/run/secrets/auth_db_password:ro"
+    -v "$CP_WEB_DB_PASSWORD_SOURCE_FILE:/run/secrets/web_db_password:ro")
+  docker compose --profile test run --rm --no-deps -T "${b25_test_args[@]}" \
+    test python -m pytest -q -ra --tb=short -p no:cacheprovider \
+    --junitxml=/tmp/foundation-results/w4_worker_compose.xml \
+    tests/integration/test_w4_worker.py -k compose | tee "$private/w4_worker_compose.log"
+  if grep -Eq '[0-9]+ skipped|no tests ran' "$private/w4_worker_compose.log"; then
+    echo 'FAIL mandatory B-25 Compose worker evidence skipped'; exit 1
+  fi
+  docker compose --profile sender stop sender
+  worker_state 1
+  docker compose --profile sender run --rm --no-deps -T --entrypoint python \
+    "${identity_fixture_args[@]}" \
+    -e CI=true -e CP_CI_PROJECT="$CP_CI_PROJECT" -e COMPOSE_PROJECT_NAME="$CP_CI_PROJECT" \
+    -e CP_COMPOSE_CONFIG_PATH=/tmp/foundation-compose.json \
+    -e CP_SIGNING_KEY_ID -e CP_INTERNAL_API_URL \
+    -e CP_DELIVERY_KEY_ID -e CP_DELIVERY_PUBLIC_KEY_FILE=/run/secrets/delivery_public_key \
+    -v "$PWD/tests:/srv/tests:ro" \
+    -v "$private/foundation-results:/tmp/foundation-results:rw" \
+    -v "$private/compose.json:/tmp/foundation-compose.json:ro" \
+    -v "$CP_DB_PASSWORD_FILE:/run/secrets/postgres_password:ro" \
+    -v "$CP_RUNTIME_DB_PASSWORD_FILE:/run/secrets/runtime_db_password:ro" \
+    -v "$CP_MIGRATION_SECRET_FILE:/run/secrets/migration_password:ro" \
+    -v "$CP_OPERATOR_SECRET_FILE:/run/secrets/operator_password:ro" \
+    -v "$CP_WEB_DB_PASSWORD_SOURCE_FILE:/run/secrets/web_db_password:ro" \
+    -v "$CP_WORKER_DB_PASSWORD_SOURCE_FILE:/run/secrets/worker_db_password:ro" \
+    -v "$CP_AUTH_DB_PASSWORD_SOURCE_FILE:/run/secrets/auth_db_password:ro" \
+    -v "$CP_SENDER_DB_PASSWORD_SOURCE_FILE:/run/secrets/sender_password:ro" \
+    -v "$CP_SERVICE_KEY_SOURCE_FILE:/run/secrets/service_key:ro" \
+    -v "$CP_DELIVERY_PUBLIC_KEY_SOURCE_FILE:/run/secrets/delivery_public_key:ro" \
+    -v "$CP_FILE_ENCRYPTION_KEY_SOURCE_FILE:/run/secrets/file_encryption_key:ro" \
+    sender -m pytest -q -ra --tb=short -p no:cacheprovider \
+    --junitxml=/tmp/foundation-results/w4_worker.xml \
+    tests/integration/test_w4_worker.py -k 'not compose' | tee "$private/w4_worker.log"
+  if grep -Eq '[0-9]+ skipped|no tests ran' "$private/w4_worker.log"; then
+    echo 'FAIL mandatory B-25 worker evidence skipped'; exit 1
+  fi
+  docker compose --profile sender --profile mail logs --no-color web api worker sender mail > "$private/b25-runtime-logs"
+  if grep -aF -f "$private/canaries" "$private/b25-runtime-logs" "$private/w4_worker_compose.log" "$private/w4_worker.log" "$private/foundation-results/w4_worker_compose.xml" "$private/foundation-results/w4_worker.xml" > /dev/null; then
+    echo 'FAIL synthetic key in B-25 logs/reports'; exit 1
+  else
+    code=$?; if [ "$code" -ne 1 ]; then echo 'FAIL B-25 runtime-log scan error'; exit 1; fi
+  fi
+  export CP_MAIL_ENABLED=false
+  unset CP_WORKER_TICK_SECONDS CP_WORKER_NOTIFICATION_BATCH_LIMIT CP_WORKER_NOTIFICATION_LEASE_SECONDS CP_WORKER_NOTIFICATION_MAX_ATTEMPTS CP_WORKER_NOTIFICATION_RETRY_SECONDS CP_WORKER_CUTOFF_BATCH_LIMIT CP_WORKER_MAIL_TIMEOUT_SECONDS
+  docker compose up -d --no-build --no-deps --force-recreate worker
+  worker_state 0
+fi
 docker compose logs --no-color web api worker > "$private/runtime-logs"
 if grep -aF -f "$private/canaries" "$private/runtime-logs" "$private/denials.log" > /dev/null; then
   echo 'FAIL synthetic key in runtime/denial logs'; exit 1

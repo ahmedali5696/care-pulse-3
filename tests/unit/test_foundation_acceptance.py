@@ -542,13 +542,13 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
     core = inventory.REPORT_COUNTS["ordinary-db-core"]
     clinical = inventory.REPORT_COUNTS["ordinary-db-clinical"]
     assert not core.keys() & clinical.keys()
-    assert (sum(core.values()), sum(clinical.values())) == (499, 294)
-    assert (len(core), len(clinical)) == (13, 22)
+    assert (sum(core.values()), sum(clinical.values())) == (499, 301)
+    assert (len(core), len(clinical)) == (13, 23)
     assert list(clinical)[:2] == ["w3_boundary_security", "w3_queue_scope"]
     db = core | clinical
     stack = inventory.REPORT_COUNTS["ordinary-stack"]
-    assert (sum(db.values()), sum(stack.values())) == (793, 641)
-    assert (len(db), len(stack)) == (35, 41)
+    assert (sum(db.values()), sum(stack.values())) == (800, 646)
+    assert (len(db), len(stack)) == (36, 43)
     assert db["w3_intake"] == 10
     assert (db["w3_queue_policy"], db["w3_placement_races"]) == (11, 4)
     assert (db["w3_visits"], db["w3_visit_races"], stack["w3_visit_bff"]) == (11, 10, 1)
@@ -595,9 +595,14 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
         stack["w4_events_reset"],
         stack["secrets"],
     ) == (4, 7, 1, 41)
-    assert sum(len(counts) for counts in inventory.REPORT_COUNTS.values()) == 83
     assert (
-        sum(sum(counts.values()) for counts in inventory.REPORT_COUNTS.values()) == 1652
+        db["w4_worker_races"],
+        stack["w4_worker_compose"],
+        stack["w4_worker"],
+    ) == (7, 1, 4)
+    assert sum(len(counts) for counts in inventory.REPORT_COUNTS.values()) == 86
+    assert (
+        sum(sum(counts.values()) for counts in inventory.REPORT_COUNTS.values()) == 1664
     )
     assert not db.keys() & stack.keys()
     assert not (

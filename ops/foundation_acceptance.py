@@ -14,7 +14,7 @@ from ops import foundation_inventory as inventory
 HISTORICAL_SHA = "6cf2973c07f6e0ef2d8040d1eb3c235fd1598df7"
 SOURCE_SCHEMA = "0040_t173_numeric_money"
 CANDIDATE_SCHEMA = "0046_f01_audit_integrity"
-ORDINARY_SCHEMA = "0078_b23_stream"
+ORDINARY_SCHEMA = "0079_b25_worker"
 RECEIPT_FILE = "foundation-full-receipt.json"
 EXPECTED_COVERAGE = {
     "ordinary-db-core": "current-head-db-core",
@@ -89,6 +89,7 @@ DIAGNOSTICS = {
     "w4-export-races",
     "w4-notifications",
     "w4-notification-races",
+    "w4-worker-races",
     "compat-us1",
     "compat-us2",
     "compat-us3",

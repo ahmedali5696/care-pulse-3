@@ -477,6 +477,7 @@ def _published_hashes():
             "0076_b22_exports",
             "0077_b23_notifications",
             "0078_b23_stream",
+            "0079_b25_worker",
         )
     }
 

@@ -255,6 +255,9 @@ delivery_jobs = Table(
     Column("claimed_at", DateTime(timezone=True)),
     Column("lease_expires_at", DateTime(timezone=True)),
     Column("last_outcome", String),
+    Column("handoff_owner", UUID(as_uuid=True)),
+    Column("handoff_generation", BigInteger),
+    Column("handoff_fenced_at", DateTime(timezone=True)),
     Column(
         "created_at",
         DateTime(timezone=True),

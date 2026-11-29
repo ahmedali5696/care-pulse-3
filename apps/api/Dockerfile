@@ -32,6 +32,9 @@ COPY apps/web/package.json apps/web/package.json
 RUN pnpm install --frozen-lockfile
 
 FROM python-base AS worker
+USER root
+RUN mkdir -p -m 0700 /run/carepulse-mail && chown 65532:65532 /run/carepulse-mail
+USER 65532:65532
 COPY --from=mail-node /usr/local/bin/node /usr/local/bin/node
 COPY --from=mail-node /workspace/node_modules/.pnpm/nodemailer@10.1.7/node_modules/nodemailer /srv/apps/web/mail/node_modules/nodemailer
 COPY --chown=65532:65532 apps/web/mail/config.ts apps/web/mail/transport.ts apps/web/mail/templates.ts apps/web/mail/delivery-material.ts apps/web/mail/send-job.ts /srv/apps/web/mail/

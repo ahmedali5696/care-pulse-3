@@ -135,6 +135,110 @@ class FileRuntimeSettings:
     disposal_enabled: bool
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class WorkerNotificationSettings:
+    batch_limit: int
+    lease_seconds: int
+    max_attempts: int
+    retry_seconds: int
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class WorkerCutoffSettings:
+    batch_limit: int
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class WorkerMailSettings:
+    socket_path: Path
+    timeout_seconds: int
+
+
+def _positive_bounded(
+    name: str, *, minimum: int = 1, maximum: int = _MAX_POLICY_INTEGER
+) -> int:
+    value = _positive_seconds(name)
+    if not minimum <= value <= maximum:
+        raise ConfigError(f"Invalid {name}")
+    return value
+
+
+def worker_tick_seconds(config: ServiceConfig) -> int | None:
+    if config.db_user != "carepulse_worker":
+        raise ConfigError("Invalid worker runtime identity")
+    raw = os.environ.get("CP_WORKER_TICK_SECONDS", "")
+    if raw == "":
+        return None
+    return _positive_bounded("CP_WORKER_TICK_SECONDS", maximum=60)
+
+
+def worker_notification_settings(
+    config: ServiceConfig,
+) -> WorkerNotificationSettings:
+    """Explicit bounded notification-scheduling policy required for worker dispatch."""
+    if config.db_user != "carepulse_worker":
+        raise ConfigError("Invalid worker runtime identity")
+    return WorkerNotificationSettings(
+        batch_limit=_positive_bounded(
+            "CP_WORKER_NOTIFICATION_BATCH_LIMIT", maximum=1000
+        ),
+        lease_seconds=_positive_bounded(
+            "CP_WORKER_NOTIFICATION_LEASE_SECONDS", maximum=86_400
+        ),
+        max_attempts=_positive_bounded(
+            "CP_WORKER_NOTIFICATION_MAX_ATTEMPTS", maximum=100
+        ),
+        retry_seconds=_positive_bounded(
+            "CP_WORKER_NOTIFICATION_RETRY_SECONDS", maximum=86_400
+        ),
+    )
+
+
+def worker_cutoff_settings(config: ServiceConfig) -> WorkerCutoffSettings:
+    """Explicit bounded cutoff-discovery policy required for worker selection."""
+    if config.db_user != "carepulse_worker":
+        raise ConfigError("Invalid worker runtime identity")
+    return WorkerCutoffSettings(
+        batch_limit=_positive_bounded("CP_WORKER_CUTOFF_BATCH_LIMIT", maximum=1000)
+    )
+
+
+def worker_mail_settings(config: ServiceConfig) -> WorkerMailSettings:
+    """Private Unix-socket polling settings when worker mail scheduling is enabled."""
+    if config.db_user != "carepulse_worker" or not config.mail_enabled:
+        raise ConfigError("Worker mail scheduling unavailable")
+    socket_path = Path(_required_path("CP_WORKER_MAIL_SOCKET_PATH"))
+    if (
+        not socket_path.is_absolute()
+        or ".." in socket_path.parts
+        or socket_path.is_symlink()
+    ):
+        raise ConfigError("Invalid CP_WORKER_MAIL_SOCKET_PATH")
+    timeout = _positive_bounded("CP_WORKER_MAIL_TIMEOUT_SECONDS", maximum=5)
+    return WorkerMailSettings(socket_path=socket_path, timeout_seconds=timeout)
+
+
+def validate_worker_readiness_config(config: ServiceConfig) -> None:
+    """Reject partial or malformed worker scheduler policy while permitting disabled capabilities."""
+    if config.db_user != "carepulse_worker":
+        raise ConfigError("Invalid worker runtime identity")
+    worker_tick_seconds(config)
+    notification_keys = (
+        "CP_WORKER_NOTIFICATION_BATCH_LIMIT",
+        "CP_WORKER_NOTIFICATION_LEASE_SECONDS",
+        "CP_WORKER_NOTIFICATION_MAX_ATTEMPTS",
+        "CP_WORKER_NOTIFICATION_RETRY_SECONDS",
+    )
+    if any(os.environ.get(key, "") != "" for key in notification_keys):
+        worker_notification_settings(config)
+    if os.environ.get("CP_WORKER_CUTOFF_BATCH_LIMIT", "") != "":
+        worker_cutoff_settings(config)
+    if config.mail_enabled:
+        worker_mail_settings(config)
+    elif os.environ.get("CP_WORKER_MAIL_TIMEOUT_SECONDS", "") != "":
+        _positive_bounded("CP_WORKER_MAIL_TIMEOUT_SECONDS", maximum=5)
+
+
 def file_policy_digest(policy: SecurityPolicy) -> str:
     fields = asdict(policy.file_policy)
     for name in ("allowed_classes", "allowed_extensions", "allowed_mime_types"):

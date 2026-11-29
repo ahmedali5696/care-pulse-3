@@ -373,6 +373,7 @@ def test_f01_populated_0040_cutover_preserves_history_and_rolls_back_each_correc
             "0076_b22_exports",
             "0077_b23_notifications",
             "0078_b23_stream",
+            "0079_b25_worker",
         ]
         assert any(row["disposition"] == "ACTIVE" for row in retained["queue_entries"])
         for revision in revisions:
@@ -513,6 +514,9 @@ def test_f01_populated_0040_cutover_preserves_history_and_rolls_back_each_correc
                     b23_constraints = current_constraints
                 elif target == "0078_b23_stream":
                     assert b23_constraints <= current_constraints
+                    b23_stream_constraints = current_constraints
+                elif target == "0079_b25_worker":
+                    assert b23_stream_constraints <= current_constraints
                 else:
                     assert set(original_constraints) <= current_constraints
                 after = _snapshot(connection)
@@ -564,7 +568,27 @@ def test_f01_populated_0040_cutover_preserves_history_and_rolls_back_each_correc
                    AND NOT has_table_privilege('carepulse_api','public.clinical_revisions','INSERT')
                    AND NOT has_table_privilege('carepulse_runtime','public.idempotency_receipts','INSERT')
                    AND NOT has_column_privilege('carepulse_api','public.delivery_jobs','claim_owner','SELECT')
+                   AND NOT has_column_privilege('carepulse_api','public.delivery_jobs','handoff_owner','SELECT')
                    AND has_column_privilege('carepulse_sender','public.delivery_jobs','claim_owner','SELECT')
+                   AND has_column_privilege('carepulse_sender','public.delivery_jobs','handoff_owner','SELECT')
+                   AND (SELECT prosecdef AND proowner = 'carepulse_migration'::regrole
+                        FROM pg_proc WHERE oid = 'public.f01_b25_cutoff_selections(uuid,date,integer)'::regprocedure)
+                   AND has_function_privilege('carepulse_worker','public.f01_b25_cutoff_selections(uuid,date,integer)','EXECUTE')
+                   AND NOT EXISTS (
+                       SELECT 1 FROM unnest(ARRAY['public','carepulse_runtime','carepulse_gate',
+                           'carepulse_web','carepulse_api','carepulse_operator','carepulse_sender',
+                           'carepulse_auth','carepulse_identity_owner']) AS role_name
+                       WHERE has_function_privilege(role_name,'public.f01_b25_cutoff_selections(uuid,date,integer)','EXECUTE')
+                   )
+                   AND (SELECT prosecdef AND proowner = 'carepulse_migration'::regrole
+                        FROM pg_proc WHERE oid = 'public.f01_b25_sender_tenants(uuid,integer)'::regprocedure)
+                   AND has_function_privilege('carepulse_sender','public.f01_b25_sender_tenants(uuid,integer)','EXECUTE')
+                   AND NOT EXISTS (
+                       SELECT 1 FROM unnest(ARRAY['public','carepulse_runtime','carepulse_gate',
+                           'carepulse_web','carepulse_api','carepulse_operator','carepulse_worker',
+                           'carepulse_auth','carepulse_identity_owner']) AS role_name
+                       WHERE has_function_privilege(role_name,'public.f01_b25_sender_tenants(uuid,integer)','EXECUTE')
+                   )
                    AND (SELECT prosecdef AND proowner = 'carepulse_migration'::regrole
                         FROM pg_proc WHERE oid = 'public.f01_intake_key_conflict()'::regprocedure)
                    AND has_function_privilege('carepulse_api','public.f01_intake_key_conflict()','EXECUTE')
