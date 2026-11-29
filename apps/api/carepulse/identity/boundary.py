@@ -5,7 +5,7 @@ from hashlib import sha256
 from hmac import compare_digest, new
 from re import Pattern
 from time import time_ns
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote
 
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -19,6 +19,13 @@ from carepulse.compat.admission import (
     is_compat_enabled,
     release_invocation_permit,
 )
+from carepulse.config import (
+    ConfigError,
+    file_policy_digest,
+    file_runtime_settings,
+    load_config,
+)
+from carepulse.files.storage import PrivateStorage
 from carepulse.identity.contracts import ContractError, error_response
 from carepulse.identity.runtime_identity import RegisteredRequest, current_request
 from carepulse.identity.signing import (
@@ -111,6 +118,12 @@ async def _read_body(scope: Scope, receive: Receive) -> bytes:
             raise BoundaryDenied(422)
         body.extend(chunk)
         if not message.get("more_body", False):
+            if (
+                scope.get("path", "").startswith("/v1/attachments/")
+                and declared
+                and int(length) != len(body)
+            ):
+                raise BoundaryDenied(422)
             return bytes(body)
 
 
@@ -206,6 +219,8 @@ class ClosedServiceBoundary:
             return
 
         scope["carepulse.identity"] = envelope
+        if "carepulse.file_config" in scope:
+            scope["carepulse.file_body"] = payload
         # Downstream parsers must process exactly the target HMAC authorized.
         # Reordered duplicate parameters must not reinterpret a signed request.
         scope["query_string"] = envelope.query.encode("ascii")
@@ -233,6 +248,8 @@ class ClosedServiceBoundary:
     ) -> tuple[CanonicalEnvelope, bytes, RegisteredRequest]:
         config = scope["app"].state.service_config
         headers = _signed_headers(scope, config.service_key, config.signing_key_id)
+        if scope["path"].startswith("/v1/attachments/"):
+            _attachment_policy(scope)
         payload = await _read_body(scope, receive)
         envelope = _envelope(scope, headers, payload)
         mac = new(config.service_key.encode(), canonical_payload(envelope), sha256)
@@ -300,3 +317,19 @@ class ClosedServiceBoundary:
     @staticmethod
     async def _deny(status: int, scope: Scope, receive: Receive, send: Send) -> None:
         await error_response(status)(scope, receive, send)
+
+
+def _attachment_policy(scope: Scope) -> None:
+    """Refuse disabled/mismatched file policy before consuming binary resources."""
+    try:
+        config = load_config("api")
+        settings = file_runtime_settings(config)
+        query = parse_qs(
+            canonical_query(scope.get("query_string", b"")), keep_blank_values=True
+        )
+        if query.get("policy_digest") != [file_policy_digest(config.policy)]:
+            raise BoundaryDenied(503)
+        PrivateStorage(settings.root).validate_root()
+        scope["carepulse.file_config"] = config, settings
+    except (ConfigError, ContractError, ValueError, UnicodeError):
+        raise BoundaryDenied(503) from None

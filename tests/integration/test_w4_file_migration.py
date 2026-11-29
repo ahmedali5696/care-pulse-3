@@ -25,6 +25,7 @@ from test_w3_visits import admitted, detail, terminal_body, visit_request
 
 PREDECESSOR = "0072_b20_worker"
 HEAD = "0073_d10_files"
+B21_HEAD = "0074_b21_files"
 TABLES = (
     "attachments",
     "patient_exports",
@@ -48,6 +49,19 @@ PROJECTIONS = (
     "f01_d10_attachment_metadata",
     "f01_d10_original_scope",
     "f01_d10_export_scope",
+)
+B21_API_TABLES = (
+    "attachments",
+    "private_objects",
+    "download_grants",
+    "staging_attempts",
+    "upload_chunks",
+)
+B21_WORKER_FUNCTIONS = (
+    "f01_b21_cleanup_claim(uuid,text,uuid,bigint,uuid,timestamptz,timestamptz)",
+    "f01_b21_cleanup_finish(uuid,text,uuid,bigint,uuid)",
+    "f01_b21_preflight_cleanup_claim(uuid,uuid,bigint,uuid,uuid,timestamptz)",
+    "f01_b21_preflight_cleanup_finish(uuid,uuid,bigint,uuid,uuid)",
 )
 
 
@@ -240,6 +254,117 @@ def _assert_login_denials(connect_as):
             engine.dispose()
 
 
+def _assert_b21_schema(connection):
+    assert _head(connection) == [B21_HEAD]
+    assert connection.execute(
+        text("""
+        SELECT relrowsecurity,relforcerowsecurity FROM pg_class
+        WHERE oid='public.b21_cleanup_claims'::regclass
+    """)
+    ).one() == (True, True)
+    assert connection.execute(
+        text("""
+        SELECT attname,format_type(atttypid,atttypmod),attnotnull
+        FROM pg_attribute WHERE attrelid='public.attachments'::regclass
+        AND attname IN ('reserved_bytes','initiation_key') ORDER BY attname
+    """)
+    ).all() == [("initiation_key", "text", False), ("reserved_bytes", "bigint", False)]
+    assert connection.scalar(
+        text("""
+        SELECT NOT has_function_privilege('carepulse_gate',
+            'public.f01_register_proof_before_b21(bytea,text,bytea,bytea)','EXECUTE')
+        AND has_function_privilege('carepulse_gate',
+            'public.f01_register_proof(bytea,text,bytea,bytea)','EXECUTE')
+        AND NOT has_schema_privilege('carepulse_identity_owner','public','CREATE')
+        AND NOT has_schema_privilege('carepulse_api','f01_private','USAGE')
+    """)
+    )
+    for signature in B21_WORKER_FUNCTIONS:
+        assert connection.scalars(
+            text("""
+                SELECT role_name FROM unnest(CAST(:roles AS text[])) AS role_name
+                WHERE has_function_privilege(role_name,:signature,'EXECUTE')
+            """),
+            {"roles": list(CATALOG_ROLES), "signature": f"public.{signature}"},
+        ).all() == ["carepulse_worker"]
+        assert connection.execute(
+            text("""
+                SELECT pg_get_userbyid(proowner),prosecdef,proconfig
+                FROM pg_proc WHERE oid=to_regprocedure(:signature)
+            """),
+            {"signature": f"public.{signature}"},
+        ).one() == ("carepulse_migration", True, ["search_path=pg_catalog, pg_temp"])
+    assert (
+        connection.execute(
+            text("""
+            SELECT role_name,table_name,privilege
+            FROM unnest(CAST(:roles AS text[])) AS role_name
+            CROSS JOIN unnest(CAST(:tables AS text[])) AS table_name
+            CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('DELETE'),
+                ('TRUNCATE'),('REFERENCES'),('TRIGGER')) p(privilege)
+            WHERE (role_name<>'carepulse_api' OR table_name=ANY(:protected))
+                AND (has_table_privilege(role_name,'public.'||table_name,privilege)
+                    OR CASE WHEN privilege IN ('SELECT','INSERT','UPDATE','REFERENCES')
+                        THEN has_any_column_privilege(role_name,'public.'||table_name,privilege)
+                        ELSE false END)
+        """),
+            {
+                "roles": list(CATALOG_ROLES),
+                "tables": [*TABLES, "b21_cleanup_claims"],
+                "protected": [
+                    "patient_exports",
+                    "export_artifacts",
+                    "b21_cleanup_claims",
+                ],
+            },
+        ).all()
+        == []
+    )
+    assert (
+        connection.execute(
+            text("""
+            SELECT table_name,privilege
+            FROM unnest(CAST(:tables AS text[])) AS table_name
+            CROSS JOIN (VALUES ('DELETE'),('TRUNCATE'),('REFERENCES'),('TRIGGER')) p(privilege)
+            WHERE has_table_privilege('carepulse_api','public.'||table_name,privilege)
+        """),
+            {"tables": list(B21_API_TABLES)},
+        ).all()
+        == []
+    )
+
+
+def _assert_b21_login_denials(connect_as):
+    for role in LOGINS:
+        engine = connect_as(role)
+        try:
+            with engine.connect() as connection:
+                assert connection.scalar(text("SELECT session_user")) == role
+                for table in (*TABLES, "b21_cleanup_claims"):
+                    statement = text(f"SELECT count(*) FROM public.{table}")
+                    if role == "carepulse_api" and table in B21_API_TABLES:
+                        assert connection.scalar(statement) == 0
+                    else:
+                        with (
+                            pytest.raises(DBAPIError) as denied,
+                            connection.begin_nested(),
+                        ):
+                            connection.execute(statement)
+                        assert denied.value.orig.sqlstate == "42501", (role, table)
+                if role == "carepulse_api":
+                    assert (
+                        connection.execute(
+                            text("SELECT * FROM public.f01_b21_authority()")
+                        ).all()
+                        == []
+                    )
+                    with pytest.raises(DBAPIError) as denied, connection.begin_nested():
+                        connection.execute(text("SELECT public.f01_b21_assert_live()"))
+                    assert denied.value.orig.sqlstate == "42501"
+        finally:
+            engine.dispose()
+
+
 def _install_and_verify(connect_as):
     migration = connect_as("carepulse_migration")
     try:
@@ -252,6 +377,14 @@ def _install_and_verify(connect_as):
         with migration.connect() as connection:
             assert _snapshot(connection) == installed
         _assert_login_denials(connect_as)
+        _upgrade(migration, B21_HEAD)
+        with migration.connect() as connection:
+            _assert_b21_schema(connection)
+            current = _snapshot(connection)
+        _upgrade(migration, B21_HEAD)
+        with migration.connect() as connection:
+            assert _snapshot(connection) == current
+        _assert_b21_login_denials(connect_as)
     finally:
         migration.dispose()
 
@@ -336,11 +469,13 @@ def _published_hashes():
     return {
         path.name: sha256(path.read_bytes()).hexdigest()
         for path in (ROOT / "db/migrations/versions").glob("*.py")
-        if path.stem != HEAD
+        if path.stem not in (HEAD, B21_HEAD)
     }
 
 
-def test_populated_predecessor_atomic_rejection_and_upgrade(booking_clinic, tmp_path):
+def test_populated_predecessor_atomic_rejection_and_upgrade(
+    booking_clinic, tmp_path, role_engine
+):
     clinic = booking_clinic
     migration = clinic.migration
     visit, patient, foreign_visit, key, reply = _populate_predecessor(clinic)
@@ -412,3 +547,75 @@ def test_populated_predecessor_atomic_rejection_and_upgrade(booking_clinic, tmp_
         assert _snapshot(connection) == upgraded
         assert _historic_rows(connection) == retained
     assert _published_hashes() == hashes
+
+    # Preserve the original D-10 proof above, then seed actual D-10 rows before
+    # upgrading to B-21. Never backfill a reservation that D-10 did not record.
+    with migration.begin() as connection:
+        connection.execute(
+            text("""
+                INSERT INTO public.attachments
+                    (organization_id,patient_id,visit_id,attachment_class,uploader_id,
+                     uploader_role,original_filename,declared_mime,extension)
+                VALUES (:tenant,:patient,:visit,'clinical-report',:actor,
+                    'DOCTOR_OWNER','synthetic.pdf','application/pdf','.pdf'),
+                    (:tenant,:patient,NULL,'preliminary-report',:actor,
+                    'DOCTOR_OWNER','synthetic-preliminary.pdf','application/pdf','.pdf')
+            """),
+            {
+                "tenant": clinic.tenant,
+                "patient": patient,
+                "visit": visit,
+                "actor": clinic.owner.staff_id,
+            },
+        )
+        d10_files = connection.scalars(
+            text("SELECT to_jsonb(a) FROM public.attachments a ORDER BY a.id")
+        ).all()
+    assert len(d10_files) == 2
+    with migration.connect() as connection:
+        d10_snapshot = _snapshot(connection)
+    d10_hash = sha256(
+        (ROOT / "db/migrations/versions" / f"{HEAD}.py").read_bytes()
+    ).hexdigest()
+    scripts = tmp_path / "b21_migrations"
+    shutil.copytree(ROOT / "db/migrations", scripts)
+    target = scripts / f"versions/{B21_HEAD}.py"
+    original = target.read_text(encoding="utf-8")
+    marker = "\ndef downgrade() -> None:"
+    assert original.count(marker) == 1
+    target.write_text(
+        original.replace(marker, '\n    op.execute("SELECT 1 / 0")\n' + marker),
+        encoding="utf-8",
+    )
+    with pytest.raises(DBAPIError) as rejected:
+        _upgrade(migration, B21_HEAD, scripts)
+    assert rejected.value.orig.sqlstate == "22012"
+    with migration.connect() as connection:
+        assert _snapshot(connection) == d10_snapshot
+        assert (
+            connection.scalars(
+                text("SELECT to_jsonb(a) FROM public.attachments a ORDER BY a.id")
+            ).all()
+            == d10_files
+        )
+    _upgrade(migration, B21_HEAD)
+    with migration.connect() as connection:
+        _assert_b21_schema(connection)
+        assert _historic_rows(connection) == retained
+        assert connection.scalars(
+            text("SELECT to_jsonb(a) FROM public.attachments a ORDER BY a.id")
+        ).all() == [
+            row | {"reserved_bytes": None, "initiation_key": None} for row in d10_files
+        ]
+        current = _snapshot(connection)
+    _upgrade(migration, B21_HEAD)
+    with migration.connect() as connection:
+        assert _snapshot(connection) == current
+        assert _historic_rows(connection) == retained
+    _assert_b21_login_denials(role_engine)
+    assert (
+        sha256(
+            (ROOT / "db/migrations/versions" / f"{HEAD}.py").read_bytes()
+        ).hexdigest()
+        == d10_hash
+    )

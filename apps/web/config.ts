@@ -1,4 +1,5 @@
 import { lstatSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { loadMailSettings } from "./mail/config.ts";
 
@@ -216,6 +217,31 @@ function policyFile(): WebPolicy {
     ...numbers,
     file_policy: filePolicy(policy.file_policy),
   };
+}
+
+export function filePolicyDigest(policy: WebPolicy): string {
+  const file = policy.file_policy;
+  const fields = Object.fromEntries(Object.entries({
+    ...file,
+    allowed_classes: [...file.allowed_classes].sort(),
+    allowed_extensions: [...file.allowed_extensions].sort(),
+    allowed_mime_types: [...file.allowed_mime_types].sort(),
+  }).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0));
+  return createHash("sha256").update(JSON.stringify({
+    download_grant_expiry_seconds: policy.download_grant_expiry_seconds,
+    file_policy: fields,
+    profile: policy.profile,
+  })).digest("hex");
+}
+
+export function attachmentPolicy(policy: WebPolicy) {
+  const file = policy.file_policy;
+  if (!file.scanner_required || !file.allowed_classes.some((name) => [
+    "preliminary-report", "preliminary-test-image", "clinical-report", "handwritten-prescription",
+  ].includes(name))) invalid("Medical attachment policy");
+  const timeout = required("CP_FILE_PHASE_TIMEOUT_SECONDS");
+  if (!/^[1-9][0-9]{0,5}$/.test(timeout)) invalid("CP_FILE_PHASE_TIMEOUT_SECONDS");
+  return { file, digest: filePolicyDigest(policy), timeoutMs: Number(timeout) * 1000 };
 }
 
 function privateIpv4(host: string): boolean {

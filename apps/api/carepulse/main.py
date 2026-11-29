@@ -18,6 +18,8 @@ from carepulse.appointments.reconciliation_routes import router as reconciliatio
 from carepulse.appointments.routes import router as appointment_router
 from carepulse.config import load_config
 from carepulse.db import create_db_engine, create_gate_engine
+from carepulse.files.routes import ATTACHMENT_ROUTE_PATTERNS
+from carepulse.files.routes import router as attachment_router
 from carepulse.health import router as health_router
 from carepulse.identity.boundary import ClosedServiceBoundary
 from carepulse.identity.contracts import (
@@ -86,6 +88,7 @@ app.include_router(slots_router)
 app.include_router(queue_router)
 app.include_router(admission_router)
 app.include_router(queue_policy_router)
+app.include_router(attachment_router)
 app.add_exception_handler(ContractError, contract_exception_handler)
 app.add_exception_handler(
     RequestValidationError, lambda _request, _error: error_response(422)
@@ -118,6 +121,7 @@ app.add_exception_handler(
 app.add_middleware(
     ClosedServiceBoundary,
     routes={
+        ("POST", "/v1/attachments/initiate"): "ATTACHMENT_INITIATE",
         ("POST", "/v1/provisioning/owner-activate"): "OWNER_ACTIVATION",
         ("GET", "/v1/staff/receptionists"): "STAFF_MANAGEMENT",
         ("POST", "/v1/staff/receptionists"): "STAFF_MANAGEMENT",
@@ -160,6 +164,7 @@ app.add_middleware(
         ): "QUEUE_CONFIRMATION_USABLE",
     },
     route_patterns=(
+        *ATTACHMENT_ROUTE_PATTERNS,
         (
             "POST",
             compile(

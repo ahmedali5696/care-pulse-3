@@ -1133,22 +1133,161 @@ def test_export_atomic_ready_artifacts_handoff_and_immutable_evidence(file_clini
 
 
 def _assert_closed(connection, *, api):
-    assert (
+    # B-21 grants raw SQL capabilities only to the API; RLS still denies
+    # all file rows under absent or unrelated signed authority.
+    table_grants = (
+        {
+            "attachments": {"SELECT"},
+            "private_objects": {"SELECT", "INSERT"},
+            "staging_attempts": {"SELECT", "INSERT"},
+            "upload_chunks": {"SELECT", "INSERT"},
+            "download_grants": {"SELECT", "INSERT"},
+        }
+        if api
+        else {}
+    )
+    column_grants = (
+        {
+            ("attachments", "INSERT"): {
+                "id",
+                "organization_id",
+                "patient_id",
+                "visit_id",
+                "attachment_class",
+                "uploader_id",
+                "uploader_role",
+                "original_filename",
+                "declared_mime",
+                "extension",
+                "reserved_bytes",
+            },
+            ("attachments", "UPDATE"): {
+                "state",
+                "revision",
+                "total_length",
+                "whole_digest",
+                "committed_offset",
+                "assembly_length",
+                "assembly_digest",
+                "byte_length",
+                "source_digest",
+                "detected_mime",
+                "scan_outcome",
+                "scan_engine",
+                "scan_engine_version",
+                "scan_source_digest",
+                "private_object_id",
+                "finalized_at",
+                "failure_category",
+            },
+            ("staging_attempts", "UPDATE"): {
+                "state",
+                "claimant_id",
+                "lease_expires_at",
+                "candidate_digest",
+                "candidate_object_id",
+                "committed_offset",
+                "committed_revision",
+                "assembly_length",
+                "assembly_digest",
+                "assembly_outcome",
+            },
+            ("private_objects", "UPDATE"): {"state", "claimant_id", "lease_expires_at"},
+            ("download_grants", "UPDATE"): {
+                "state",
+                "consumed_at",
+                "redemption_audit_id",
+            },
+        }
+        if api
+        else {}
+    )
+    tables = [*TABLES, "b21_cleanup_claims"]
+    actual = set(
         connection.execute(
             text("""
-        SELECT relname FROM pg_class
-        WHERE relnamespace='public'::regnamespace AND relname=ANY(:tables)
-          AND (has_any_column_privilege(current_user,oid,'SELECT,INSERT,UPDATE,REFERENCES')
-            OR has_table_privilege(current_user,oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))
-    """),
-            {"tables": list(TABLES)},
+            SELECT c.relname,p.privilege FROM pg_class c
+            CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('DELETE'),
+                ('TRUNCATE'),('REFERENCES'),('TRIGGER')) p(privilege)
+            WHERE c.relnamespace='public'::regnamespace AND c.relname=ANY(:tables)
+              AND has_table_privilege(current_user,c.oid,p.privilege)
+        """),
+            {"tables": tables},
         ).all()
-        == []
     )
-    for table in TABLES:
+    assert actual == {
+        (table, privilege)
+        for table, privileges in table_grants.items()
+        for privilege in privileges
+    }
+    for table, column, privilege, granted in connection.execute(
+        text("""
+            SELECT c.relname,a.attname,p.privilege,
+                   has_column_privilege(current_user,c.oid,a.attnum,p.privilege)
+            FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid
+            CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('REFERENCES')) p(privilege)
+            WHERE c.relnamespace='public'::regnamespace AND c.relname=ANY(:tables)
+              AND a.attnum>0 AND NOT a.attisdropped
+        """),
+        {"tables": tables},
+    ):
+        assert granted == (
+            privilege in table_grants.get(table, set())
+            or column in column_grants.get((table, privilege), set())
+        ), (table, column, privilege)
+    for table in tables:
+        statement = text(f"SELECT * FROM public.{table}")
+        if table in table_grants:
+            assert connection.execute(statement).all() == []
+        else:
+            with pytest.raises(DBAPIError) as denied, connection.begin_nested():
+                connection.execute(statement)
+            assert denied.value.orig.sqlstate == "42501"
+    for table in (
+        "attachments",
+        "staging_attempts",
+        "private_objects",
+        "download_grants",
+        "patient_exports",
+    ):
+        statement = text(f"UPDATE public.{table} SET state=state")
+        if (table, "UPDATE") in column_grants:
+            assert connection.execute(statement).rowcount == 0
+        else:
+            with pytest.raises(DBAPIError) as denied, connection.begin_nested():
+                connection.execute(statement)
+            assert denied.value.orig.sqlstate == "42501"
+    # No phase may change immutable ownership or delete evidence.
+    for statement in (
+        "UPDATE public.attachments SET uploader_id=uploader_id",
+        "UPDATE public.upload_chunks SET chunk_offset=chunk_offset",
+        "DELETE FROM public.attachments",
+    ):
         with pytest.raises(DBAPIError) as denied, connection.begin_nested():
-            connection.execute(text(f"SELECT * FROM public.{table}"))
+            connection.execute(text(statement))
         assert denied.value.orig.sqlstate == "42501"
+    worker = connection.scalar(text("SELECT session_user")) == "carepulse_worker"
+    for signature in (
+        "f01_b21_cleanup_claim(uuid,text,uuid,bigint,uuid,timestamptz,timestamptz)",
+        "f01_b21_cleanup_finish(uuid,text,uuid,bigint,uuid)",
+        "f01_b21_preflight_cleanup_claim(uuid,uuid,bigint,uuid,uuid,timestamptz)",
+        "f01_b21_preflight_cleanup_finish(uuid,uuid,bigint,uuid,uuid)",
+    ):
+        assert (
+            connection.scalar(
+                text(
+                    "SELECT has_function_privilege(current_user,:signature,'EXECUTE')"
+                ),
+                {"signature": f"public.{signature}"},
+            )
+            is worker
+        )
+    assert not connection.scalar(
+        text("""
+        SELECT has_function_privilege(current_user,
+            'public.b21_lock_cleanup_owner(uuid,text,uuid,bigint)','EXECUTE')
+    """)
+    )
     for function in PROJECTIONS:
         if api:
             assert (
@@ -1224,14 +1363,17 @@ def test_actual_roles_and_current_signed_purposes_cannot_reach_file_metadata(
             with engine.begin() as connection:
                 assert connection.scalar(text("SELECT session_user")) == role
                 _assert_closed(connection, api=role == "carepulse_api")
-                with pytest.raises(DBAPIError) as denied, connection.begin_nested():
-                    connection.execute(
-                        text(
-                            "UPDATE public.attachments SET state='FAILED' WHERE id=:id"
-                        ),
-                        {"id": attachment},
+                statement = text(
+                    "UPDATE public.attachments SET state='FAILED' WHERE id=:id"
+                )
+                if role == "carepulse_api":
+                    assert (
+                        connection.execute(statement, {"id": attachment}).rowcount == 0
                     )
-                assert denied.value.orig.sqlstate == "42501"
+                else:
+                    with pytest.raises(DBAPIError) as denied, connection.begin_nested():
+                        connection.execute(statement, {"id": attachment})
+                    assert denied.value.orig.sqlstate == "42501"
         finally:
             engine.dispose()
     with clinic.runtime.connect() as connection:

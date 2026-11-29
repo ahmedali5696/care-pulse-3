@@ -253,6 +253,7 @@ idempotency_receipts = Table(
         ["organization_id", "staff_id"],
         ["public.staff_accounts.organization_id", "public.staff_accounts.id"],
     ),
+    UniqueConstraint("organization_id", "id", name="receipts_tenant_identity_unique"),
     UniqueConstraint(
         "scope_kind",
         "scope_id",

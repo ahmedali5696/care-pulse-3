@@ -64,6 +64,7 @@ on:
           - w3-boundary-security
           - w4-file-persistence
           - w4-file-migration
+          - w4-file-races
           - compat-us1
           - compat-us2
           - compat-us3

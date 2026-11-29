@@ -12,7 +12,7 @@ RUN python -m pip install --require-hashes --only-binary=:all: -r /srv/requireme
 
 COPY --chown=65532:65532 apps/api/carepulse/ /srv/apps/api/carepulse/
 COPY --chown=65532:65532 apps/worker/ /srv/apps/worker/
-RUN mkdir -p /srv/private-files && chown 65532:65532 /srv/private-files
+RUN mkdir -p -m 0700 /srv/private-files && chown 65532:65532 /srv/private-files
 
 ENV PYTHONPATH=/srv/apps/api:/srv \
     PYTHONDONTWRITEBYTECODE=1 \

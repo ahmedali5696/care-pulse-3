@@ -38,7 +38,10 @@ function Assert-Tap {
 import re, sys
 from pathlib import Path
 values = {}
-for line in Path(sys.argv[1]).read_text().splitlines():
+raw = Path(sys.argv[1]).read_bytes()
+# Windows PowerShell 5.1 Tee-Object writes a UTF-16 BOM; pwsh writes UTF-8.
+report = raw.decode('utf-16' if raw.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig')
+for line in report.splitlines():
     match = re.fullmatch(r'# (tests|pass|fail|cancelled|skipped|todo) ([0-9]+)', line)
     if match:
         if match.group(1) in values:
@@ -108,11 +111,11 @@ images = re.findall(r'^\s*(?:FROM|image:)\s+(\S+)', Path('compose.yaml').read_te
 require(images == ['postgres:17.11-bookworm@sha256:858bb5e98eed02eb8cafbcdc007f9a65d1b613972028944a8ec2133ccaf80d27','axllent/mailpit:v1.31.6@sha256:23fe39e81bde596a918000b3135c0f85dc8bb4c9ea6be274b051143f3e300387','clamav/clamav:1.5.4-debian13-slim@sha256:d7ede3cefeaf3b8a72ebcdee849d13f504bbca3f3b3cfade5bc7b6ee06a4f62c'], 'compose.yaml approved image references')
 # Fingerprint whole files so added commands cannot evade line-prefix checks.
 approved_bootstrap_files = {
-    '.github/workflows/foundation.yml': '47f61e6d4ee9984b5338e56c879818ef5f2d1ba0e35bab41257218a7bfac3a17',
+    '.github/workflows/foundation.yml': '3bef8908547c2add044860320b38cc074e6e982f4fde28cb87beb141684f40c5',
     '.github/workflows/fast-feedback.yml': '814f40f9f2a09d6337e5d4e14f1d4851e88301e64c1f28d5e538d3549dccce8b',
-    'compose.yaml': '7e23f17480731ba1544db9943c9a2e9b8d34942df04ba2f3663d9948a57b363e',
+    'compose.yaml': '9fa05dcb722f5d98a3f9d05f9bde25897b6a89edefb0c288e3e350dd043b12f9',
     'compose.compat.yaml': 'e88fe73556a5ff585a08f84f459ba3cd1fd56b5b28dd2fb75ebbc7d932efa0e0',
-    'apps/api/Dockerfile': '8465e11d5b90d94704ec63072180f10c56dcf4becf471da84258ea21de5208c8',
+    'apps/api/Dockerfile': 'd33e648acca8a2f020488f5c41315e4cd60d1fe3798d90ffe0dfdb3ccf828d8e',
     'apps/web/Dockerfile': 'f4c68d5acdb939573661e8d79b1e08c901fa54cf87993464942eedab8f8df93b',
 }
 for filename, approved in approved_bootstrap_files.items():
@@ -189,12 +192,19 @@ expected_paths = {
     '/v1/intake/routine', '/v1/intake/emergency', '/v1/intake/urgent',
     '/v1/visits/{visit_id}', '/v1/visits/{visit_id}/extend-followup',
     '/v1/visits/{visit_id}/complete', '/v1/visits/{visit_id}/cancel-exceptional',
+    '/v1/attachments/initiate', '/v1/attachments/{attachment_id}',
+    '/v1/attachments/{attachment_id}/upload', '/v1/attachments/{attachment_id}/upload/publish',
+    '/v1/attachments/{attachment_id}/upload/status', '/v1/attachments/{attachment_id}/finalize/prepare',
+    '/v1/attachments/{attachment_id}/finalize/publish', '/v1/attachments/{attachment_id}/finalize/status',
+    '/v1/attachments/{attachment_id}/download-grants', '/v1/attachments/{attachment_id}/download/preflight',
+    '/v1/attachments/{attachment_id}/download/redeem', '/v1/attachments/{attachment_id}/download/status',
 }
 assert set(app.openapi()['paths']) == expected_paths
 assert app.openapi_url is None and len(app.user_middleware) == 1
 boundary = app.user_middleware[0]
 assert boundary.cls is ClosedServiceBoundary
 assert boundary.kwargs['routes'] == {
+    ('POST', '/v1/attachments/initiate'): 'ATTACHMENT_INITIATE',
     ('POST', '/v1/provisioning/owner-activate'): 'OWNER_ACTIVATION',
     ('GET', '/v1/staff/receptionists'): 'STAFF_MANAGEMENT',
     ('POST', '/v1/staff/receptionists'): 'STAFF_MANAGEMENT',
@@ -232,6 +242,17 @@ assert boundary.kwargs['routes'] == {
 }
 uuid = r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
 assert {(method, pattern.pattern, purpose) for method, pattern, purpose in boundary.kwargs['route_patterns']} == {
+    ('POST', f'/v1/attachments/{uuid}/upload', 'ATTACHMENT_UPLOAD'),
+    ('POST', f'/v1/attachments/{uuid}/upload/publish', 'ATTACHMENT_UPLOAD_PUBLISH'),
+    ('GET', f'/v1/attachments/{uuid}/upload/status', 'ATTACHMENT_UPLOAD_STATUS'),
+    ('POST', f'/v1/attachments/{uuid}/finalize/prepare', 'ATTACHMENT_FINALIZE_PREPARE'),
+    ('POST', f'/v1/attachments/{uuid}/finalize/publish', 'ATTACHMENT_FINALIZE_PUBLISH'),
+    ('GET', f'/v1/attachments/{uuid}/finalize/status', 'ATTACHMENT_FINALIZE_STATUS'),
+    ('GET', f'/v1/attachments/{uuid}', 'ATTACHMENT_READ'),
+    ('POST', f'/v1/attachments/{uuid}/download-grants', 'ATTACHMENT_GRANT_ISSUE'),
+    ('POST', f'/v1/attachments/{uuid}/download/preflight', 'ATTACHMENT_DOWNLOAD_PREFLIGHT'),
+    ('POST', f'/v1/attachments/{uuid}/download/redeem', 'ATTACHMENT_DOWNLOAD_REDEEM'),
+    ('GET', f'/v1/attachments/{uuid}/download/status', 'ATTACHMENT_DOWNLOAD_STATUS'),
     ('GET', f'/v1/staff/receptionists/{uuid}', 'STAFF_MANAGEMENT'),
     ('GET', f'/v1/patients/{uuid}', 'PATIENT_REGISTRY'),
     ('GET', f'/v1/appointments/{uuid}', 'APPOINTMENT_BOOKING'),
@@ -367,6 +388,9 @@ print('PASS approved signed Owner, Receptionist and recovery routes')
             foreach ($suite in @('tests/integration/test_w4_file_persistence.py', 'tests/integration/test_w4_file_migration.py')) {
                 if (-not (Test-Path -LiteralPath $suite -PathType Leaf)) { throw "Missing required D-10 verification: $suite" }
             }
+            foreach ($suite in @('tests/integration/test_w4_file_races.py', 'tests/integration/test_w4_files_bff.py', 'tests/fixtures/b21-file-policy.json')) {
+                if (-not (Test-Path -LiteralPath $suite -PathType Leaf)) { throw "Missing required B-21 verification: $suite" }
+            }
             # Linux CI retains the accepted Bash probes; PowerShell checks their exit immediately.
             $integration = @'
 set -euo pipefail
@@ -443,6 +467,7 @@ if [ "$1" = integration-diagnostic ]; then
     w3-boundary-security) focused_target='tests/integration/test_w3_boundary_security.py' ;;
     w4-file-persistence) focused_target='tests/integration/test_w4_file_persistence.py' ;;
     w4-file-migration) focused_target='tests/integration/test_w4_file_migration.py' ;;
+    w4-file-races) focused_target='tests/integration/test_w4_file_races.py' ;;
     *) echo 'FAIL unapproved PostgreSQL diagnostic selection'; exit 1 ;;
   esac
   printf 'Focused PostgreSQL diagnostic only: %s (SHA %s, project %s)\n' "$focused_target" "$GITHUB_SHA" "$CP_CI_PROJECT"
@@ -466,7 +491,7 @@ cleanup() {
     host_pid=''
   fi
   if [[ "$COMPOSE_PROJECT_NAME" =~ ^carepulse-ci-[0-9]+-[0-9]+$ && "$COMPOSE_PROJECT_NAME" = "$CP_CI_PROJECT" && "$private" = "$RUNNER_TEMP/foundation-ci-private" && -d "$private" && -O "$private" && ! -L "$private" ]]; then
-    if ! docker compose --profile mail --profile test --profile sender --profile operator down --remove-orphans --volumes; then
+    if ! docker compose --profile mail --profile scan --profile test --profile sender --profile operator down --remove-orphans --volumes; then
       echo 'FAIL scoped Compose cleanup'; cleanup_failed=1
     fi
     if ! rm -rf -- "$private" || test -e "$private"; then
@@ -505,7 +530,7 @@ cleanup() {
         ordinary-stack) export CP_FOUNDATION_COVERAGE=current-head-stack ;;
         historical) export CP_FOUNDATION_COVERAGE=immutable-0040-selected-nodes-on-isolated-postgres ;;
       esac
-      export CP_FOUNDATION_CANDIDATE_SCHEMA=0073_d10_files
+      export CP_FOUNDATION_CANDIDATE_SCHEMA=0074_b21_files
       export CP_FOUNDATION_HISTORICAL_SHA=6cf2973c07f6e0ef2d8040d1eb3c235fd1598df7
       export CP_FOUNDATION_HISTORICAL_SCHEMA=0040_t173_numeric_money
       export CP_FOUNDATION_VERIFIED_TESTS="$foundation_tests" CP_FOUNDATION_LANE="$foundation_lane"
@@ -651,7 +676,7 @@ if [ -n "$focused_target" ]; then
   case "$focused_target" in
     tests/integration/test_w3_cutoff_races.py) worker_fixture_args=(-v "$CP_WORKER_DB_PASSWORD_SOURCE_FILE:/run/secrets/worker_db_password:ro" -v "$CP_OPERATOR_SECRET_FILE:/run/secrets/operator_password:ro") ;;
     tests/integration/test_w3_migration.py) worker_fixture_args=(-v "$CP_DB_PASSWORD_FILE:/run/secrets/postgres_password:ro") ;;
-    tests/integration/test_w4_file_persistence.py|tests/integration/test_w4_file_migration.py)
+    tests/integration/test_w4_file_persistence.py|tests/integration/test_w4_file_migration.py|tests/integration/test_w4_file_races.py)
       worker_fixture_args=(-v "$CP_DB_PASSWORD_FILE:/run/secrets/postgres_password:ro"
         -v "$CP_AUTH_DB_PASSWORD_SOURCE_FILE:/run/secrets/auth_db_password:ro"
         -v "$CP_OPERATOR_SECRET_FILE:/run/secrets/operator_password:ro"
@@ -962,7 +987,7 @@ fi
 upgrade_head
 seed_identity_policy
 if [ "$foundation_full" = true ]; then
-  if ! test "$(docker compose exec -T db psql --no-psqlrc -At -U carepulse_bootstrap -d carepulse -c 'SELECT version_num FROM public.alembic_version')" = 0073_d10_files; then
+  if ! test "$(docker compose exec -T db psql --no-psqlrc -At -U carepulse_bootstrap -d carepulse -c 'SELECT version_num FROM public.alembic_version')" = 0074_b21_files; then
     echo 'FAIL ordinary current schema verification'; exit 1
   fi
   echo 'PASS ordinary current schema verification'
@@ -1033,7 +1058,7 @@ if [ "$foundation_db_lane" = true ] || { [ "$foundation_lane" = standard ] && [ 
   done
 fi
 if [ "$foundation_lane" = ordinary-db-clinical ] || { [ "$foundation_lane" = standard ] && [ "${CP_B04_SPIKE:-false}" = false ] && [ "${CP_T133_MODE:-false}" = false ] && [ -z "${CP_T133_SHA:-}" ]; }; then
-  for suite in w4_file_persistence w4_file_migration; do
+  for suite in w4_file_persistence w4_file_migration w4_file_races; do
     docker compose --profile test run --rm --no-deps "${identity_fixture_args[@]}" \
       -e CP_CI_PROJECT="$CP_CI_PROJECT" -e CP_COMPOSE_CONFIG_PATH=/tmp/foundation-compose.json \
       -v "$private/foundation-results:/tmp/foundation-results:rw" \
@@ -1048,7 +1073,7 @@ if [ "$foundation_lane" = ordinary-db-clinical ] || { [ "$foundation_lane" = sta
       -v "$CP_DB_PASSWORD_FILE:/run/secrets/postgres_password:ro" \
       test python -m pytest -q -s -ra --tb=short -p no:cacheprovider "--junitxml=/tmp/foundation-results/$suite.xml" "tests/integration/test_$suite.py" | tee "$private/$suite.log"
     if grep -Eq '[0-9]+ skipped|no tests ran' "$private/$suite.log"; then
-      echo "FAIL mandatory D-10 evidence skipped: $suite"; exit 1
+      echo "FAIL mandatory D-10/B-21 evidence skipped: $suite"; exit 1
     fi
   done
 fi
@@ -1466,6 +1491,127 @@ if [ "${CP_B04_SPIKE:-false}" = false ] && [ "${CP_T133_MODE:-false}" = false ] 
       echo 'FAIL mandatory Wave 3 authenticated BFF evidence skipped'; exit 1
     fi
   done
+  # B-21 uses its own explicitly synthetic policy, versioned key, and pinned
+  # ClamAV service. Do not change the predecessor health/mail/compat fixtures.
+  baseline_policy="$CP_ACTIVE_POLICY_SOURCE_FILE"
+  baseline_file_key="$CP_FILE_ENCRYPTION_KEY_SOURCE_FILE"
+  printf 'synthetic-b21-v1=%s\n' "$(cat "$baseline_file_key")" > "$private/b21-file-key"
+  chmod 0444 "$private/b21-file-key"
+  export CP_ACTIVE_POLICY_SOURCE_FILE="$PWD/tests/fixtures/b21-file-policy.json"
+  export CP_FILE_ENCRYPTION_KEY_SOURCE_FILE="$private/b21-file-key"
+  export CP_FILE_LEASE_SECONDS=180 CP_FILE_SCAN_TIMEOUT_SECONDS=45 CP_FILE_DISPOSAL_ENABLED=true CP_FILE_PHASE_TIMEOUT_SECONDS=60
+  export CP_SCAN_ENABLED=true CP_SCAN_HOST=scan CP_SCAN_PORT=3310
+  # Disposable, independently mutable policy sources. Only the isolated test
+  # invocation has write access; runtime services receive read-only mounts.
+  mkdir -m 1777 "$private/b21-policy-control"
+  for consumer in web api; do
+    install -m 0444 "$CP_ACTIVE_POLICY_SOURCE_FILE" "$private/b21-policy-control/$consumer.json"
+    sudo chown 65532:65532 "$private/b21-policy-control/$consumer.json"
+  done
+  cat > "$private/b21-override.yaml" <<YAML
+services:
+  api:
+    environment:
+      CP_POLICY_FILE: /run/b21-policy-control/api.json
+    volumes:
+      - $private/b21-policy-control:/run/b21-policy-control:ro
+  web:
+    environment:
+      CP_POLICY_FILE: /run/b21-policy-control/web.json
+    volumes:
+      - $private/b21-policy-control:/run/b21-policy-control:ro
+YAML
+  docker compose logs --no-color web api > "$private/pre-b21-runtime-logs"
+  if grep -Fq '__foundation_bff_must_not_forward__' "$private/pre-b21-runtime-logs"; then
+    echo 'FAIL BFF forwarded a protected request before B-21'; exit 1
+  else
+    code=$?; if [ "$code" -ne 1 ]; then echo 'FAIL API no-passthrough log scan'; exit 1; fi
+  fi
+  if grep -aF -f "$private/canaries" "$private/pre-b21-runtime-logs" > /dev/null; then
+    echo 'FAIL synthetic key in pre-B-21 runtime logs'; exit 1
+  else
+    code=$?; if [ "$code" -ne 1 ]; then echo 'FAIL pre-B-21 runtime-log scan error'; exit 1; fi
+  fi
+  docker compose --profile scan up -d --no-build --no-deps scan
+  for attempt in $(seq 1 120); do
+    if docker compose exec -T api python -c 'import socket; s=socket.create_connection(("scan",3310),2); s.settimeout(2); s.sendall(b"zPING\0"); reply=s.makefile("rb").read(6); s.close(); assert reply==b"PONG\0"' >/dev/null 2>&1; then break; fi
+    if [ "$attempt" = 120 ]; then echo 'FAIL bounded B-21 ClamAV startup'; exit 1; fi
+    sleep 2
+  done
+  docker compose -f compose.yaml -f "$private/b21-override.yaml" up -d --no-build --no-deps --force-recreate api web
+  b21_ready() {
+    for attempt in $(seq 1 40); do
+      if curl --silent --fail --max-time 2 http://127.0.0.1:3000/health/ready >/dev/null && \
+        [ "$(docker inspect --format '{{.State.Health.Status}}' "$(docker compose ps -q api)")" = healthy ]; then return 0; fi
+      sleep 2
+    done
+    echo 'FAIL bounded B-21 stack readiness'; return 1
+  }
+  b21_ready
+  b21_fixture_args=("${identity_fixture_args[@]}"
+    -e CP_CI_PROJECT="$CP_CI_PROJECT" -e CP_COMPOSE_CONFIG_PATH=/tmp/foundation-compose.json
+    -e CP_SIGNING_KEY_ID -v "$private/foundation-results:/tmp/foundation-results:rw"
+    -v "$private/compose.json:/tmp/foundation-compose.json:ro"
+    -v "$CP_SERVICE_KEY_SOURCE_FILE:/run/secrets/service_key:ro"
+    -v "$CP_FILE_ENCRYPTION_KEY_SOURCE_FILE:/run/secrets/file_encryption_key:ro"
+    -v "$private/b21-policy-control:/tmp/b21-policy-control:rw")
+  b21_check_report() {
+    if grep -Eq '[0-9]+ skipped|no tests ran' "$private/$1.log"; then
+      echo "FAIL mandatory B-21 Stack evidence skipped: $1"; return 1
+    fi
+  }
+  b21_check_logs() {
+    docker compose --profile scan logs --no-color web api scan > "$private/$1-runtime-logs"
+    if grep -aF -f "$private/canaries" "$private/$1-runtime-logs" "$private"/w4_files*.log "$private"/foundation-results/w4_files*.xml > /dev/null; then
+      echo 'FAIL synthetic key in B-21 logs/reports'; return 1
+    else
+      local code=$?; if [ "$code" -ne 1 ]; then echo 'FAIL B-21 runtime-log scan error'; return 1; fi
+    fi
+  }
+  b21_spool_empty() {
+    for attempt in $(seq 1 20); do
+      if docker compose exec -T web node -e 'const fs=require("node:fs"),os=require("node:os"); process.exit(fs.readdirSync(os.tmpdir()).some(n=>n.startsWith("carepulse-upload-"))?1:0)'; then
+        echo 'PASS no retained B-21 Web upload spool'; return 0
+      fi
+      sleep 1
+    done
+    echo 'FAIL retained B-21 Web upload spool'; return 1
+  }
+  b21_suite() {
+    local report="$1"; shift
+    docker compose --profile test run --rm --no-deps "${b21_fixture_args[@]}" \
+      test python -m pytest -q -ra --tb=short -p no:cacheprovider "--junitxml=/tmp/foundation-results/$report.xml" tests/integration/test_w4_files_bff.py "$@" | tee "$private/$report.log"
+    b21_check_report "$report"
+    b21_spool_empty
+  }
+  b21_suite w4_files_bff -k 'not scanner_outage and not policy_mismatch and not bff_transport_loss'
+  b21_check_logs b21-main
+  # Use only the disposable test container as a transport witness. Actual Web
+  # still signs each phase and actual API/DB commit; the witness drops replies.
+  witness="$CP_CI_PROJECT-b21-witness"
+  docker compose --profile test run --rm -d --no-deps --name "$witness" "${b21_fixture_args[@]}" test sleep infinity > /dev/null
+  witness_ip="$(docker inspect "$witness" | jq -er --arg network "${COMPOSE_PROJECT_NAME}_application" '.[0].NetworkSettings.Networks[$network].IPAddress')"
+  test -n "$witness_ip"
+  CP_INTERNAL_API_URL="http://$witness_ip:18000" docker compose -f compose.yaml -f "$private/b21-override.yaml" up -d --no-build --no-deps --force-recreate web
+  docker exec -i "$witness" python -m pytest -q -ra --tb=short -p no:cacheprovider --junitxml=/tmp/foundation-results/w4_files_transport_loss.xml tests/integration/test_w4_files_bff.py -k bff_transport_loss | tee "$private/w4_files_transport_loss.log"
+  b21_check_report w4_files_transport_loss
+  b21_spool_empty
+  b21_check_logs b21-transport
+  docker stop "$witness" > /dev/null
+  docker compose -f compose.yaml -f "$private/b21-override.yaml" up -d --no-build --no-deps --force-recreate web
+  b21_ready
+  docker compose --profile scan stop scan
+  b21_suite w4_files_scanner_outage -k scanner_outage
+  # Both policies independently valid, but deliberately incompatible.
+  jq '.file_policy.max_files_per_record += 1' "$CP_ACTIVE_POLICY_SOURCE_FILE" > "$private/b21-mismatch.json"
+  install -m 0444 "$private/b21-mismatch.json" "$private/b21-policy-control/web-mismatch.json"
+  mv -f "$private/b21-policy-control/web-mismatch.json" "$private/b21-policy-control/web.json"
+  b21_suite w4_files_policy_mismatch -k policy_mismatch
+  b21_check_logs b21-final
+  export CP_ACTIVE_POLICY_SOURCE_FILE="$baseline_policy" CP_FILE_ENCRYPTION_KEY_SOURCE_FILE="$baseline_file_key" CP_SCAN_ENABLED=false
+  unset CP_SCAN_HOST CP_SCAN_PORT CP_FILE_LEASE_SECONDS CP_FILE_SCAN_TIMEOUT_SECONDS CP_FILE_DISPOSAL_ENABLED CP_FILE_PHASE_TIMEOUT_SECONDS
+  docker compose up -d --no-build --no-deps --force-recreate api web
+  b21_ready
 fi
 docker compose exec -T web node --no-warnings --experimental-strip-types --test --test-reporter=tap auth/ingress.test.mjs | tee "$private/foundation-results/web-ingress.tap"
 echo 'PASS verified source separation, spoof resistance and sole Web listener'

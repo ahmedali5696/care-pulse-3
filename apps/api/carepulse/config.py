@@ -9,7 +9,8 @@ import json
 import os
 import re
 import stat
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from hashlib import sha256
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -118,6 +119,52 @@ class ServiceConfig:
     delivery_retry_seconds: int | None = None
     mail_base_url: str | None = None
     gate_db_password: str | None = None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class FileRuntimeSettings:
+    root: Path
+    lease_seconds: int
+    scan_timeout_seconds: int
+    disposal_enabled: bool
+
+
+def file_policy_digest(policy: SecurityPolicy) -> str:
+    fields = asdict(policy.file_policy)
+    for name in ("allowed_classes", "allowed_extensions", "allowed_mime_types"):
+        fields[name] = sorted(fields[name])
+    payload = {
+        "profile": "synthetic",
+        "file_policy": fields,
+        "download_grant_expiry_seconds": policy.download_grant_expiry_seconds,
+    }
+    return sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def file_runtime_settings(config: ServiceConfig) -> FileRuntimeSettings:
+    """File-only capability; unrelated operations retain their existing config."""
+    from carepulse.files.crypto import parse_keyring
+    from carepulse.files.tables import ATTACHMENT_CLASSES
+
+    policy = config.policy.file_policy
+    if (
+        not ATTACHMENT_CLASSES.intersection(policy.allowed_classes)
+        or not policy.scanner_required
+        or not config.scan_enabled
+        or config.file_encryption_key is None
+    ):
+        raise ConfigError("Medical attachment processing unavailable")
+    parse_keyring(config.file_encryption_key)
+    root = Path(_required_path("CP_FILE_ROOT"))
+    if not root.is_absolute() or ".." in root.parts:
+        raise ConfigError("Invalid CP_FILE_ROOT")
+    lease = _positive_seconds("CP_FILE_LEASE_SECONDS")
+    timeout = _positive_seconds("CP_FILE_SCAN_TIMEOUT_SECONDS")
+    if timeout >= lease:
+        raise ConfigError("File scan timeout exceeds lease")
+    return FileRuntimeSettings(root, lease, timeout, _flag("CP_FILE_DISPOSAL_ENABLED"))
 
 
 def _required(name: str) -> str:

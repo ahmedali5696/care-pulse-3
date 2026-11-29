@@ -9,6 +9,8 @@ services:
     networks:
       - application
       - database
+    tmpfs:
+      - /tmp:mode=1777
     depends_on:
       - api
     environment:
@@ -33,7 +35,8 @@ services:
       CP_RECOVERY_FINGERPRINT_KEY_VERSION: ${CP_RECOVERY_FINGERPRINT_KEY_VERSION:?Set current recovery fingerprint key version}
       CP_RECOVERY_FINGERPRINT_RETAINED_KEY_FILES: ${CP_RECOVERY_FINGERPRINT_RETAINED_KEY_FILES:-}
       CP_MAIL_ENABLED: ${CP_MAIL_ENABLED:?Set explicit mail enablement}
-      CP_SCAN_ENABLED: ${CP_SCAN_ENABLED:?Set explicit scan enablement}
+      CP_SCAN_ENABLED: "false"
+      CP_FILE_PHASE_TIMEOUT_SECONDS: ${CP_FILE_PHASE_TIMEOUT_SECONDS:-}
       CP_SMTP_HOST: ${CP_SMTP_HOST:-}
       CP_SMTP_PORT: ${CP_SMTP_PORT:-}
     secrets:
@@ -82,6 +85,10 @@ services:
       CP_SCAN_ENABLED: ${CP_SCAN_ENABLED:?Set explicit scan enablement}
       CP_SCAN_HOST: ${CP_SCAN_HOST:-}
       CP_SCAN_PORT: ${CP_SCAN_PORT:-}
+      CP_FILE_ROOT: /srv/private-files
+      CP_FILE_LEASE_SECONDS: ${CP_FILE_LEASE_SECONDS:-}
+      CP_FILE_SCAN_TIMEOUT_SECONDS: ${CP_FILE_SCAN_TIMEOUT_SECONDS:-}
+      CP_FILE_DISPOSAL_ENABLED: ${CP_FILE_DISPOSAL_ENABLED:-}
     secrets:
       - active_policy
       - api_db_password
@@ -131,6 +138,10 @@ services:
       CP_FILE_ENCRYPTION_KEY_FILE: /run/secrets/file_encryption_key
       CP_MAIL_ENABLED: ${CP_MAIL_ENABLED:?Set explicit mail enablement}
       CP_SCAN_ENABLED: ${CP_SCAN_ENABLED:?Set explicit scan enablement}
+      CP_FILE_ROOT: /srv/private-files
+      CP_FILE_LEASE_SECONDS: ${CP_FILE_LEASE_SECONDS:-}
+      CP_FILE_SCAN_TIMEOUT_SECONDS: ${CP_FILE_SCAN_TIMEOUT_SECONDS:-}
+      CP_FILE_DISPOSAL_ENABLED: ${CP_FILE_DISPOSAL_ENABLED:-}
     secrets:
       - active_policy
       - worker_db_password

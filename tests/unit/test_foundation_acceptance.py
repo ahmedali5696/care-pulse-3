@@ -165,6 +165,7 @@ def test_wave4_ampersand_ref_retains_exact_workflow_identity(env):
         "w3-boundary-security",
         "w4-file-persistence",
         "w4-file-migration",
+        "w4-file-races",
     ],
 )
 def test_wave3_diagnostic_remains_isolated_from_full_acceptance(env, diagnostic):
@@ -537,13 +538,13 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
     core = inventory.REPORT_COUNTS["ordinary-db-core"]
     clinical = inventory.REPORT_COUNTS["ordinary-db-clinical"]
     assert not core.keys() & clinical.keys()
-    assert (sum(core.values()), sum(clinical.values())) == (499, 173)
-    assert (len(core), len(clinical)) == (13, 17)
+    assert (sum(core.values()), sum(clinical.values())) == (499, 204)
+    assert (len(core), len(clinical)) == (13, 18)
     assert list(clinical)[:2] == ["w3_boundary_security", "w3_queue_scope"]
     db = core | clinical
     stack = inventory.REPORT_COUNTS["ordinary-stack"]
-    assert (sum(db.values()), sum(stack.values())) == (672, 612)
-    assert (len(db), len(stack)) == (30, 33)
+    assert (sum(db.values()), sum(stack.values())) == (703, 623)
+    assert (len(db), len(stack)) == (31, 37)
     assert db["w3_intake"] == 10
     assert (db["w3_queue_policy"], db["w3_placement_races"]) == (11, 4)
     assert (db["w3_visits"], db["w3_visit_races"], stack["w3_visit_bff"]) == (11, 10, 1)
@@ -571,9 +572,16 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
         stack["web-ingress"],
     ) == (1, 4, 4, 3)
     assert (db["w4_file_persistence"], db["w4_file_migration"]) == (6, 2)
-    assert sum(len(counts) for counts in inventory.REPORT_COUNTS.values()) == 70
     assert (
-        sum(sum(counts.values()) for counts in inventory.REPORT_COUNTS.values()) == 1502
+        db["w4_file_races"],
+        stack["w4_files_bff"],
+        stack["w4_files_transport_loss"],
+        stack["w4_files_scanner_outage"],
+        stack["w4_files_policy_mismatch"],
+    ) == (31, 8, 1, 1, 1)
+    assert sum(len(counts) for counts in inventory.REPORT_COUNTS.values()) == 75
+    assert (
+        sum(sum(counts.values()) for counts in inventory.REPORT_COUNTS.values()) == 1544
     )
     assert not db.keys() & stack.keys()
     assert not (

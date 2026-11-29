@@ -132,6 +132,65 @@ def test_web_policy_preserves_values_or_reports_sanitized_failure(
         assert json.loads(completed.stdout)["policy"] == json.loads(policy_text)
 
 
+@pytest.mark.parametrize(
+    "variant",
+    [
+        "valid",
+        "disabled",
+        "unmapped",
+        "missing-timeout",
+        "invalid-timeout",
+        "changed-limit",
+        "reordered",
+    ],
+)
+def test_attachment_policy_digest_matches_api_and_rejects_disabled_processing(
+    web_env, variant
+):
+    policy = json.loads((ROOT / "tests/fixtures/b21-file-policy.json").read_text())
+    web_env["CP_FILE_PHASE_TIMEOUT_SECONDS"] = "60"
+    if variant == "disabled":
+        policy["file_policy"]["scanner_required"] = False
+    elif variant == "unmapped":
+        policy["file_policy"]["allowed_classes"] = ["synthetic-unmapped"]
+    elif variant == "missing-timeout":
+        del web_env["CP_FILE_PHASE_TIMEOUT_SECONDS"]
+    elif variant == "invalid-timeout":
+        web_env["CP_FILE_PHASE_TIMEOUT_SECONDS"] = "0"
+    elif variant == "changed-limit":
+        policy["file_policy"]["max_file_bytes"] -= 1
+    elif variant == "reordered":
+        for name in ("allowed_extensions", "allowed_mime_types", "allowed_classes"):
+            policy["file_policy"][name].reverse()
+    Path(web_env["CP_POLICY_FILE"]).write_text(json.dumps(policy), encoding="utf-8")
+    probe = """
+import { loadWebConfig, attachmentPolicy } from './apps/web/config.ts';
+try { console.log(attachmentPolicy(loadWebConfig().policy).digest); }
+catch { process.exitCode = 1; }
+"""
+    completed = subprocess.run(
+        ["node", "--no-warnings", "--experimental-strip-types", "--input-type=module"],
+        input=probe,
+        cwd=ROOT,
+        env=web_env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if variant in {"disabled", "unmapped", "missing-timeout", "invalid-timeout"}:
+        assert completed.returncode != 0 and not completed.stdout
+        return
+    from unittest.mock import patch
+
+    from carepulse.config import _load_policy, file_policy_digest
+
+    with patch.dict(os.environ, {"CP_POLICY_FILE": web_env["CP_POLICY_FILE"]}):
+        expected = file_policy_digest(_load_policy())
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.strip() == expected
+
+
 # Cases: loopback/approved hostnames, private IPv4 edges, public addresses,
 # unsupported protocols, credentials, path/query/fragment and malformed URLs.
 @pytest.mark.parametrize(

@@ -368,6 +368,7 @@ def test_f01_populated_0040_cutover_preserves_history_and_rolls_back_each_correc
             "0071_b20_staff",
             "0072_b20_worker",
             "0073_d10_files",
+            "0074_b21_files",
         ]
         assert any(row["disposition"] == "ACTIVE" for row in retained["queue_entries"])
         for revision in revisions:
@@ -473,6 +474,9 @@ def test_f01_populated_0040_cutover_preserves_history_and_rolls_back_each_correc
                     b20_constraints = current_constraints
                 elif target == "0073_d10_files":
                     assert b20_constraints <= current_constraints
+                    d10_constraints = current_constraints
+                elif target == "0074_b21_files":
+                    assert d10_constraints <= current_constraints
                 else:
                     assert set(original_constraints) <= current_constraints
                 after = _snapshot(connection)
@@ -509,6 +513,7 @@ def test_f01_populated_0040_cutover_preserves_history_and_rolls_back_each_correc
                         "download_grants",
                         "staging_attempts",
                         "upload_chunks",
+                        "b21_cleanup_claims",
                     )
                 ]
             )
