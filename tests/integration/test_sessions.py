@@ -406,6 +406,14 @@ def test_two_valid_signins_share_bounded_web_pool_without_leaking_tenant(owner):
     with _database() as connection:
         other = _seed_owner(connection)
 
+    # B-23 native SSE must not initialize a second auth pool outside Next.
+    stale_cookie = _login(other)
+    with _database() as connection:
+        connection.execute(
+            'DELETE FROM public."session" WHERE "userId"=%s', (other.user,)
+        )
+    _denied(_request("/api/events/stream", cookie=stale_cookie), 401, "UNAUTHENTICATED")
+
     start = Barrier(3)
 
     def sign_in(actor):
