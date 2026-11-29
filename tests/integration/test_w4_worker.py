@@ -10,14 +10,14 @@ import socket
 import subprocess
 import sys
 import time
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
 from uuid import UUID, uuid4
 
 import pytest
-from carepulse.config import ConfigError, validate_worker_readiness_config
+from carepulse.config import ConfigError, _load_policy, validate_worker_readiness_config
 from carepulse.health import _database_ready
 from carepulse.notifications import email_sender
 from carepulse.notifications.delivery_material import encrypt_delivery_token
@@ -44,6 +44,7 @@ from test_w3_intake import intake_clinic as intake_clinic  # noqa: PLC0414
 from test_w4_notifications import cancel_source, delivery, notifications
 
 from apps.worker import jobs
+from apps.worker.status import STATUS_PATH, probe_status
 
 
 def _mailbox(recipient: str) -> list[str]:
@@ -334,7 +335,7 @@ def test_compose_scheduled_worker_delivers_mail_notifications_and_due_cutoffs(
         # Seed B-23 notification source and multi-tenant/older-day/disabled cutoff targets.
         event_id = cancel_source(intake_clinic)
         today, yesterday = _cairo_today_and_yesterday()
-        version = _configure(intake_clinic, enabled=True, clock="00:00")
+        _configure(intake_clinic, enabled=False)
         due_today = UUID(
             _seed_booked(
                 intake_clinic,
@@ -349,8 +350,6 @@ def test_compose_scheduled_worker_delivers_mail_notifications_and_due_cutoffs(
                 yesterday,
             )["id"]
         )
-        waiting = waiting_case(intake_clinic, day=today)
-        waiting_id = UUID(waiting["appointment_id"])
         admitted_waiting = waiting_case(intake_clinic, day=today)
         exam_proj = _admit(
             intake_clinic,
@@ -360,6 +359,8 @@ def test_compose_scheduled_worker_delivers_mail_notifications_and_due_cutoffs(
             ),
         )
         exam_id = UUID(exam_proj["appointment_id"])
+        waiting = waiting_case(intake_clinic, day=today)
+        waiting_id = UUID(waiting["appointment_id"])
         future_day = today + timedelta(days=5)
         future_booked = UUID(
             _seed_booked(
@@ -368,6 +369,8 @@ def test_compose_scheduled_worker_delivers_mail_notifications_and_due_cutoffs(
                 future_day,
             )["id"]
         )
+        # Establish protected Waiting/In Examination states before discovery can act.
+        version = _configure(intake_clinic, enabled=True, clock="00:00")
 
         # Request-time auth recovery throttling remains enforced while worker delivers.
         with _database() as conn:
@@ -394,7 +397,7 @@ def test_compose_scheduled_worker_delivers_mail_notifications_and_due_cutoffs(
             conn.execute(
                 "DELETE FROM public.auth_login_attempts WHERE dimension='source'"
             )
-        for _ in range(3):
+        for _ in range(_load_policy().recovery_max_attempts):
             ok_status, _ = _post(
                 "/api/auth/reset-request", {"email": throttle_owner.email}
             )
@@ -517,35 +520,46 @@ def test_subprocess_worker_restart_stop_points_and_confirmed_fence_crash(
             stderr=subprocess.STDOUT,
             text=True,
         )
-        _wait_until(
-            lambda: sock_path.exists(),
-            timeout_seconds=10.0,
-            message="Socket did not bind",
-        )
-        worker_proc = subprocess.Popen(
-            [sys.executable, "/srv/apps/worker/main.py"],
-            env=w_env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
+        worker_proc = None
         try:
+            _wait_until(
+                lambda: sock_path.exists(),
+                timeout_seconds=10.0,
+                message="Socket did not bind",
+            )
+            worker_proc = subprocess.Popen(
+                [sys.executable, "/srv/apps/worker/main.py"],
+                env=w_env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            _wait_until(
+                lambda: (
+                    probe_status(STATUS_PATH, "live", worker_proc.pid)
+                    and probe_status(STATUS_PATH, "ready", worker_proc.pid)
+                ),
+                message="Fresh worker process did not become live and ready",
+            )
             _wait_until(
                 predicate,
                 timeout_seconds=timeout_seconds,
                 message="Worker/sender pair did not reach expected state",
             )
         finally:
-            worker_proc.terminate()
-            sender_proc.terminate()
-            w_out, _ = worker_proc.communicate(timeout=10)
-            s_out, _ = sender_proc.communicate(timeout=10)
-            worker_log.write_text(
-                worker_log.read_text() + w_out if worker_log.exists() else w_out
-            )
-            sender_log.write_text(
-                sender_log.read_text() + s_out if sender_log.exists() else s_out
-            )
+            try:
+                if worker_proc is not None:
+                    worker_proc.terminate()
+                    w_out, _ = worker_proc.communicate(timeout=10)
+                    worker_log.write_text(
+                        worker_log.read_text() + w_out if worker_log.exists() else w_out
+                    )
+            finally:
+                sender_proc.terminate()
+                s_out, _ = sender_proc.communicate(timeout=10)
+                sender_log.write_text(
+                    sender_log.read_text() + s_out if sender_log.exists() else s_out
+                )
         return w_out, s_out
 
     try:
@@ -774,9 +788,11 @@ def test_cairo_dst_midnight_disabled_and_stale_cutoff_discovery(
             )
             fold = conn.scalar(
                 text(
-                    "SELECT public.b20_cutoff_instant('2026-10-30'::date, '00:30'::time)"
+                    "SELECT public.b20_cutoff_instant('2026-10-29'::date, '23:30'::time)"
                 )
             )
+            assert gap == datetime(2026, 4, 23, 22, tzinfo=UTC)
+            assert fold == datetime(2026, 10, 29, 21, 30, tzinfo=UTC)
             assert gap.astimezone(CAIRO).strftime("%H:%M") == "01:00"
             assert fold.astimezone(CAIRO).utcoffset() == timedelta(hours=2)
 
@@ -802,8 +818,19 @@ def test_cairo_dst_midnight_disabled_and_stale_cutoff_discovery(
         monkeypatch.setenv("CP_WORKER_MAIL_SOCKET_PATH", str(tmp_path / "unused.sock"))
 
         sched = jobs.WorkerScheduler(engine=worker_engine)
-        assert sched.run_tick()["cutoffs"] == 0
-        assert jobs.enumerate_due_cutoffs(worker_engine, None, 100) == []
+        assert all(
+            tenant != intake_clinic.tenant
+            for tenant, _, _ in jobs.enumerate_due_cutoffs(worker_engine, None, 100)
+        )
+        sched.run_tick()
+        with migration.connect() as conn:
+            assert (
+                conn.scalar(
+                    text("SELECT status FROM public.appointments WHERE id = :id"),
+                    {"id": disabled_appt},
+                )
+                == "Booked"
+            )
 
         # 3. Seed due older day + future + stale version across discovery restarts.
         version = _configure(intake_clinic, enabled=True, clock="00:00")

@@ -498,7 +498,10 @@ def _handle_socket_client(
     after_tenant: UUID | None,
     batch_limit: int,
 ) -> UUID | None:
-    op = parse_worker_socket_request(_read_bounded_request(client))
+    try:
+        op = parse_worker_socket_request(_read_bounded_request(client))
+    except OSError:
+        return after_tenant
     if op is None:
         disposition = "DENIED"
     elif op == "health":
@@ -519,7 +522,9 @@ def _handle_socket_client(
             ValueError,
         ):
             disposition = "UNAVAILABLE"
-    client.sendall(json.dumps({"disposition": disposition}).encode("ascii") + b"\n")
+    # A timed-out worker must not stop the sender or undo durable settlement.
+    with suppress(OSError):
+        client.sendall(json.dumps({"disposition": disposition}).encode("ascii") + b"\n")
     return after_tenant
 
 

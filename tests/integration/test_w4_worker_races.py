@@ -46,7 +46,7 @@ from apps.worker.jobs import enumerate_due_cutoffs
 
 
 def _public_pem() -> bytes:
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
     return key.public_key().public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
     )
@@ -186,11 +186,12 @@ def _job_snapshot(migration, job: UUID):
 
 
 def _hold_and_observe_worker_lock(
-    migration, worker, statement_marker: str, holder_fn, waiter_fn
+    migration, worker, statement_marker: str, holder_fn, waiter_fn, snapshot
 ):
     holder_pid = None
     waiter_pid = []
     waiting = Event()
+    before = snapshot()
 
     def observe(connection, _cursor, statement, _params, _context, _many):
         if statement_marker in statement:
@@ -208,6 +209,7 @@ def _hold_and_observe_worker_lock(
                 assert waiter_pid[0] != holder_pid
                 with migration.connect() as observer:
                     wait_for_postgres_lock(observer, waiter_pid[0], holder_pid)
+                assert snapshot() == before
             finally:
                 event.remove(worker, "before_cursor_execute", observe)
         return holder_result, waiter_future.result(timeout=15)
@@ -229,10 +231,12 @@ def test_active_lease_denies_reclaim_for_worker_and_sender(
             email_sender._tenant(conn, tenant)
             first = claim_delivery_job(conn, settings.policy, job)
             assert first is not None and first.generation == 1
+        before = _job_snapshot(clinic.migration, job)
         with sender.begin() as conn:
             email_sender._tenant(conn, tenant)
             assert claim_delivery_job(conn, settings.policy, job) is None
             assert claim_delivery_job(conn, settings.policy, None) is None
+        assert _job_snapshot(clinic.migration, job) == before
     finally:
         sender.dispose()
 
@@ -244,7 +248,6 @@ def test_finish_first_blocks_or_skips_competing_reclaim(
     event_id = cancel_source(clinic)
     claim = outbox.claim_delivery(worker, clinic.tenant, POLICY, event_id)
     assert claim is not None
-    _expire_outbox_lease(clinic.migration, clinic.tenant, event_id)
 
     def hold_finish(conn):
         res = conn.scalar(
@@ -256,24 +259,31 @@ def test_finish_first_blocks_or_skips_competing_reclaim(
         assert res["outcome"] == "PUBLISHED"
         return res
 
-    _, reclaim_res = _hold_and_observe_worker_lock(
+    published, reclaim_res = _hold_and_observe_worker_lock(
         clinic.migration,
         worker,
         "SELECT public.f01_b23_claim(",
         hold_finish,
         lambda: outbox.claim_delivery(worker, clinic.tenant, POLICY, event_id),
+        lambda: (delivery(clinic, event_id), notifications(clinic, event_id)),
     )
     assert reclaim_res is None
     assert delivery(clinic, event_id)["outcome"] == "PUBLISHED"
-    assert len(notifications(clinic, event_id)) > 0
+    assert len(notifications(clinic, event_id)) == published["published_count"] > 0
+    settled = (delivery(clinic, event_id), notifications(clinic, event_id))
+    assert outbox.claim_delivery(worker, clinic.tenant, POLICY, event_id) is None
+    assert (delivery(clinic, event_id), notifications(clinic, event_id)) == settled
 
     sender, settings = _sender_settings(role_engine)
     try:
         tenant, _, job = _seed_invitation_job(clinic.migration)
         with sender.begin() as conn:
             email_sender._tenant(conn, tenant)
-            sender_claim = claim_delivery_job(conn, settings.policy, job)
+            sender_claim = claim_delivery_job(
+                conn, ClaimPolicy(timedelta(seconds=3), 3), job
+            )
             assert sender_claim is not None
+        before = _job_snapshot(clinic.migration, job)
 
         s_ready, s_release = Event(), Event()
 
@@ -288,18 +298,41 @@ def test_finish_first_blocks_or_skips_competing_reclaim(
 
         with ThreadPoolExecutor(max_workers=1) as pool:
             f_sender = pool.submit(finish_sender)
-            assert s_ready.wait(10)
-            with sender.begin() as conn:
-                email_sender._tenant(conn, tenant)
-                # Candidate selection uses FOR UPDATE SKIP LOCKED while finish holds the row lock.
-                assert claim_delivery_job(conn, settings.policy, job) is None
-            assert _job_snapshot(clinic.migration, job)[:3] == ("CLAIMED", 1, 1)
-            s_release.set()
+            try:
+                assert s_ready.wait(10)
+                # The committed candidate must actually be due while the uncommitted finish holds its lock.
+                with clinic.migration.connect() as observer:
+                    observer.execute(
+                        text("SELECT pg_sleep_until(:deadline)"),
+                        {"deadline": sender_claim.lease_expires_at},
+                    )
+                    assert observer.scalar(
+                        text("SELECT clock_timestamp() >= :deadline"),
+                        {"deadline": sender_claim.lease_expires_at},
+                    )
+                with sender.begin() as conn:
+                    email_sender._tenant(conn, tenant)
+                    assert claim_delivery_job(conn, settings.policy, job) is None
+                    assert claim_delivery_job(conn, settings.policy, None) is None
+                assert _job_snapshot(clinic.migration, job) == before
+            finally:
+                s_release.set()
             f_sender.result()
         with sender.begin() as conn:
             email_sender._tenant(conn, tenant)
             assert claim_delivery_job(conn, settings.policy, job) is None
+            assert claim_delivery_job(conn, settings.policy, None) is None
+            assert not finish_delivery_job(
+                conn, sender_claim, JobOutcome("SENT", detail="STALE")
+            )
         assert _job_snapshot(clinic.migration, job)[:3] == ("SENT", 1, 1)
+        assert _job_snapshot(clinic.migration, job)[3:] == (
+            None,
+            None,
+            None,
+            "SMTP_ACCEPTED",
+            False,
+        )
     finally:
         sender.dispose()
 
@@ -340,13 +373,23 @@ def test_reclaim_first_fences_stale_finish_and_retry(
         "SELECT public.f01_b23_publish(",
         hold_reclaim,
         run_stale_finish,
+        lambda: (delivery(clinic, event_id), notifications(clinic, event_id)),
     )
     assert sqlstate == "42501"
-    assert delivery(clinic, event_id)["generation"] == 2
+    reclaimed = delivery(clinic, event_id)
+    assert reclaimed["generation"] == reclaimed["attempt_count"] == 2
+    assert (
+        reclaimed["claimant_id"]
+        == reclaimed["attempt_reference"]
+        == str(reclaimed_claim.claimant_id)
+    )
+    assert reclaimed["outcome"] == "CLAIMED"
     assert notifications(clinic, event_id) == []
     with pytest.raises(DBAPIError) as denied:
         outbox.fail_delivery(worker, stale, POLICY, "PUBLICATION_FAILED")
     assert denied.value.orig.sqlstate == "42501"
+    assert delivery(clinic, event_id) == reclaimed
+    assert notifications(clinic, event_id) == []
     published = outbox.publish_delivery(worker, reclaimed_claim)
     assert published["outcome"] == "PUBLISHED" and published["generation"] == 2
 
@@ -358,6 +401,7 @@ def test_reclaim_first_fences_stale_finish_and_retry(
             old_claim = claim_delivery_job(conn, settings.policy, job)
             assert old_claim is not None
         _expire_job_lease(clinic.migration, job)
+        before = _job_snapshot(clinic.migration, job)
 
         s_ready, s_release = Event(), Event()
         new_claim = [None]
@@ -372,31 +416,44 @@ def test_reclaim_first_fences_stale_finish_and_retry(
 
         with ThreadPoolExecutor(max_workers=1) as pool:
             f_rec = pool.submit(reclaim_sender)
-            assert s_ready.wait(10)
-            with sender.begin() as conn:
-                email_sender._tenant(conn, tenant)
-                # SKIP LOCKED observes no work while generation 2 holds the candidate lock.
-                assert not finish_delivery_job(
-                    conn, old_claim, JobOutcome("SENT", detail="STALE")
-                )
-            assert _job_snapshot(clinic.migration, job)[:3] == ("CLAIMED", 1, 1)
-            s_release.set()
+            try:
+                assert s_ready.wait(10)
+                with sender.begin() as conn:
+                    email_sender._tenant(conn, tenant)
+                    # SKIP LOCKED observes no work while generation 2 holds the candidate lock.
+                    assert not finish_delivery_job(
+                        conn, old_claim, JobOutcome("SENT", detail="STALE")
+                    )
+                assert _job_snapshot(clinic.migration, job) == before
+            finally:
+                s_release.set()
             f_rec.result()
 
+        reclaimed = _job_snapshot(clinic.migration, job)
+        assert reclaimed[:3] == ("CLAIMED", 2, 2)
+        assert reclaimed[3:] == (new_claim[0].owner, None, None, None, True)
         for stale_outcome in (
             JobOutcome("SENT", detail="STALE"),
             JobOutcome("FAILED", detail="STALE"),
+            JobOutcome("READY", not_before=old_claim.lease_expires_at, detail="STALE"),
         ):
             with sender.begin() as conn:
                 email_sender._tenant(conn, tenant)
                 assert not finish_delivery_job(conn, old_claim, stale_outcome)
-        assert _job_snapshot(clinic.migration, job)[:3] == ("CLAIMED", 2, 2)
+            assert _job_snapshot(clinic.migration, job) == reclaimed
         with sender.begin() as conn:
             email_sender._tenant(conn, tenant)
             assert finish_delivery_job(
                 conn, new_claim[0], JobOutcome("SENT", detail="SMTP_ACCEPTED")
             )
         assert _job_snapshot(clinic.migration, job)[:3] == ("SENT", 2, 2)
+        assert _job_snapshot(clinic.migration, job)[3:] == (
+            None,
+            None,
+            None,
+            "SMTP_ACCEPTED",
+            False,
+        )
     finally:
         sender.dispose()
 
@@ -417,7 +474,11 @@ def test_failed_and_lost_db_commit_reconciles_to_one_effect(
         )
         assert result["outcome"] == "PUBLISHED"
         conn.rollback()
-    assert outbox.reconcile_delivery(worker, claim) is None
+    rolled_back = outbox.reconcile_delivery(worker, claim)
+    assert rolled_back["outcome"] == "CLAIMED"
+    assert rolled_back["generation"] == claim.generation
+    assert rolled_back["attempt_reference"] == str(claim.claimant_id)
+    assert notifications(clinic, event_id) == []
     settled = outbox.publish_delivery(worker, claim)
     assert settled["outcome"] == "PUBLISHED"
     reconciled = outbox.reconcile_delivery(worker, claim)
@@ -477,7 +538,9 @@ def test_ordinary_pre_handoff_fence_and_unknown_smtp_ack_block_reclaim_past_leas
         tenant_u, _, job_u = _seed_invitation_job(intake_clinic.migration)
         handoffs_u = []
 
-        def broken_fence(_connection, _claim):
+        def broken_fence(connection, claim):
+            assert record_delivery_handoff_fence(connection, claim)
+            connection.commit()
             err = PostgresError("unknown fence commit")
             err._sqlstate = "08006"  # type: ignore[attr-defined]
             raise DBAPIError("UPDATE", {}, err)
@@ -493,6 +556,15 @@ def test_ordinary_pre_handoff_fence_and_unknown_smtp_ack_block_reclaim_past_leas
         with pytest.raises(DBAPIError):
             email_sender.send_one_job(tenant_u, job_u, settings)
         assert handoffs_u == []
+        unknown = _job_snapshot(intake_clinic.migration, job_u)
+        assert unknown[:3] == ("CLAIMED", 1, 1)
+        assert unknown[3] == unknown[4] and unknown[3] is not None
+        assert unknown[5:] == (1, None, True)
+        _expire_job_lease(intake_clinic.migration, job_u)
+        assert email_sender.send_one_job(tenant_u, job_u, settings) == "NOT_DUE"
+        assert email_sender.send_one_job(tenant_u, None, settings) == "NOT_DUE"
+        assert handoffs_u == []
+        assert _job_snapshot(intake_clinic.migration, job_u) == unknown
         monkeypatch.undo()
 
         # 2. Ambiguous SMTP acknowledgment and confirmed-fence crash past lease expiry
@@ -538,12 +610,15 @@ def test_ordinary_pre_handoff_fence_and_unknown_smtp_ack_block_reclaim_past_leas
                     )
 
             _expire_job_lease(intake_clinic.migration, job)
+            before = _job_snapshot(intake_clinic.migration, job)
             assert tenant not in email_sender.enumerate_sender_tenants(
                 sender, None, 1000
             )
             assert email_sender.send_one_job(tenant, job, settings) == "NOT_DUE"
             assert email_sender.send_one_job(tenant, None, settings) == "NOT_DUE"
             snap = _job_snapshot(intake_clinic.migration, job)
+            assert snap == before
+            assert len(calls) == (1 if scenario == "ambiguous_ack" else 0)
             assert (
                 snap[0] == "CLAIMED"
                 and snap[4:6] == (claim.owner, 1)
@@ -554,6 +629,7 @@ def test_ordinary_pre_handoff_fence_and_unknown_smtp_ack_block_reclaim_past_leas
                 assert not finish_delivery_job(
                     conn, claim, JobOutcome("SENT", detail="EXPIRED_WITHOUT_RECONCILE")
                 )
+            assert _job_snapshot(intake_clinic.migration, job) == before
 
             assert (
                 reconcile_delivery_handoff(
@@ -566,6 +642,7 @@ def test_ordinary_pre_handoff_fence_and_unknown_smtp_ack_block_reclaim_past_leas
                 )
                 == "AMBIGUOUS"
             )
+            assert _job_snapshot(intake_clinic.migration, job) == before
             if scenario == "ambiguous_ack":
                 assert (
                     reconcile_delivery_handoff(
@@ -580,6 +657,7 @@ def test_ordinary_pre_handoff_fence_and_unknown_smtp_ack_block_reclaim_past_leas
                 )
                 assert _job_snapshot(intake_clinic.migration, job)[:3] == ("SENT", 1, 1)
                 assert _job_snapshot(intake_clinic.migration, job)[7] is False
+                assert len(calls) == 1
             else:
                 assert (
                     reconcile_delivery_handoff(
@@ -592,6 +670,7 @@ def test_ordinary_pre_handoff_fence_and_unknown_smtp_ack_block_reclaim_past_leas
                 assert snap_ready[7] is True
                 assert email_sender.send_one_job(tenant, job, settings) == "SENT"
                 assert _job_snapshot(intake_clinic.migration, job)[:3] == ("SENT", 2, 2)
+                assert len(calls) == 1
     finally:
         sender.dispose()
 
@@ -656,9 +735,7 @@ def test_discovered_runner_cutoff_and_signed_checkin_serialize_both_orders(
             with pytest.raises(DBAPIError) as denied:
                 future.result(timeout=15)
             assert denied.value.orig.sqlstate == "23514"
-            with pytest.raises(DBAPIError) as cutoff_denied:
-                apply_selected_cutoff(worker, clinic.tenant, day, version)
-            assert cutoff_denied.value.orig.sqlstate in {"23514", "40001"}
+            assert apply_selected_cutoff(worker, clinic.tenant, day, version) == 0
             after = effects(clinic)
             assert committed == [after]
             row = next(a for a in after["appointments"] if a["id"] == str(target))

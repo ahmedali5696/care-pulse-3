@@ -1,6 +1,7 @@
 """Deterministic unit checks for B-25 worker config, socket frames, and scheduling."""
 
 import os
+import socket
 import threading
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -169,6 +170,20 @@ def test_sender_socket_request_parser_rejects_selectors_and_malformed_frames(
     raw: bytes, expected: str | None
 ) -> None:
     assert email_sender.parse_worker_socket_request(raw) == expected
+
+
+def test_disconnected_worker_preserves_sender_cursor(monkeypatch):
+    tenant = uuid4()
+    client, server = socket.socketpair()
+    with client, server:
+        client.sendall(b'{"op":"poll"}\n')
+
+        def settle_poll(*_args):
+            client.close()
+            return "SENT", tenant
+
+        monkeypatch.setattr(email_sender, "handle_worker_poll", settle_poll)
+        assert email_sender._handle_socket_client(server, None, None, None, 1) == tenant
 
 
 def test_worker_scheduler_cycles_cursors_discards_stale_cutoffs_and_honors_shutdown(

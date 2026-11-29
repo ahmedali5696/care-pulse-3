@@ -411,6 +411,16 @@ def test_f01_populated_0040_cutover_preserves_history_and_rolls_back_each_correc
                 retained["visits"] = [
                     row | {"recommendation": None} for row in retained["visits"]
                 ]
+            elif target == "0079_b25_worker":
+                retained["delivery_jobs"] = [
+                    row
+                    | {
+                        "handoff_owner": None,
+                        "handoff_generation": None,
+                        "handoff_fenced_at": None,
+                    }
+                    for row in retained["delivery_jobs"]
+                ]
             with migration.connect() as connection:
                 assert _historic_rows(connection) == retained
                 assert _private_nonces(connection) == [
