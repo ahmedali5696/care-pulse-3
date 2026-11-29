@@ -34,6 +34,20 @@ from test_w3_visit_races import _visit_command
 from test_w3_visits import admitted, detail, effects, terminal_body, visit_request
 
 POLICY = NotificationPolicy(120, 2, 60)
+DELIVERY_TABLES = (
+    "outbox_deliveries",
+    "recipient_notifications",
+    "tenant_stream_state",
+)
+WORKER_FUNCTIONS = {
+    "f01_b23_notification_tenants",
+    "f01_b23_claim",
+    "f01_b23_publish",
+    "f01_b23_reconcile",
+    "f01_b23_fail",
+}
+API_FUNCTIONS = {"f01_b23_batch", "f01_b23_snapshot", "f01_b23_mark_read"}
+IDENTITY_FUNCTIONS = {"f01_b23_scope", "f01_b23_cursor"}
 
 
 def source(clinic, target, kind):
@@ -428,29 +442,206 @@ def test_retry_exhaustion_and_lost_commit_reconcile(intake_clinic, worker, monke
     assert effects(clinic) == before
 
 
+def _assert_delivery_acl(connection, roles):
+    assert connection.execute(
+        text("""SELECT relname, relrowsecurity, relforcerowsecurity,
+            relowner='carepulse_migration'::regrole
+            FROM pg_class WHERE relnamespace='public'::regnamespace
+            AND relname=ANY(:tables) ORDER BY relname"""),
+        {"tables": list(DELIVERY_TABLES)},
+    ).all() == [(name, True, True, True) for name in sorted(DELIVERY_TABLES)]
+    assert connection.execute(
+        text("""SELECT tablename, roles::text, cmd, qual, with_check
+            FROM pg_policies WHERE schemaname='public' AND tablename=ANY(:tables)
+            ORDER BY tablename"""),
+        {"tables": list(DELIVERY_TABLES)},
+    ).all() == [
+        (name, "{carepulse_migration}", "ALL", "true", "true")
+        for name in sorted(DELIVERY_TABLES)
+    ]
+    catalog_roles = [
+        "public",
+        "carepulse_runtime",
+        "carepulse_identity_owner",
+        "carepulse_policy_seed",
+        *roles,
+    ]
+    assert (
+        connection.execute(
+            text("""SELECT role_name, table_name, privilege
+            FROM unnest(CAST(:roles AS text[])) AS role_name
+            CROSS JOIN unnest(CAST(:tables AS text[])) AS table_name
+            CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('DELETE'),
+                ('TRUNCATE'),('REFERENCES'),('TRIGGER'),('MAINTAIN')) p(privilege)
+            WHERE has_table_privilege(role_name,'public.'||table_name,privilege)
+                OR CASE WHEN privilege IN ('SELECT','INSERT','UPDATE','REFERENCES')
+                    THEN has_any_column_privilege(role_name,'public.'||table_name,privilege)
+                    ELSE false END"""),
+            {"roles": catalog_roles, "tables": list(DELIVERY_TABLES)},
+        ).all()
+        == []
+    )
+    grants = set(
+        connection.execute(
+            text("""SELECT role_name, p.proname FROM pg_proc p
+            CROSS JOIN unnest(CAST(:roles AS text[])) AS role_name
+            WHERE p.pronamespace='public'::regnamespace
+                AND (left(p.proname,8)='f01_b23_' OR left(p.proname,4)='b23_')
+                AND has_function_privilege(role_name,p.oid,'EXECUTE')"""),
+            {"roles": catalog_roles},
+        ).all()
+    )
+    assert grants == (
+        {("carepulse_worker", name) for name in WORKER_FUNCTIONS}
+        | {("carepulse_api", name) for name in API_FUNCTIONS}
+        | {("carepulse_identity_owner", name) for name in IDENTITY_FUNCTIONS}
+    )
+    assert set(
+        connection.scalars(
+            text("""SELECT proname FROM pg_proc
+        WHERE pronamespace='public'::regnamespace AND prosecdef
+            AND (left(proname,8)='f01_b23_' OR left(proname,4)='b23_')
+            AND proconfig=ARRAY['search_path=pg_catalog, pg_temp']""")
+        )
+    ) == (WORKER_FUNCTIONS | API_FUNCTIONS | IDENTITY_FUNCTIONS)
+
+
+def _assert_delivery_constraints(clinic, foreign, event_id, foreign_event):
+    params = {
+        "tenant": clinic.tenant,
+        "event": event_id,
+        "foreign_event": foreign_event,
+        "foreign_recipient": foreign.receptionist.staff_id,
+        "missing": uuid4(),
+    }
+    before = [
+        (delivery(c, event), notifications(c, event), effects(c))
+        for c, event in ((clinic, event_id), (foreign, foreign_event))
+    ]
+    with clinic.migration.begin() as conn:
+        assert conn.scalar(text("SELECT session_user")) == "carepulse_migration"
+        stream_before = conn.execute(
+            text("""SELECT organization_id,next_position
+            FROM public.tenant_stream_state WHERE organization_id IN (:tenant,:other)
+            ORDER BY organization_id"""),
+            {"tenant": clinic.tenant, "other": foreign.tenant},
+        ).all()
+        delivery_scope = " WHERE organization_id=:tenant AND event_id=:event"
+        notification_copy = """WITH copy AS (SELECT n.*, gen_random_uuid() AS new_id
+            FROM public.recipient_notifications n WHERE organization_id=:tenant AND event_id=:event)
+            INSERT INTO public.recipient_notifications (id,organization_id,event_id,consumer,
+                recipient_id,recipient_role,notification_type,payload,origin_role,position,published_at,read_at)
+            SELECT new_id,organization_id,event_id,consumer,recipient_id,recipient_role,{kind},
+                jsonb_set(payload,'{{notification_id}}',to_jsonb(new_id)),origin_role,{position},published_at,read_at
+            FROM copy"""
+        probes = (
+            (
+                "INSERT INTO public.outbox_deliveries SELECT * FROM public.outbox_deliveries"
+                + delivery_scope,
+                "23505",
+            ),
+            (
+                "UPDATE public.outbox_deliveries SET generation=generation+1"
+                + delivery_scope,
+                "23514",
+            ),
+            (
+                "UPDATE public.outbox_deliveries SET outcome='CLAIMED'"
+                + delivery_scope,
+                "23514",
+            ),
+            (
+                """INSERT INTO public.outbox_deliveries SELECT organization_id,:foreign_event,
+                consumer,claimant_id,generation,lease_expires_at,attempt_count,next_eligible_at,
+                outcome,failure_category,attempt_reference,published_count FROM public.outbox_deliveries"""
+                + delivery_scope,
+                "23503",
+            ),
+            (
+                "UPDATE public.recipient_notifications SET recipient_id=:foreign_recipient"
+                + delivery_scope,
+                "23503",
+            ),
+            (
+                """UPDATE public.recipient_notifications SET event_id=:foreign_event,
+                payload=jsonb_set(payload,'{event_id}',to_jsonb(CAST(:foreign_event AS uuid)))"""
+                + delivery_scope,
+                "23503",
+            ),
+            (
+                notification_copy.format(
+                    kind="notification_type", position="position+1"
+                ),
+                "23505",
+            ),
+            (
+                notification_copy.format(
+                    kind="'OPERATIONAL_UPDATE'", position="position"
+                ),
+                "23505",
+            ),
+            (
+                "UPDATE public.recipient_notifications SET position=0" + delivery_scope,
+                "23514",
+            ),
+            ("INSERT INTO public.tenant_stream_state VALUES (:missing,1)", "23503"),
+            (
+                "UPDATE public.tenant_stream_state SET next_position=0 WHERE organization_id=:tenant",
+                "23514",
+            ),
+        )
+        for statement, state in probes:
+            with pytest.raises(DBAPIError) as rejected, conn.begin_nested():
+                conn.execute(text(statement), params)
+            assert rejected.value.orig.sqlstate == state
+        assert (
+            conn.execute(
+                text("""SELECT organization_id,next_position
+            FROM public.tenant_stream_state WHERE organization_id IN (:tenant,:other)
+            ORDER BY organization_id"""),
+                {"tenant": clinic.tenant, "other": foreign.tenant},
+            ).all()
+            == stream_before
+        )
+    assert [
+        (delivery(c, event), notifications(c, event), effects(c))
+        for c, event in ((clinic, event_id), (foreign, foreign_event))
+    ] == before
+
+
 def test_actual_login_and_foreign_scope_denials(intake_clinic, worker, role_engine):
     clinic = intake_clinic
     event_id = cancel_source(clinic)
     assert clinic.tenant in outbox.enumerate_notification_tenants(worker, None, 1000)
     assert clinic.other not in outbox.enumerate_notification_tenants(worker, None, 1000)
-    for role in (
+    roles = (
         "carepulse_api",
         "carepulse_sender",
         "carepulse_gate",
         "carepulse_operator",
-    ):
+        "carepulse_auth",
+        "carepulse_web",
+        "carepulse_worker",
+    )
+    with clinic.migration.connect() as conn:
+        _assert_delivery_acl(conn, roles)
+    for role in roles:
         engine = role_engine(role)
         try:
-            with pytest.raises(DBAPIError) as denied:
-                outbox.claim_delivery(engine, clinic.tenant, POLICY, event_id)
-            assert denied.value.orig.sqlstate == "42501"
+            with engine.connect() as conn:
+                assert conn.scalar(text("SELECT session_user")) == role
+                for table in DELIVERY_TABLES:
+                    with pytest.raises(DBAPIError) as denied, conn.begin_nested():
+                        conn.execute(text(f"SELECT count(*) FROM public.{table}"))
+                    assert denied.value.orig.sqlstate == "42501"
+            if role != "carepulse_worker":
+                with pytest.raises(DBAPIError) as denied:
+                    outbox.claim_delivery(engine, clinic.tenant, POLICY, event_id)
+                assert denied.value.orig.sqlstate == "42501"
         finally:
             engine.dispose()
     with pytest.raises(DBAPIError) as denied:
         outbox.claim_delivery(worker, clinic.other, POLICY, event_id)
-    assert denied.value.orig.sqlstate == "42501"
-    with pytest.raises(DBAPIError) as denied, worker.begin() as conn:
-        conn.execute(text("SELECT * FROM public.outbox_deliveries"))
     assert denied.value.orig.sqlstate == "42501"
     assert delivery(clinic, event_id) is None
     assert notifications(clinic, event_id) == []
@@ -480,3 +671,4 @@ def test_actual_login_and_foreign_scope_denials(intake_clinic, worker, role_engi
         origin="DOCTOR_OWNER",
         status="Cancelled",
     )
+    _assert_delivery_constraints(clinic, foreign, event_id, foreign_event)

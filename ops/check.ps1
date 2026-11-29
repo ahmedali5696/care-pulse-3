@@ -114,7 +114,7 @@ approved_bootstrap_files = {
     '.github/workflows/foundation.yml': '5dae33d8b5d18f005c57a0482970aa766e59fa3cf3ffc527a7adcfaef640ec29',
     '.github/workflows/fast-feedback.yml': '814f40f9f2a09d6337e5d4e14f1d4851e88301e64c1f28d5e538d3549dccce8b',
     'compose.yaml': '9fa05dcb722f5d98a3f9d05f9bde25897b6a89edefb0c288e3e350dd043b12f9',
-    'compose.compat.yaml': 'e88fe73556a5ff585a08f84f459ba3cd1fd56b5b28dd2fb75ebbc7d932efa0e0',
+    'compose.compat.yaml': 'b5db3597e5b57d9cde63858cd66960950a37eca35b546619ee7e5fc962d8ddf2',
     'apps/api/Dockerfile': '79f49406907612274faec51ee2c40608d7a46f0ffa07cbc64b4d871bfe740d23',
     'apps/web/Dockerfile': 'f4c68d5acdb939573661e8d79b1e08c901fa54cf87993464942eedab8f8df93b',
     'tests/fixtures/b22-pdf-qa-lock.txt': '8233e1dfe14cb79af5d78890d618b95d27d8126821768280c28b112586cf73a1',
@@ -1982,6 +1982,7 @@ if [[ "$mode" = compat-full ]]; then
   mkdir -m 1777 "$private/compat-results"
 fi
 source_dir="$RUNNER_TEMP/compat-source-0040"
+export CP_SOURCE_POLICY_FILE="$private/source-policy.json"
 if [ -e "$source_dir" ] || [ -L "$source_dir" ]; then
   echo 'FAIL existing private compatibility source directory'; exit 1
 fi
@@ -2048,6 +2049,11 @@ mkdir -m 0755 "$source_dir"
 git archive "$source_sha" | tar -x -C "$source_dir"
 echo "Verified immutable source commit $source_sha in $source_dir"
 export CP_SOURCE_CONTEXT="$source_dir"
+# The immutable source accepts its own exact historical policy shape.
+# Keep shared values identical; only the candidate's new SSE fields differ.
+cp "$source_dir/tests/fixtures/foundation-policy.json" "$CP_SOURCE_POLICY_FILE"
+chmod 0444 "$CP_SOURCE_POLICY_FILE"
+test "$(jq -cS . "$CP_SOURCE_POLICY_FILE")" = "$(jq -cS 'del(.sse_poll_interval_ms,.sse_batch_limit,.sse_max_auth_recheck_interval_ms)' "$CP_ACTIVE_POLICY_SOURCE_FILE")"
 export CP_COMPAT_ADAPTERS_DIR="$PWD/ops/compat"
 export CP_COMPAT_MANIFEST_DIR="$private/manifests"
 mkdir -m 0755 "$CP_COMPAT_MANIFEST_DIR"
