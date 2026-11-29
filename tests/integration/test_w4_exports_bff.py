@@ -865,7 +865,7 @@ def test_export_creation_and_handoff_denials_do_not_publish_or_disclose(
                 body=json.dumps(handoff).encode(),
                 query=policy,
             ),
-            401,
+            403,
         )
     _denied(
         _public(
