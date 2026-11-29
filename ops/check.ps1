@@ -1555,6 +1555,7 @@ YAML
     -v "$private/compose.json:/tmp/foundation-compose.json:ro"
     -v "$CP_SERVICE_KEY_SOURCE_FILE:/run/secrets/service_key:ro"
     -v "$CP_FILE_ENCRYPTION_KEY_SOURCE_FILE:/run/secrets/file_encryption_key:ro"
+    -v "$CP_OPERATOR_SECRET_FILE:/run/secrets/operator_password:ro"
     -v "$private/b21-policy-control:/tmp/b21-policy-control:rw")
   b21_check_report() {
     if grep -Eq '[0-9]+ skipped|no tests ran' "$private/$1.log"; then

@@ -1,5 +1,6 @@
 """T022 actual invited browser sessions, signed API phases, scanner and private volume."""
 
+import base64
 import json
 import os
 import secrets
@@ -31,6 +32,8 @@ from carepulse.identity.signing import (
 )
 from psycopg.rows import dict_row
 from runtime_identity_fixture import db_proof_headers
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from test_patients import PATIENT, browser_request
 from test_patients import invited_patients as invited_patients  # noqa: PLC0414
 from test_sessions import _WEB, _database, _login, _mutation_headers
@@ -958,6 +961,7 @@ def _invite_manager(sessions):
 
 def test_manager_and_receptionist_clinical_upload_not_original_authority(
     invited_patients,
+    role_engine,
 ):
     sessions = invited_patients
     manager = _invite_manager(sessions)
@@ -967,6 +971,7 @@ def test_manager_and_receptionist_clinical_upload_not_original_authority(
             "SELECT patient_id FROM public.visits WHERE id=%s", (visit,)
         ).fetchone()
     other_patient = _patient(sessions.owner)
+    clinical_originals = []
     for cookie in (sessions.receptionist, manager):
         before = _effects(sessions.clinic)
         _denied(
@@ -982,11 +987,24 @@ def test_manager_and_receptionist_clinical_upload_not_original_authority(
         assert _effects(sessions.clinic) == before
         for category in ("clinical-report", "handwritten-prescription"):
             body = b"synthetic approved visit file"
-            attachment = _init(
-                cookie, patient, len(body), **{"class": category, "visit_id": visit}
-            )
+            fields = {"class": category, "visit_id": visit}
+            if cookie == manager and category == "clinical-report":
+                # Valid one-pixel PNG provides an independently revocable extension.
+                body = base64.b64decode(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9ZkAAAAASUVORK5CYII="
+                )
+                fields.update(filename="synthetic.png", declared_mime="image/png")
+            attachment = _init(cookie, patient, len(body), **fields)
             target = attachment["attachment_id"]
-            staged = _projection(_upload(cookie, attachment, body), 200)
+            staged = _projection(
+                _upload(
+                    cookie,
+                    attachment,
+                    body,
+                    mime=fields.get("declared_mime", "text/plain"),
+                ),
+                200,
+            )
             _projection(_finalize(cookie, staged), 200)
             _assert_clean(target, body)
             _projection(_public(cookie, f"/api/attachments/{target}"), 200)
@@ -998,6 +1016,9 @@ def test_manager_and_receptionist_clinical_upload_not_original_authority(
             assert _effects(sessions.clinic) == before
             bearer = _grant(sessions.owner, target)
             assert _download(sessions.owner, target, bearer)[2] == body
+            clinical_originals.append(
+                (target, body, fields.get("filename") == "synthetic.png")
+            )
     body = b"synthetic preliminary report"
     attachment = _init(manager, other_patient, len(body))
     staged = _projection(_upload(manager, attachment, body), 200)
@@ -1005,6 +1026,116 @@ def test_manager_and_receptionist_clinical_upload_not_original_authority(
     for cookie in (sessions.receptionist, manager):
         bearer = _grant(cookie, attachment["attachment_id"])
         assert _download(cookie, attachment["attachment_id"], bearer)[2] == body
+    preliminary = attachment["attachment_id"]
+
+    before = _effects(sessions.clinic)
+    operator = role_engine("carepulse_operator")
+    try:
+        with operator.connect() as connection:
+            assert connection.execute(
+                text("SELECT current_user, session_user")
+            ).one() == ("carepulse_operator", "carepulse_operator")
+        for table in (
+            "attachments",
+            "upload_chunks",
+            "staging_attempts",
+            "private_objects",
+            "download_grants",
+        ):
+            column = "id" if table == "attachments" else "attachment_id"
+            with operator.connect() as connection, pytest.raises(DBAPIError) as denied:
+                connection.execute(
+                    text(f"SELECT 1 FROM public.{table} WHERE {column}=:target"),
+                    {"target": clinical_originals[0][0]},
+                )
+            assert denied.value.orig.sqlstate == "42501"
+    finally:
+        operator.dispose()
+    assert _effects(sessions.clinic) == before
+
+    control = Path("/tmp/b21-policy-control")
+    web_policy, api_policy = control / "web.json", control / "api.json"
+    original = web_policy.read_bytes()
+    assert api_policy.read_bytes() == original
+    restricted = json.loads(original)
+    assert restricted["profile"] == "synthetic"
+    policy = restricted["file_policy"]
+    assert {"clinical-report", "handwritten-prescription", "preliminary-report"} <= set(
+        policy["allowed_classes"]
+    )
+    assert (
+        ".png" in policy["allowed_extensions"]
+        and "image/png" in policy["allowed_mime_types"]
+    )
+    policy["allowed_classes"] = [
+        category
+        for category in reversed(policy["allowed_classes"])
+        if category != "preliminary-report"
+    ]
+    policy["allowed_extensions"] = [
+        extension
+        for extension in reversed(policy["allowed_extensions"])
+        if extension != ".png"
+    ]
+    # Preserve PNG MIME independently, so its denial proves extension restriction.
+    policy["allowed_mime_types"].reverse()
+    replacement = json.dumps(restricted).encode()
+    grants = {
+        target: _grant(sessions.owner, target) for target, _, _ in clinical_originals
+    }
+    preliminary_grants = [
+        (cookie, _grant(cookie, preliminary))
+        for cookie in (sessions.owner, sessions.receptionist, manager)
+    ]
+    with (
+        _temporary_policy(web_policy, replacement),
+        _temporary_policy(api_policy, replacement),
+    ):
+        assert web_policy.read_bytes() == api_policy.read_bytes() == replacement
+        for target, expected, revoked_extension in clinical_originals:
+            before = _effects(sessions.clinic)
+            for cookie in (sessions.receptionist, manager):
+                _denied(
+                    _json_public(
+                        cookie, f"/api/attachments/{target}/download-grants", {}
+                    ),
+                    403,
+                )
+                _denied(_download(cookie, target, grants[target]), 403)
+            assert _effects(sessions.clinic) == before
+            if revoked_extension:
+                _denied(
+                    _json_public(
+                        sessions.owner, f"/api/attachments/{target}/download-grants", {}
+                    ),
+                    404,
+                )
+                _denied(_download(sessions.owner, target, grants[target]), 404)
+                assert _effects(sessions.clinic) == before
+            else:
+                assert _download(sessions.owner, target, grants[target])[2] == expected
+                fresh = _grant(sessions.owner, target)
+                assert _download(sessions.owner, target, fresh)[2] == expected
+        before = _effects(sessions.clinic)
+        for cookie, bearer in preliminary_grants:
+            _denied(
+                _json_public(
+                    cookie, f"/api/attachments/{preliminary}/download-grants", {}
+                ),
+                404,
+            )
+            _denied(_download(cookie, preliminary, bearer), 404)
+        assert _effects(sessions.clinic) == before
+    assert all(
+        path.read_bytes() == original and path.stat().st_mode & 0o777 == 0o444
+        for path in (web_policy, api_policy)
+    )
+    # The restrictions did not consume grants or corrupt the committed objects.
+    for target, expected, revoked_extension in clinical_originals:
+        if revoked_extension:
+            assert _download(sessions.owner, target, grants[target])[2] == expected
+    for cookie, bearer in preliminary_grants:
+        assert _download(cookie, preliminary, bearer)[2] == body
 
 
 def test_real_private_object_storage_key_and_tag_tampering_denies_download(

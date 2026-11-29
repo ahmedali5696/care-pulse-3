@@ -526,6 +526,116 @@ def test_distinct_identical_chunks_and_fresh_acknowledgments(files):
         2 * len(part),
     )
 
+    # Distinct complete-file identities compete at the same fresh position.
+    # Reverse the winner on an independently initiated attachment.
+    def competing_identity(winning, losing):
+        patient = UUID(_new_patient(clinic, clinic.owner, "Offset Race"))
+        attachment = UUID(
+            _initiate(clinic, clinic.owner, patient, len(winning), str(uuid4()))[
+                "attachment_id"
+            ]
+        )
+        winner_digest = sha256(winning).hexdigest()
+
+        def stage(content, revision=0):
+            return _stage(
+                clinic,
+                clinic.owner,
+                attachment,
+                content,
+                offset=0,
+                total=len(content),
+                whole=sha256(content).hexdigest(),
+                revision=revision,
+            )
+
+        def checkpoint(observer):
+            assert observer.execute(
+                text(
+                    "SELECT state, committed_offset, reserved_bytes FROM public.attachments WHERE id=:a"
+                ),
+                {"a": attachment},
+            ).one() == (expected_state, 0, len(winning))
+            assert (
+                observer.scalar(
+                    text(
+                        "SELECT count(*) FROM public.upload_chunks WHERE attachment_id=:a"
+                    ),
+                    {"a": attachment},
+                )
+                == 0
+            )
+
+        expected_state = "INITIATED"
+        before = _snapshot(clinic)
+        staged, denied = _ordered(
+            clinic,
+            lambda: stage(winning),
+            lambda: stage(losing),
+            "INSERT INTO public.staging_attempts",
+            checkpoint,
+        )
+        with pytest.raises(ContractError) as rejected:
+            denied.result()
+        assert rejected.value.status_code == 409
+        reserved = _snapshot(clinic)
+        for relation in before:
+            if relation not in {"attachments", "staging_attempts"}:
+                assert reserved[relation] == before[relation]
+        attempts = [
+            r
+            for r in reserved["staging_attempts"]
+            if r["attachment_id"] == str(attachment)
+        ]
+        assert len(attempts) == 1
+        assert (attempts[0]["attempt_id"], attempts[0]["chunk_digest"]) == (
+            staged["attempt_id"],
+            winner_digest,
+        )
+        expected_state = "UPLOADING"
+        ack, denied = _ordered(
+            clinic,
+            lambda: _publish(clinic, clinic.owner, attachment, staged),
+            lambda: stage(losing, staged["revision"]),
+            "INSERT INTO public.upload_chunks",
+            checkpoint,
+        )
+        with pytest.raises(ContractError) as rejected:
+            denied.result()
+        assert rejected.value.status_code == 409
+        assert (ack["committed_offset"], ack["state"]) == (len(winning), "STAGED")
+        committed = _snapshot(clinic)
+        for relation in reserved:
+            if relation not in {"attachments", "staging_attempts", "upload_chunks"}:
+                assert committed[relation] == reserved[relation]
+        chunks = _rows(clinic, "upload_chunks", patient=patient)
+        assert len(chunks) == 1
+        assert (
+            chunks[0]["attempt_id"],
+            chunks[0]["chunk_offset"],
+            chunks[0]["chunk_length"],
+            chunks[0]["chunk_digest"],
+            chunks[0]["whole_digest"],
+        ) == (staged["attempt_id"], 0, len(winning), winner_digest, winner_digest)
+        attempts = _rows(clinic, "staging_attempts", patient=patient)
+        assert len(attempts) == 1 and attempts[0]["state"] == "COMMITTED"
+        row = _rows(clinic, "attachments", patient=patient)[0]
+        assert (
+            row["committed_offset"],
+            row["reserved_bytes"],
+            row["assembly_digest"],
+        ) == (
+            len(winning),
+            len(winning),
+            winner_digest,
+        )
+        assert stage(winning, ack["revision"]) == {**ack, "phase": "COMMITTED"}
+        assert _publish(clinic, clinic.owner, attachment, staged) == ack
+        assert _snapshot(clinic) == committed
+
+    competing_identity(b"first", b"other")
+    competing_identity(b"other", b"first")
+
 
 def test_assembled_digest_mismatch_never_publishes(files):
     clinic, part = files, b"a" * MAX_CHUNK
@@ -597,10 +707,65 @@ def test_two_redemptions_one_grant_exact_committed_winner(files, first_index):
     clinic, content = files, b"synthetic original"
     patient = UUID(_new_patient(clinic, clinic.owner, "Redemption"))
     attachment, prepared, key = _prepared_file(clinic, clinic.owner, patient, content)
-    assert (
-        _finalize(clinic, clinic.owner, attachment, prepared, key)["state"] == "CLEAN"
+
+    def finalize_checkpoint(observer):
+        assert (
+            observer.scalar(
+                text("SELECT state FROM public.attachments WHERE id=:a"),
+                {"a": attachment},
+            )
+            == "SCANNING"
+        )
+        assert (
+            observer.scalar(
+                text(
+                    "SELECT count(*) FROM public.private_objects WHERE attachment_id=:a"
+                ),
+                {"a": attachment},
+            )
+            == 0
+        )
+        assert (
+            observer.scalar(
+                text(
+                    "SELECT count(*) FROM public.idempotency_receipts WHERE organization_id=:t AND operation='attachments.finalize'"
+                ),
+                {"t": clinic.tenant},
+            )
+            == 0
+        )
+
+    finalize = lambda: _finalize(clinic, clinic.owner, attachment, prepared, key)
+    published, duplicate = _ordered(
+        clinic,
+        finalize,
+        finalize,
+        "INSERT INTO public.private_objects",
+        finalize_checkpoint,
     )
+    assert published["state"] == "CLEAN" and duplicate.result() == published
     before = _snapshot(clinic)
+    assert len(before["private_objects"]) == 1
+    assert (
+        len(
+            [
+                r
+                for r in before["sensitive_audit"]
+                if r["action"] == "ATTACHMENT_FINALIZED"
+            ]
+        )
+        == 1
+    )
+    assert (
+        len(
+            [
+                r
+                for r in before["idempotency_receipts"]
+                if r["operation"] == "attachments.finalize"
+            ]
+        )
+        == 1
+    )
     assert (
         _finalize(clinic, clinic.owner, attachment, prepared, key)["state"] == "CLEAN"
     )
@@ -761,6 +926,11 @@ def test_cleanup_and_finalize_serialize_exact_generation(files, worker, finalize
     dispose = lambda: cleanup_generation(worker, clinic.file_settings, target)
     claim_sql = "SELECT * FROM public.f01_b21_cleanup_claim("
     if finalize_first:
+        before = _snapshot(clinic)
+        with pytest.raises(ContractError) as active:
+            dispose()
+        assert active.value.status_code == 503
+        assert _snapshot(clinic) == before and original.read_bytes() == encrypted
         result, denied = _ordered(
             clinic,
             publish,
@@ -793,6 +963,42 @@ def test_cleanup_and_finalize_serialize_exact_generation(files, worker, finalize
                 worker, clinic.file_settings, replace(target, claimant_id=uuid4())
             )
         assert _snapshot(clinic) == after
+        # Exercise the real D10 generation-replacement transition as a trusted
+        # migration fixture; B21 does not expose a replacement-generation API.
+        with clinic.migration.begin() as connection:
+            assert (
+                connection.execute(
+                    text("""
+                    UPDATE public.attachments SET generation=2, revision=revision+1,
+                        state='INITIATED', committed_offset=0, total_length=NULL,
+                        whole_digest=NULL, assembly_length=NULL, assembly_digest=NULL,
+                        byte_length=NULL, source_digest=NULL, scan_outcome=NULL,
+                        scan_engine=NULL, scan_engine_version=NULL, scan_source_digest=NULL,
+                        detected_mime=NULL, failure_category=NULL
+                    WHERE id=:a AND generation=1 AND state='DISPOSED'
+                """),
+                    {"a": attachment},
+                ).rowcount
+                == 1
+            )
+        replaced = _snapshot(clinic)
+        with pytest.raises(ContractError) as stale:
+            dispose()
+        assert stale.value.status_code == 503
+        with pytest.raises(DBAPIError) as stale_finish, worker.begin() as connection:
+            connection.execute(
+                text("SELECT public.f01_b21_cleanup_finish(:t,'ATTACHMENT',:a,1,:c)"),
+                {"t": clinic.tenant, "a": attachment, "c": target.claimant_id},
+            )
+        assert stale_finish.value.orig.sqlstate == "23514"
+        assert _snapshot(clinic) == replaced
+        assert not original.exists()
+        cleanup_generation(
+            worker,
+            clinic.file_settings,
+            replace(target, generation=2, claimant_id=uuid4()),
+        )
+        assert _rows(clinic, "attachments", patient=patient)[0]["state"] == "DISPOSED"
         _initiate(clinic, clinic.owner, patient, 1, str(uuid4()))
 
 
