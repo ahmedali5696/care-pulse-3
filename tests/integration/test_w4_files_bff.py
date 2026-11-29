@@ -224,7 +224,7 @@ def _effects(tenant):
                 ("upload_chunks", ""),
                 ("private_objects", ""),
                 ("download_grants", ""),
-                ("idempotency_receipts", "AND operation LIKE 'attachments.%'"),
+                ("idempotency_receipts", "AND operation LIKE 'attachments.%%'"),
                 (
                     "sensitive_audit",
                     "AND action IN ('ATTACHMENT_INITIATED','ATTACHMENT_FINALIZED','DOWNLOAD_GRANT_REDEEMED')",
