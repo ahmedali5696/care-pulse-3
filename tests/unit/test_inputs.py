@@ -24,6 +24,7 @@ def checkout(tmp_path):
         "pnpm-lock.yaml",
         "requirements.in",
         "requirements.lock",
+        "tests/fixtures/b22-pdf-qa-lock.txt",
         "apps/web/Dockerfile",
         "apps/api/Dockerfile",
         "compose.yaml",

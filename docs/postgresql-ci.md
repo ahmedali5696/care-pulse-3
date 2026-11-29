@@ -55,6 +55,9 @@ Dispatch **Foundation** on the candidate branch with `postgres_diagnostic` set t
 | `w3-boundary-security` | `test_w3_boundary_security.py` |
 | `w4-file-persistence` | `test_w4_file_persistence.py` |
 | `w4-file-migration` | `test_w4_file_migration.py` |
+| `w4-file-races` | `test_w4_file_races.py` |
+| `w4-exports` | `test_w4_exports.py` |
+| `w4-export-races` | `test_w4_export_races.py` |
 
 The diagnostic check uses the same pinned PostgreSQL, migrations, disposable Compose project and synthetic secret lifecycle as Foundation. Use a separate dispatch for each independent database. Check the run's SHA and project ID, pytest counts, and volume and secret cleanup. The log reports the failing phase and test location, plus SQLSTATE or expected and observed blocker PIDs when available. It omits exception text, query text, parameters, test output, and parameter IDs.
 

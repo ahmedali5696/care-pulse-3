@@ -350,7 +350,7 @@ def _redemption_evidence(connection, actor, attempt, grant) -> UUID:
     )
 
 
-def _consume(connection, actor, attempt, grant) -> None:
+def _consume(connection, actor, attempt, grant, *, audit=_redemption_evidence) -> None:
     attempts, grants = staging_attempts.c, download_grants.c
     now = connection.scalar(select(func.clock_timestamp()))
     if (
@@ -372,7 +372,7 @@ def _consume(connection, actor, attempt, grant) -> None:
     )
     if staged.rowcount != 1:
         raise ContractError(404)
-    audit_id = _redemption_evidence(connection, actor, attempt, grant)
+    audit_id = audit(connection, actor, attempt, grant)
     consumed = connection.execute(
         update(download_grants)
         .where(

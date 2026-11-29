@@ -49,5 +49,10 @@ CMD []
 FROM python-base AS test
 # T009 adds the integration suite; this target keeps the same locked Python image.
 COPY --from=mail-node /usr/local/bin/node /usr/local/bin/node
+USER root
+COPY tests/fixtures/b22-pdf-qa-lock.txt /srv/b22-pdf-qa-lock.txt
+RUN python -m pip install --require-hashes --only-binary=:all: -r /srv/b22-pdf-qa-lock.txt \
+    && python -m pip check
+USER 65532:65532
 COPY --chown=65532:65532 . /srv/
 CMD ["python", "-m", "pytest", "tests/integration"]

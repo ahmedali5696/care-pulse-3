@@ -469,7 +469,7 @@ def _published_hashes():
     return {
         path.name: sha256(path.read_bytes()).hexdigest()
         for path in (ROOT / "db/migrations/versions").glob("*.py")
-        if path.stem not in (HEAD, B21_HEAD)
+        if path.stem not in (HEAD, B21_HEAD, "0075_b22_snapshot", "0076_b22_exports")
     }
 
 

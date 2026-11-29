@@ -10,3 +10,7 @@ alembic==1.20.0
 cryptography==50.0.2
 pytest==9.1.1
 ruff==0.17.1
+# Private PDF export: explicit shaping and bidi; no authenticated package index.
+reportlab==5.1.2
+uharfbuzz==0.57.0
+python-bidi==0.6.12

@@ -87,19 +87,20 @@ def cleanup_preflight(
     if (
         not settings.disposal_enabled
         or settings.lease_seconds <= 0
-        or target.owner_kind != "ATTACHMENT"
+        or target.owner_kind not in {"ATTACHMENT", "EXPORT"}
         or target.generation <= 0
     ):
         raise ContractError(503)
     parameters = _claim_parameters(target)
     del parameters["owner_kind"]
     parameters["attempt"] = attempt_id
+    prefix = "f01_b21" if target.owner_kind == "ATTACHMENT" else "f01_b22"
     try:
         with engine.begin() as connection:
             locators = (
                 connection.execute(
-                    text("""
-                SELECT * FROM public.f01_b21_preflight_cleanup_claim(
+                    text(f"""
+                SELECT * FROM public.{prefix}_preflight_cleanup_claim(
                     :tenant, :owner, :generation, :attempt, :claimant,
                     clock_timestamp() + make_interval(secs => :lease_seconds)
                 )
@@ -119,8 +120,8 @@ def cleanup_preflight(
     try:
         with engine.begin() as connection:
             connection.execute(
-                text("""
-                SELECT public.f01_b21_preflight_cleanup_finish(
+                text(f"""
+                SELECT public.{prefix}_preflight_cleanup_finish(
                     :tenant, :owner, :generation, :attempt, :claimant
                 )
                 """),

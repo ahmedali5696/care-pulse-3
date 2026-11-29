@@ -65,6 +65,8 @@ on:
           - w4-file-persistence
           - w4-file-migration
           - w4-file-races
+          - w4-exports
+          - w4-export-races
           - compat-us1
           - compat-us2
           - compat-us3

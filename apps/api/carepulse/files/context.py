@@ -42,15 +42,17 @@ class FileRequest:
             with protected_transaction(
                 self.engine, self.identity, self.config.policy.session_idle_minutes
             ) as (connection, actor):
-                connection.execute(text("SELECT public.f01_b21_lock_patient()"))
+                if self.identity.purpose.startswith("EXPORT_"):
+                    connection.execute(text("SELECT public.f01_b22_lock_patient()"))
+                else:
+                    connection.execute(text("SELECT public.f01_b21_lock_patient()"))
                 yield connection, actor
                 connection.execute(text("SELECT public.f01_b21_assert_live()"))
         except DBAPIError as denied:
-            if (
-                denied.orig.sqlstate == "23505"
-                and denied.orig.diag.constraint_name
-                == "b21_attachment_initiation_unique"
-            ):
+            if denied.orig.sqlstate == "23505" and denied.orig.diag.constraint_name in {
+                "b21_attachment_initiation_unique",
+                "b22_export_key_conflict",
+            }:
                 raise ContractError(409, "IDEMPOTENCY_CONFLICT") from None
             if denied.orig.sqlstate in ("P0002", "42501"):
                 raise ContractError(

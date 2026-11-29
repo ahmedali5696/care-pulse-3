@@ -647,6 +647,8 @@ staging_attempts = Table(
     Column("candidate_digest", Text, nullable=True),
     Column("candidate_object_id", UUID(as_uuid=True), nullable=True),
     Column("manifest_object_id", UUID(as_uuid=True), nullable=True),
+    Column("b22_manifest_locator", UUID(as_uuid=True), nullable=True),
+    Column("b22_reserved_bytes", BigInteger, nullable=True),
     Column("grant_id", UUID(as_uuid=True), nullable=True),
     Column("grant_object_id", UUID(as_uuid=True), nullable=True),
     Column("chunk_offset", BigInteger, nullable=True),
@@ -793,6 +795,26 @@ staging_attempts = Table(
     CheckConstraint(
         "(candidate_object_id IS NULL OR phase IN ('ATTACHMENT_FINALIZE_PREPARE','EXPORT_EXTRACT')) AND (manifest_object_id IS NULL OR (phase = 'EXPORT_EXTRACT' AND candidate_object_id IS NOT NULL AND manifest_object_id <> candidate_object_id))",
         name="attempt_candidates",
+    ),
+    CheckConstraint(
+        "((b22_manifest_locator IS NULL AND b22_reserved_bytes IS NULL) OR (phase='EXPORT_EXTRACT' AND b22_manifest_locator IS NOT NULL AND b22_manifest_locator<>attempt_id AND b22_reserved_bytes>0)) IS TRUE",
+        name="b22_reservation_pair",
+    ),
+    Index(
+        "b22_manifest_locator_unique",
+        "b22_manifest_locator",
+        unique=True,
+        postgresql_where=text("b22_manifest_locator IS NOT NULL"),
+    ),
+    Index(
+        "b22_extraction_generation_unique",
+        "organization_id",
+        "export_id",
+        "generation",
+        unique=True,
+        postgresql_where=text(
+            "phase='EXPORT_EXTRACT' AND b22_manifest_locator IS NOT NULL"
+        ),
     ),
     Index(
         "staging_attempts_lookup_1",

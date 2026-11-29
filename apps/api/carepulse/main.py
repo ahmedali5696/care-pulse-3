@@ -18,6 +18,8 @@ from carepulse.appointments.reconciliation_routes import router as reconciliatio
 from carepulse.appointments.routes import router as appointment_router
 from carepulse.config import load_config
 from carepulse.db import create_db_engine, create_gate_engine
+from carepulse.files.export_routes import EXPORT_ROUTE_PATTERNS
+from carepulse.files.export_routes import router as export_router
 from carepulse.files.routes import ATTACHMENT_ROUTE_PATTERNS
 from carepulse.files.routes import router as attachment_router
 from carepulse.health import router as health_router
@@ -89,6 +91,7 @@ app.include_router(queue_router)
 app.include_router(admission_router)
 app.include_router(queue_policy_router)
 app.include_router(attachment_router)
+app.include_router(export_router)
 app.add_exception_handler(ContractError, contract_exception_handler)
 app.add_exception_handler(
     RequestValidationError, lambda _request, _error: error_response(422)
@@ -165,6 +168,7 @@ app.add_middleware(
     },
     route_patterns=(
         *ATTACHMENT_ROUTE_PATTERNS,
+        *EXPORT_ROUTE_PATTERNS,
         (
             "POST",
             compile(

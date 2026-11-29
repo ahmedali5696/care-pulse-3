@@ -85,7 +85,7 @@ require(web['private'] is True, 'private web package')
 npmrc = dict(line.split('=', 1) for line in Path('.npmrc').read_text().splitlines() if line.strip())
 require(npmrc == {'engine-strict':'true','package-manager-strict':'true','package-manager-strict-version':'true','manage-package-manager-versions':'false','strict-peer-dependencies':'true','auto-install-peers':'false'}, 'strict engines/peers')
 require(Path('pnpm-workspace.yaml').read_text().split() == ['packages:', '-', 'apps/web'], 'workspace membership')
-approved_locks = {'pnpm-lock.yaml':'cc80cf7fb9ae5ea3ab0cc671ede25203d06312421687692f826548fde646274b','requirements.lock':'38e65d6ee9a37ee944eef73e772984cdccbf82d797f3a1c64f9fb917289af9b6'}
+approved_locks = {'pnpm-lock.yaml':'cc80cf7fb9ae5ea3ab0cc671ede25203d06312421687692f826548fde646274b','requirements.lock':'b988b7209e80c61649abd36b38b7adba52c1481e57fa1b7c4b3910bcc26efb9c'}
 for filename, approved in approved_locks.items():
     raw = Path(filename).read_bytes()
     canonical = hashlib.sha256(raw.replace(b'\r\n', b'\n')).hexdigest()
@@ -98,7 +98,7 @@ for line in Path('requirements.in').read_text().splitlines():
     match = re.fullmatch(r'([A-Za-z0-9_\[\]-]+)==([0-9.]+)', line)
     require(match is not None, 'exact Python direct pins')
     direct[match[1].lower()] = match[2]
-require(direct == {'fastapi':'0.158.1','starlette':'1.9.0','uvicorn':'0.54.0','sqlalchemy':'2.0.55','psycopg[binary]':'3.3.6','alembic':'1.20.0','pytest':'9.1.1','ruff':'0.17.1','cryptography':'50.0.2'}, 'approved Python direct pins')
+require(direct == {'fastapi':'0.158.1','starlette':'1.9.0','uvicorn':'0.54.0','sqlalchemy':'2.0.55','psycopg[binary]':'3.3.6','alembic':'1.20.0','pytest':'9.1.1','ruff':'0.17.1','cryptography':'50.0.2','reportlab':'5.1.2','uharfbuzz':'0.57.0','python-bidi':'0.6.12'}, 'approved Python direct pins')
 for line in Path('requirements.lock').read_text().splitlines():
     if not line.strip() or line.startswith('#'):
         continue
@@ -111,12 +111,13 @@ images = re.findall(r'^\s*(?:FROM|image:)\s+(\S+)', Path('compose.yaml').read_te
 require(images == ['postgres:17.11-bookworm@sha256:858bb5e98eed02eb8cafbcdc007f9a65d1b613972028944a8ec2133ccaf80d27','axllent/mailpit:v1.31.6@sha256:23fe39e81bde596a918000b3135c0f85dc8bb4c9ea6be274b051143f3e300387','clamav/clamav:1.5.4-debian13-slim@sha256:d7ede3cefeaf3b8a72ebcdee849d13f504bbca3f3b3cfade5bc7b6ee06a4f62c'], 'compose.yaml approved image references')
 # Fingerprint whole files so added commands cannot evade line-prefix checks.
 approved_bootstrap_files = {
-    '.github/workflows/foundation.yml': '3bef8908547c2add044860320b38cc074e6e982f4fde28cb87beb141684f40c5',
+    '.github/workflows/foundation.yml': '8e1647a0b7dc9b373e4f95498a6a854c404fb578d6c44d26c79cf618e4a59b98',
     '.github/workflows/fast-feedback.yml': '814f40f9f2a09d6337e5d4e14f1d4851e88301e64c1f28d5e538d3549dccce8b',
     'compose.yaml': '9fa05dcb722f5d98a3f9d05f9bde25897b6a89edefb0c288e3e350dd043b12f9',
     'compose.compat.yaml': 'e88fe73556a5ff585a08f84f459ba3cd1fd56b5b28dd2fb75ebbc7d932efa0e0',
-    'apps/api/Dockerfile': 'd33e648acca8a2f020488f5c41315e4cd60d1fe3798d90ffe0dfdb3ccf828d8e',
+    'apps/api/Dockerfile': '79f49406907612274faec51ee2c40608d7a46f0ffa07cbc64b4d871bfe740d23',
     'apps/web/Dockerfile': 'f4c68d5acdb939573661e8d79b1e08c901fa54cf87993464942eedab8f8df93b',
+    'tests/fixtures/b22-pdf-qa-lock.txt': '8233e1dfe14cb79af5d78890d618b95d27d8126821768280c28b112586cf73a1',
 }
 for filename, approved in approved_bootstrap_files.items():
     canonical = Path(filename).read_bytes().replace(b'\r\n', b'\n')
@@ -198,6 +199,10 @@ expected_paths = {
     '/v1/attachments/{attachment_id}/finalize/publish', '/v1/attachments/{attachment_id}/finalize/status',
     '/v1/attachments/{attachment_id}/download-grants', '/v1/attachments/{attachment_id}/download/preflight',
     '/v1/attachments/{attachment_id}/download/redeem', '/v1/attachments/{attachment_id}/download/status',
+    '/v1/patients/{patient_id}/exports/reserve', '/v1/patients/{patient_id}/exports/status',
+    '/v1/exports/{export_id}/extract', '/v1/exports/{export_id}/publish',
+    '/v1/exports/{export_id}/download-grants', '/v1/exports/{export_id}/download/preflight',
+    '/v1/exports/{export_id}/download/redeem', '/v1/exports/{export_id}/download/status',
 }
 assert set(app.openapi()['paths']) == expected_paths
 assert app.openapi_url is None and len(app.user_middleware) == 1
@@ -242,6 +247,14 @@ assert boundary.kwargs['routes'] == {
 }
 uuid = r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
 assert {(method, pattern.pattern, purpose) for method, pattern, purpose in boundary.kwargs['route_patterns']} == {
+    ('POST', f'/v1/patients/{uuid}/exports/reserve', 'EXPORT_RESERVE'),
+    ('GET', f'/v1/patients/{uuid}/exports/status', 'EXPORT_STATUS'),
+    ('POST', f'/v1/exports/{uuid}/extract', 'EXPORT_EXTRACT'),
+    ('POST', f'/v1/exports/{uuid}/publish', 'EXPORT_PUBLISH'),
+    ('POST', f'/v1/exports/{uuid}/download-grants', 'EXPORT_GRANT_ISSUE'),
+    ('POST', f'/v1/exports/{uuid}/download/preflight', 'EXPORT_DOWNLOAD_PREFLIGHT'),
+    ('POST', f'/v1/exports/{uuid}/download/redeem', 'EXPORT_DOWNLOAD_REDEEM'),
+    ('GET', f'/v1/exports/{uuid}/download/status', 'EXPORT_DOWNLOAD_STATUS'),
     ('POST', f'/v1/attachments/{uuid}/upload', 'ATTACHMENT_UPLOAD'),
     ('POST', f'/v1/attachments/{uuid}/upload/publish', 'ATTACHMENT_UPLOAD_PUBLISH'),
     ('GET', f'/v1/attachments/{uuid}/upload/status', 'ATTACHMENT_UPLOAD_STATUS'),
@@ -391,6 +404,9 @@ print('PASS approved signed Owner, Receptionist and recovery routes')
             foreach ($suite in @('tests/integration/test_w4_file_races.py', 'tests/integration/test_w4_files_bff.py', 'tests/fixtures/b21-file-policy.json')) {
                 if (-not (Test-Path -LiteralPath $suite -PathType Leaf)) { throw "Missing required B-21 verification: $suite" }
             }
+            foreach ($suite in @('tests/integration/test_w4_exports.py', 'tests/integration/test_w4_export_races.py', 'tests/integration/test_w4_exports_bff.py', 'tests/fixtures/b22-file-policy.json', 'tests/fixtures/b22-pdf-qa-lock.txt')) {
+                if (-not (Test-Path -LiteralPath $suite -PathType Leaf)) { throw "Missing required B-22 verification: $suite" }
+            }
             # Linux CI retains the accepted Bash probes; PowerShell checks their exit immediately.
             $integration = @'
 set -euo pipefail
@@ -468,6 +484,8 @@ if [ "$1" = integration-diagnostic ]; then
     w4-file-persistence) focused_target='tests/integration/test_w4_file_persistence.py' ;;
     w4-file-migration) focused_target='tests/integration/test_w4_file_migration.py' ;;
     w4-file-races) focused_target='tests/integration/test_w4_file_races.py' ;;
+    w4-exports) focused_target='tests/integration/test_w4_exports.py' ;;
+    w4-export-races) focused_target='tests/integration/test_w4_export_races.py' ;;
     *) echo 'FAIL unapproved PostgreSQL diagnostic selection'; exit 1 ;;
   esac
   printf 'Focused PostgreSQL diagnostic only: %s (SHA %s, project %s)\n' "$focused_target" "$GITHUB_SHA" "$CP_CI_PROJECT"
@@ -530,7 +548,7 @@ cleanup() {
         ordinary-stack) export CP_FOUNDATION_COVERAGE=current-head-stack ;;
         historical) export CP_FOUNDATION_COVERAGE=immutable-0040-selected-nodes-on-isolated-postgres ;;
       esac
-      export CP_FOUNDATION_CANDIDATE_SCHEMA=0074_b21_files
+      export CP_FOUNDATION_CANDIDATE_SCHEMA=0076_b22_exports
       export CP_FOUNDATION_HISTORICAL_SHA=6cf2973c07f6e0ef2d8040d1eb3c235fd1598df7
       export CP_FOUNDATION_HISTORICAL_SCHEMA=0040_t173_numeric_money
       export CP_FOUNDATION_VERIFIED_TESTS="$foundation_tests" CP_FOUNDATION_LANE="$foundation_lane"
@@ -677,7 +695,7 @@ if [ -n "$focused_target" ]; then
   case "$focused_target" in
     tests/integration/test_w3_cutoff_races.py) worker_fixture_args=(-v "$CP_WORKER_DB_PASSWORD_SOURCE_FILE:/run/secrets/worker_db_password:ro" -v "$CP_OPERATOR_SECRET_FILE:/run/secrets/operator_password:ro") ;;
     tests/integration/test_w3_migration.py) worker_fixture_args=(-v "$CP_DB_PASSWORD_FILE:/run/secrets/postgres_password:ro") ;;
-    tests/integration/test_w4_file_persistence.py|tests/integration/test_w4_file_migration.py|tests/integration/test_w4_file_races.py)
+    tests/integration/test_w4_file_persistence.py|tests/integration/test_w4_file_migration.py|tests/integration/test_w4_file_races.py|tests/integration/test_w4_exports.py|tests/integration/test_w4_export_races.py)
       worker_fixture_args=(-v "$CP_DB_PASSWORD_FILE:/run/secrets/postgres_password:ro"
         -v "$CP_AUTH_DB_PASSWORD_SOURCE_FILE:/run/secrets/auth_db_password:ro"
         -v "$CP_OPERATOR_SECRET_FILE:/run/secrets/operator_password:ro"
@@ -814,7 +832,7 @@ run_historical_migrations() (
     test "$proof" = migrations
   fi
   local historical_root="$historical_dir/source"
-  local test_image="$COMPOSE_PROJECT_NAME-test"
+  local test_image="$historical_project-test"
   [[ "$historical_project" =~ ^carepulse-ci-[0-9]+-[0-9]+$ ]]
   test "$historical_project" != "$COMPOSE_PROJECT_NAME"
   test ! -e "$historical_dir"
@@ -832,14 +850,17 @@ run_historical_migrations() (
     test "${#historical_graph_files[@]}" -gt 40
   fi
   git diff --exit-code "$historical_sha" -- "${historical_graph_files[@]}"
-  git archive "$historical_sha" -- alembic.ini pyproject.toml db apps/api/carepulse apps/worker tests/integration tests/fixtures | tar -x -C "$historical_root"
+  git archive "$historical_sha" -- alembic.ini pyproject.toml db apps/api apps/worker tests/integration tests/fixtures requirements.lock package.json pnpm-workspace.yaml pnpm-lock.yaml .npmrc apps/web/package.json .dockerignore | tar -x -C "$historical_root"
   mkdir "$historical_root/private-files"
   chmod -R a+rX "$historical_root"
+  # Historical Python proof uses its immutable dependency closure, not the
+  # newly extended candidate lock. Build from the same pinned historical tree.
+  docker build --target test -f "$historical_root/apps/api/Dockerfile" -t "$test_image" "$historical_root"
   test "$(docker image inspect --format '{{.Id}}' "$test_image")" != ""
   printf 'services:\n  test:\n    image: %s\n' "$test_image" > "$historical_dir/compose-override.yaml"
   if [ "$proof" = b04 ]; then
     # Reuse the pinned images only with identical proof sources and dependency locks.
-    git diff --exit-code "$historical_sha" -- apps/web/auth/b04-spike.test.ts apps/web/auth/schema.ts apps/web/mail/delivery-material.ts tests/integration/b04_spike_seed.py apps/web/package.json pnpm-lock.yaml requirements.lock
+    git diff --exit-code "$historical_sha" -- apps/web/auth/b04-spike.test.ts apps/web/auth/schema.ts apps/web/mail/delivery-material.ts tests/integration/b04_spike_seed.py apps/web/package.json pnpm-lock.yaml
     test "$(docker image inspect --format '{{.Id}}' "$COMPOSE_PROJECT_NAME-web")" != ""
     printf '  web:\n    image: %s\n    secrets: !reset []\n' "$COMPOSE_PROJECT_NAME-web" >> "$historical_dir/compose-override.yaml"
   fi
@@ -878,6 +899,7 @@ run_historical_migrations() (
     if ! historical_compose --profile test down --remove-orphans --volumes; then
       echo 'FAIL historical Compose cleanup'; code=1
     fi
+    if ! docker image rm "$test_image"; then echo 'FAIL historical image cleanup'; code=1; fi
     for resource in containers volumes networks; do
       case "$resource" in
         containers) remaining="$(docker ps -aq --filter "label=com.docker.compose.project=$historical_project")" || code=1 ;;
@@ -988,7 +1010,7 @@ fi
 upgrade_head
 seed_identity_policy
 if [ "$foundation_full" = true ]; then
-  if ! test "$(docker compose exec -T db psql --no-psqlrc -At -U carepulse_bootstrap -d carepulse -c 'SELECT version_num FROM public.alembic_version')" = 0074_b21_files; then
+  if ! test "$(docker compose exec -T db psql --no-psqlrc -At -U carepulse_bootstrap -d carepulse -c 'SELECT version_num FROM public.alembic_version')" = 0076_b22_exports; then
     echo 'FAIL ordinary current schema verification'; exit 1
   fi
   echo 'PASS ordinary current schema verification'
@@ -1059,7 +1081,7 @@ if [ "$foundation_db_lane" = true ] || { [ "$foundation_lane" = standard ] && [ 
   done
 fi
 if [ "$foundation_lane" = ordinary-db-clinical ] || { [ "$foundation_lane" = standard ] && [ "${CP_B04_SPIKE:-false}" = false ] && [ "${CP_T133_MODE:-false}" = false ] && [ -z "${CP_T133_SHA:-}" ]; }; then
-  for suite in w4_file_persistence w4_file_migration w4_file_races; do
+  for suite in w4_file_persistence w4_file_migration w4_file_races w4_exports w4_export_races; do
     docker compose --profile test run --rm --no-deps "${identity_fixture_args[@]}" \
       -e CP_CI_PROJECT="$CP_CI_PROJECT" -e CP_COMPOSE_CONFIG_PATH=/tmp/foundation-compose.json \
       -v "$private/foundation-results:/tmp/foundation-results:rw" \
@@ -1588,6 +1610,25 @@ YAML
   }
   b21_suite w4_files_bff -k 'not scanner_outage and not policy_mismatch and not bff_transport_loss'
   b21_check_logs b21-main
+  # B-22 has a separate synthetic quota; keep all predecessor test inputs.
+  for consumer in web api; do
+    install -m 0444 "$PWD/tests/fixtures/b22-file-policy.json" "$private/b21-policy-control/$consumer-next.json"
+    mv -f "$private/b21-policy-control/$consumer-next.json" "$private/b21-policy-control/$consumer.json"
+  done
+  docker compose --profile test run --rm --no-deps "${b21_fixture_args[@]}" \
+    test python -m pytest -q -ra --tb=short -p no:cacheprovider --junitxml=/tmp/foundation-results/w4_exports_bff.xml tests/integration/test_w4_exports_bff.py | tee "$private/w4_exports_bff.log"
+  b21_check_report w4_exports_bff
+  b21_spool_empty
+  docker compose --profile scan logs --no-color web api scan > "$private/b22-runtime-logs"
+  if grep -aF -f "$private/canaries" "$private/b22-runtime-logs" "$private/w4_exports_bff.log" "$private/foundation-results/w4_exports_bff.xml" > /dev/null; then
+    echo 'FAIL synthetic key in B-22 logs/reports'; exit 1
+  else
+    code=$?; if [ "$code" -ne 1 ]; then echo 'FAIL B-22 runtime-log scan error'; exit 1; fi
+  fi
+  for consumer in web api; do
+    install -m 0444 "$CP_ACTIVE_POLICY_SOURCE_FILE" "$private/b21-policy-control/$consumer-next.json"
+    mv -f "$private/b21-policy-control/$consumer-next.json" "$private/b21-policy-control/$consumer.json"
+  done
   # Use only the disposable test container as a transport witness. Actual Web
   # still signs each phase and actual API/DB commit; the witness drops replies.
   witness="$CP_CI_PROJECT-b21-witness"

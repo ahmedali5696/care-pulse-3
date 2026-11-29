@@ -1,0 +1,25 @@
+{
+  "profile": "synthetic",
+  "session_idle_minutes": 30,
+  "session_absolute_minutes": 180,
+  "login_max_attempts": 4,
+  "login_window_minutes": 10,
+  "recovery_max_attempts": 3,
+  "recovery_window_minutes": 15,
+  "invitation_expiry_minutes": 60,
+  "reset_expiry_minutes": 25,
+  "doctor_confirmation_expiry_minutes": 7,
+  "signed_request_freshness_seconds": 90,
+  "signed_request_max_skew_seconds": 15,
+  "download_grant_expiry_seconds": 120,
+  "file_policy": {
+    "allowed_extensions": [".txt", ".pdf", ".png", ".jpg"],
+    "allowed_mime_types": ["text/plain", "application/pdf", "image/png", "image/jpeg"],
+    "allowed_classes": ["preliminary-report", "preliminary-test-image", "clinical-report", "handwritten-prescription", "synthetic-unmapped"],
+    "max_file_bytes": 2097152,
+    "max_files_per_record": 8,
+    "max_total_storage_bytes_per_record": 16777216,
+    "scanner_required": true,
+    "quarantine_on_failure": true
+  }
+}

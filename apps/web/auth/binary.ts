@@ -411,3 +411,168 @@ export async function attachmentRequest(request: Request, segments: string[]): P
     return error instanceof Response ? error : failure(503);
   }
 }
+
+function parseExportCommand(body: Uint8Array, creation: boolean): Projection {
+  let command: Projection;
+  try { command = JSON.parse(Buffer.from(body).toString("utf8")); } catch { throw failure(422); }
+  requireCondition(command && typeof command === "object" && !Array.isArray(command), 422);
+  const fields = creation ? "format,purpose,recipient,verification" : "artifact,recipient,verification";
+  requireCondition(Object.keys(command).sort().join(",") === fields, 422);
+  const verified = command.verification as Projection;
+  const nonblank = (value: unknown): value is string =>
+    typeof value === "string" && value.length > 0 && value === value.trim() && !/[\x00-\x1f]/.test(value);
+  requireCondition(verified && typeof verified === "object" && !Array.isArray(verified) &&
+    Object.keys(verified).sort().join(",") === "method,outcome" &&
+    nonblank(verified.method) && verified.outcome === "VERIFIED" && nonblank(command.recipient), 422);
+  requireCondition(creation
+    ? ["pdf", "csv"].includes(String(command.format)) && typeof command.format === "string" && nonblank(command.purpose)
+    : command.artifact === "record" || command.artifact === "manifest", 422);
+  return command;
+}
+
+function exportResult(data: Projection, patientId: string, expectedId?: string): Response {
+  requireCondition(data.phase === "COMMITTED" && data.state === "READY" && validId(data.export_id) &&
+    data.patient_id === patientId && (!expectedId || expectedId === data.export_id) &&
+    counter(data.generation, 1) && counter(data.revision) && typeof data.as_of === "string" &&
+    validId(data.record_artifact_id) && validId(data.manifest_artifact_id) &&
+    data.record_artifact_id !== data.manifest_artifact_id, 503);
+  return success({
+    export_id: data.export_id, patient_id: patientId, generation: data.generation, revision: data.revision,
+    as_of: data.as_of, state: "READY", record_artifact_id: data.record_artifact_id,
+    manifest_artifact_id: data.manifest_artifact_id,
+  }, 201);
+}
+
+async function createExport(transport: FileTransport, patientId: string): Promise<Response> {
+  const body = await boundedBody(transport.request);
+  requireCondition(body, 422);
+  const command = parseExportCommand(body, true);
+  const verification = command.verification as Projection;
+  const key = idempotencyKey(transport.request), target = `/v1/patients/${patientId}/exports`;
+  const requestDigest = createHash("sha256").update(JSON.stringify({
+    body: { format: command.format, purpose: command.purpose, recipient: command.recipient,
+      verification: { method: verification.method, outcome: verification.outcome } },
+    operation: "exports.create", target: { patient_id: patientId },
+  })).digest("hex");
+  const reconcile = (generation?: number) => transport.json({
+    method: "GET", path: `${target}/status`, purpose: "EXPORT_STATUS", key,
+    query: { request_digest: requestDigest, ...(generation === undefined ? {} : { generation }) },
+  });
+  const reserve = () => transport.json({ method: "POST", path: `${target}/reserve`, purpose: "EXPORT_RESERVE", body, key });
+  let prepared: Projection;
+  try { prepared = await reserve(); } catch (error) {
+    if (!unknownOutcome(error)) throw error;
+    prepared = await reconcile();
+    if (prepared.phase === "ABSENT") prepared = await reserve();
+  }
+  if (prepared.phase === "COMMITTED") return exportResult(prepared, patientId);
+  requireCondition(validId(prepared.export_id) && prepared.patient_id === patientId &&
+    prepared.request_digest === requestDigest && counter(prepared.generation, 1) && counter(prepared.revision), 503);
+  const exportId = prepared.export_id, generation = prepared.generation, exportTarget = `/v1/exports/${exportId}`;
+  const samePreparation = (data: Projection) => requireCondition(data.export_id === exportId &&
+    data.patient_id === patientId && data.request_digest === requestDigest && data.generation === generation &&
+    counter(data.revision), 503);
+  if (prepared.phase === "RESERVED") {
+    const extract = () => transport.json({
+      method: "POST", path: `${exportTarget}/extract`, purpose: "EXPORT_EXTRACT", key,
+      body: jsonBody({ patient_id: patientId, generation, expected_revision: prepared.revision, request_digest: requestDigest }),
+    });
+    try { prepared = await extract(); } catch (error) {
+      if (!unknownOutcome(error) && !(error instanceof Response && error.status === 409)) throw error;
+      prepared = await reconcile(generation);
+      if (prepared.phase === "RESERVED") {
+        samePreparation(prepared);
+        prepared = await extract();
+      }
+    }
+  }
+  if (prepared.phase === "COMMITTED") return exportResult(prepared, patientId, exportId);
+  samePreparation(prepared);
+  requireCondition(prepared.phase === "STAGED" && validId(prepared.attempt_id) &&
+    validId(prepared.record_object_id) && validId(prepared.manifest_object_id) &&
+    prepared.record_object_id === prepared.attempt_id && prepared.record_object_id !== prepared.manifest_object_id &&
+    validDigest(prepared.snapshot_digest) && validDigest(prepared.record_digest) && validDigest(prepared.manifest_digest), 503);
+  const publication = {
+    patient_id: patientId, generation, expected_revision: prepared.revision, request_digest: requestDigest,
+    attempt_id: prepared.attempt_id, snapshot_digest: prepared.snapshot_digest,
+    record_object_id: prepared.record_object_id, manifest_object_id: prepared.manifest_object_id,
+    record_digest: prepared.record_digest, manifest_digest: prepared.manifest_digest,
+  };
+  try {
+    return exportResult(await transport.json({ method: "POST", path: `${exportTarget}/publish`,
+      purpose: "EXPORT_PUBLISH", body: jsonBody(publication), key }), patientId, exportId);
+  } catch (error) {
+    if (!unknownOutcome(error) && !(error instanceof Response && error.status === 409)) throw error;
+    const reconciled = await reconcile(generation);
+    requireCondition(reconciled.phase === "COMMITTED", 503);
+    return exportResult(reconciled, patientId, exportId);
+  }
+}
+
+async function downloadExport(transport: FileTransport, id: string): Promise<Response> {
+  const request = transport.request, query = new URL(request.url).searchParams;
+  const artifact = query.get("artifact"), bearer = request.headers.get("x-download-grant");
+  requireCondition(Array.from(query.keys()).length === 1 && (artifact === "record" || artifact === "manifest") &&
+    bearer && BEARER.test(bearer), 422);
+  const target = `/v1/exports/${id}/download`;
+  const preflight = await transport.json({ method: "POST", path: `${target}/preflight`,
+    purpose: "EXPORT_DOWNLOAD_PREFLIGHT", body: jsonBody({ artifact, bearer }) });
+  requireCondition(validId(preflight.attempt_id), 503);
+  let response: Response;
+  try {
+    response = await transport.call({ method: "POST", path: `${target}/redeem`, purpose: "EXPORT_DOWNLOAD_REDEEM",
+      body: jsonBody({ artifact, bearer, attempt_id: preflight.attempt_id }) });
+  } catch (error) {
+    if (unknownOutcome(error)) {
+      await transport.json({ method: "GET", path: `${target}/status`, purpose: "EXPORT_DOWNLOAD_STATUS",
+        query: { artifact, attempt_id: preflight.attempt_id } });
+    }
+    throw error;
+  }
+  const mime = response.headers.get("content-type"), length = response.headers.get("content-length"), disposition = response.headers.get("content-disposition");
+  const allowed: Record<string, string> = artifact === "record"
+    ? {"application/pdf": 'attachment; filename="patient-record.pdf"', "text/csv; charset=utf-8": 'attachment; filename="patient-record.csv"'}
+    : {"application/json; charset=utf-8": 'attachment; filename="attachment-manifest.json"'};
+  requireCondition(mime && Object.hasOwn(allowed, mime) && disposition === allowed[mime] &&
+    length && decimal(length, 1) <= transport.policy.file.max_file_bytes, 503);
+  return new Response(response.body, { status: 200, headers: {
+    "Content-Type": mime, "Content-Length": length, "Content-Disposition": disposition!,
+    "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+  } });
+}
+
+export async function patientExportRequest(request: Request, patientId: string): Promise<Response> {
+  if (request.method !== "POST" || !validMutation(request)) return failure(403);
+  if (request.headers.has("range") || new URL(request.url).search) return failure(422);
+  try {
+    const id = patientId.toLowerCase();
+    requireCondition(validId(id), 422);
+    return await createExport(new FileTransport(request), id);
+  } catch (error) {
+    return error instanceof Response ? error : failure(503);
+  }
+}
+
+export async function exportArtifactRequest(request: Request, exportId: string, operation: "download" | "download-grants"): Promise<Response> {
+  if (request.method !== "GET" && !validMutation(request)) return failure(403);
+  if (request.headers.has("range")) return failure(422);
+  try {
+    const id = exportId.toLowerCase();
+    requireCondition(validId(id), 422);
+    const transport = new FileTransport(request);
+    if (request.method === "GET" && operation === "download") return await downloadExport(transport, id);
+    if (request.method !== "POST" || operation !== "download-grants") return failure(403);
+    requireCondition(!new URL(request.url).search, 422);
+    const body = await boundedBody(request);
+    requireCondition(body, 422);
+    const command = parseExportCommand(body, false);
+    const result = await transport.json({ method: "POST", path: `/v1/exports/${id}/download-grants`, purpose: "EXPORT_GRANT_ISSUE", body });
+    requireCondition(typeof result.bearer === "string" && BEARER.test(result.bearer) &&
+      result.artifact === command.artifact && validId(result.artifact_id) && typeof result.expires_at === "string" &&
+      result.download_route === `/api/exports/${id}/download?artifact=${command.artifact}`, 503);
+    return success({ bearer: result.bearer, expires_at: result.expires_at, artifact: result.artifact,
+      artifact_id: result.artifact_id, download_route: result.download_route, revision: result.revision }, 201);
+  } catch (error) {
+    return error instanceof Response ? error : failure(503);
+  }
+}

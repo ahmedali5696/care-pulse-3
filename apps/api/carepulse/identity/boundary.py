@@ -248,7 +248,9 @@ class ClosedServiceBoundary:
     ) -> tuple[CanonicalEnvelope, bytes, RegisteredRequest]:
         config = scope["app"].state.service_config
         headers = _signed_headers(scope, config.service_key, config.signing_key_id)
-        if scope["path"].startswith("/v1/attachments/"):
+        if scope["path"].startswith(("/v1/attachments/", "/v1/exports/")) or (
+            scope["path"].startswith("/v1/patients/") and "/exports/" in scope["path"]
+        ):
             _attachment_policy(scope)
         payload = await _read_body(scope, receive)
         envelope = _envelope(scope, headers, payload)

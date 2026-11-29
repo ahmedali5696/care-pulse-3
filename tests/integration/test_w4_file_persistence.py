@@ -1142,6 +1142,8 @@ def _assert_closed(connection, *, api):
             "staging_attempts": {"SELECT", "INSERT"},
             "upload_chunks": {"SELECT", "INSERT"},
             "download_grants": {"SELECT", "INSERT"},
+            "patient_exports": {"SELECT", "INSERT"},
+            "export_artifacts": {"SELECT", "INSERT"},
         }
         if api
         else {}
@@ -1191,6 +1193,19 @@ def _assert_closed(connection, *, api):
                 "assembly_length",
                 "assembly_digest",
                 "assembly_outcome",
+                "snapshot_digest",
+                "manifest_object_id",
+            },
+            ("patient_exports", "UPDATE"): {
+                "as_of",
+                "snapshot_digest",
+                "state",
+                "revision",
+                "generation",
+                "claimant_id",
+                "lease_expires_at",
+                "success_audit_id",
+                "receipt_id",
             },
             ("private_objects", "UPDATE"): {"state", "claimant_id", "lease_expires_at"},
             ("download_grants", "UPDATE"): {
@@ -1272,6 +1287,8 @@ def _assert_closed(connection, *, api):
         "f01_b21_cleanup_finish(uuid,text,uuid,bigint,uuid)",
         "f01_b21_preflight_cleanup_claim(uuid,uuid,bigint,uuid,uuid,timestamptz)",
         "f01_b21_preflight_cleanup_finish(uuid,uuid,bigint,uuid,uuid)",
+        "f01_b22_preflight_cleanup_claim(uuid,uuid,bigint,uuid,uuid,timestamptz)",
+        "f01_b22_preflight_cleanup_finish(uuid,uuid,bigint,uuid,uuid)",
     ):
         assert (
             connection.scalar(
