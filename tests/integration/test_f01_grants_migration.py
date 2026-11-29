@@ -480,8 +480,31 @@ def test_f01_populated_0040_cutover_preserves_history_and_rolls_back_each_correc
                 elif target == "0074_b21_files":
                     assert d10_constraints <= current_constraints
                     b21_constraints = current_constraints
-                elif target in {"0075_b22_snapshot", "0076_b22_exports"}:
+                elif target == "0075_b22_snapshot":
                     assert b21_constraints <= current_constraints
+                    b22_snapshot_constraints = current_constraints
+                elif target == "0076_b22_exports":
+                    # B-22 adds exactly one cleanup owner kind; retain every
+                    # other predecessor constraint and the original three kinds.
+                    (cleanup_kind,) = [
+                        row
+                        for row in b22_snapshot_constraints
+                        if (row[1], row[2])
+                        == ("b21_cleanup_claims", "b21_cleanup_claims_owner_kind_check")
+                    ]
+                    assert cleanup_kind[6] == (
+                        "CHECK ((owner_kind = ANY (ARRAY['ATTACHMENT'::text, "
+                        "'EXPORT'::text, 'ATTACHMENT_PREFLIGHT'::text])))"
+                    )
+                    expected_kind = (
+                        "CHECK ((owner_kind = ANY (ARRAY['ATTACHMENT'::text, "
+                        "'EXPORT'::text, 'ATTACHMENT_PREFLIGHT'::text, "
+                        "'EXPORT_PREFLIGHT'::text])))"
+                    )
+                    assert (
+                        b22_snapshot_constraints - {cleanup_kind} <= current_constraints
+                    )
+                    assert cleanup_kind[:6] + (expected_kind,) in current_constraints
                 else:
                     assert set(original_constraints) <= current_constraints
                 after = _snapshot(connection)
