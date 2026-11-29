@@ -26,6 +26,7 @@ from test_sessions import _database
 from test_w3_visit_bff import _admitted_visit
 from test_w4_files_bff import (
     MAX_FILE,
+    ROOT,
     _denied,
     _digest,
     _finalize,
@@ -244,6 +245,61 @@ def _export_effects(export):
             "staging_attempts",
         )
     }
+
+
+def _creation_effects(tenant):
+    # Compare complete rows and file contents without printing private values on failure.
+    with _database(bootstrap=True) as connection:
+        snapshot = {
+            table: _digest(
+                connection.execute(
+                    f"SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text), '[]'::jsonb)::text "
+                    f"FROM public.{table} r WHERE organization_id=%s",
+                    (tenant,),
+                )
+                .fetchone()[0]
+                .encode()
+            )
+            for table in (
+                "patients",
+                "appointments",
+                "appointment_history",
+                "appointment_price_snapshots",
+                "visits",
+                "clinical_revisions",
+                "clinical_audit",
+                "completion_attestations",
+                "followup_source_state",
+                "followup_source_decision_events",
+                "attachments",
+                "upload_chunks",
+                "patient_exports",
+                "export_artifacts",
+                "private_objects",
+                "staging_attempts",
+                "b21_cleanup_claims",
+                "download_grants",
+                "sensitive_audit",
+                "idempotency_receipts",
+                "outbox_events",
+            )
+        }
+    snapshot["storage"] = _digest(
+        json.dumps(
+            sorted(
+                (
+                    str(path.relative_to(ROOT)),
+                    "symlink"
+                    if path.is_symlink()
+                    else _digest(path.read_bytes())
+                    if path.is_file()
+                    else "directory",
+                )
+                for path in ROOT.rglob("*")
+            )
+        ).encode()
+    )
+    return snapshot
 
 
 def _assert_creation_signatures(export, key, role):
@@ -789,12 +845,35 @@ def test_export_creation_and_handoff_denials_do_not_publish_or_disclose(
     patient = patient["data"]["id"]
     path = f"/api/patients/{patient}/exports"
     command = {**_CREATE, "format": "csv"}
+    before_creation = _creation_effects(sessions.clinic)
+    omitted = tuple(
+        {k: v for k, v in command.items() if k != field}
+        for field in ("purpose", "verification")
+    )
     for invalid in (
+        *omitted,
         {**command, "purpose": ""},
         {**command, "verification": {"method": "synthetic", "outcome": "FAILED"}},
         {**command, "patients": [patient]},
     ):
         _denied(_json_public(sessions.owner, path, invalid), 422)
+        assert _creation_effects(sessions.clinic) == before_creation
+    with monkeypatch.context() as patch:
+        patch.setenv("CP_POLICY_FILE", "/tmp/b21-policy-control/api.json")
+        policy = {"policy_digest": file_policy_digest(_load_policy())}
+        for invalid in omitted:
+            _denied(
+                _private(
+                    sessions,
+                    f"/v1/patients/{patient}/exports/reserve",
+                    "EXPORT_RESERVE",
+                    body=json.dumps(invalid).encode(),
+                    query=policy,
+                    key=str(uuid4()),
+                ),
+                422,
+            )
+            assert _creation_effects(sessions.clinic) == before_creation
     _denied(_json_public(sessions.other, path, command), 404)
     _denied(
         _private(
