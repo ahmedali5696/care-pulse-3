@@ -13,7 +13,7 @@ from carepulse.config import ConfigError, Consumer, load_config
 from carepulse.db import create_db_engine, transaction
 
 PROBE_DEADLINE_SECONDS = 4
-COMPATIBLE_REVISION = "0076_b22_exports"
+COMPATIBLE_REVISION = "0078_b23_stream"
 router = APIRouter()
 
 

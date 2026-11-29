@@ -407,6 +407,9 @@ print('PASS approved signed Owner, Receptionist and recovery routes')
             foreach ($suite in @('tests/integration/test_w4_exports.py', 'tests/integration/test_w4_export_races.py', 'tests/integration/test_w4_exports_bff.py', 'tests/fixtures/b22-file-policy.json', 'tests/fixtures/b22-pdf-qa-lock.txt')) {
                 if (-not (Test-Path -LiteralPath $suite -PathType Leaf)) { throw "Missing required B-22 verification: $suite" }
             }
+            foreach ($suite in @('tests/integration/test_w4_notifications.py', 'tests/integration/test_w4_notification_races.py', 'tests/integration/test_w4_events_bff.py', 'tests/fixtures/b23-sse-transport-witness.mjs')) {
+                if (-not (Test-Path -LiteralPath $suite -PathType Leaf)) { throw "Missing required B-23 verification: $suite" }
+            }
             # Linux CI retains the accepted Bash probes; PowerShell checks their exit immediately.
             $integration = @'
 set -euo pipefail
@@ -486,6 +489,8 @@ if [ "$1" = integration-diagnostic ]; then
     w4-file-races) focused_target='tests/integration/test_w4_file_races.py' ;;
     w4-exports) focused_target='tests/integration/test_w4_exports.py' ;;
     w4-export-races) focused_target='tests/integration/test_w4_export_races.py' ;;
+    w4-notifications) focused_target='tests/integration/test_w4_notifications.py' ;;
+    w4-notification-races) focused_target='tests/integration/test_w4_notification_races.py' ;;
     *) echo 'FAIL unapproved PostgreSQL diagnostic selection'; exit 1 ;;
   esac
   printf 'Focused PostgreSQL diagnostic only: %s (SHA %s, project %s)\n' "$focused_target" "$GITHUB_SHA" "$CP_CI_PROJECT"
@@ -548,7 +553,7 @@ cleanup() {
         ordinary-stack) export CP_FOUNDATION_COVERAGE=current-head-stack ;;
         historical) export CP_FOUNDATION_COVERAGE=immutable-0040-selected-nodes-on-isolated-postgres ;;
       esac
-      export CP_FOUNDATION_CANDIDATE_SCHEMA=0076_b22_exports
+      export CP_FOUNDATION_CANDIDATE_SCHEMA=0078_b23_stream
       export CP_FOUNDATION_HISTORICAL_SHA=6cf2973c07f6e0ef2d8040d1eb3c235fd1598df7
       export CP_FOUNDATION_HISTORICAL_SCHEMA=0040_t173_numeric_money
       export CP_FOUNDATION_VERIFIED_TESTS="$foundation_tests" CP_FOUNDATION_LANE="$foundation_lane"
@@ -695,7 +700,7 @@ if [ -n "$focused_target" ]; then
   case "$focused_target" in
     tests/integration/test_w3_cutoff_races.py) worker_fixture_args=(-v "$CP_WORKER_DB_PASSWORD_SOURCE_FILE:/run/secrets/worker_db_password:ro" -v "$CP_OPERATOR_SECRET_FILE:/run/secrets/operator_password:ro") ;;
     tests/integration/test_w3_migration.py) worker_fixture_args=(-v "$CP_DB_PASSWORD_FILE:/run/secrets/postgres_password:ro") ;;
-    tests/integration/test_w4_file_persistence.py|tests/integration/test_w4_file_migration.py|tests/integration/test_w4_file_races.py|tests/integration/test_w4_exports.py|tests/integration/test_w4_export_races.py)
+    tests/integration/test_w4_file_persistence.py|tests/integration/test_w4_file_migration.py|tests/integration/test_w4_file_races.py|tests/integration/test_w4_exports.py|tests/integration/test_w4_export_races.py|tests/integration/test_w4_notifications.py|tests/integration/test_w4_notification_races.py)
       worker_fixture_args=(-v "$CP_DB_PASSWORD_FILE:/run/secrets/postgres_password:ro"
         -v "$CP_AUTH_DB_PASSWORD_SOURCE_FILE:/run/secrets/auth_db_password:ro"
         -v "$CP_OPERATOR_SECRET_FILE:/run/secrets/operator_password:ro"
@@ -1010,7 +1015,7 @@ fi
 upgrade_head
 seed_identity_policy
 if [ "$foundation_full" = true ]; then
-  if ! test "$(docker compose exec -T db psql --no-psqlrc -At -U carepulse_bootstrap -d carepulse -c 'SELECT version_num FROM public.alembic_version')" = 0076_b22_exports; then
+  if ! test "$(docker compose exec -T db psql --no-psqlrc -At -U carepulse_bootstrap -d carepulse -c 'SELECT version_num FROM public.alembic_version')" = 0078_b23_stream; then
     echo 'FAIL ordinary current schema verification'; exit 1
   fi
   echo 'PASS ordinary current schema verification'
@@ -1081,7 +1086,7 @@ if [ "$foundation_db_lane" = true ] || { [ "$foundation_lane" = standard ] && [ 
   done
 fi
 if [ "$foundation_lane" = ordinary-db-clinical ] || { [ "$foundation_lane" = standard ] && [ "${CP_B04_SPIKE:-false}" = false ] && [ "${CP_T133_MODE:-false}" = false ] && [ -z "${CP_T133_SHA:-}" ]; }; then
-  for suite in w4_file_persistence w4_file_migration w4_file_races w4_exports w4_export_races; do
+  for suite in w4_file_persistence w4_file_migration w4_file_races w4_exports w4_export_races w4_notifications w4_notification_races; do
     docker compose --profile test run --rm --no-deps "${identity_fixture_args[@]}" \
       -e CP_CI_PROJECT="$CP_CI_PROJECT" -e CP_COMPOSE_CONFIG_PATH=/tmp/foundation-compose.json \
       -v "$private/foundation-results:/tmp/foundation-results:rw" \
@@ -1631,6 +1636,53 @@ YAML
     sudo chown 65532:65532 "$private/b21-policy-control/$consumer-next.json"
     mv -f "$private/b21-policy-control/$consumer-next.json" "$private/b21-policy-control/$consumer.json"
   done
+  # B-23 keeps the normal protected service path and uses a disposable native
+  # transport witness only for deterministic slow-client cancellation.
+  b23_fixture_args=("${b21_fixture_args[@]}"
+    -v "$CP_WORKER_DB_PASSWORD_SOURCE_FILE:/run/secrets/worker_db_password:ro"
+    -v "$CP_AUTH_DB_PASSWORD_SOURCE_FILE:/run/secrets/auth_db_password:ro"
+    -v "$CP_WEB_DB_PASSWORD_SOURCE_FILE:/run/secrets/web_db_password:ro"
+    -v "$CP_DB_PASSWORD_FILE:/run/secrets/postgres_password:ro")
+  docker compose --profile test run --rm --no-deps "${b23_fixture_args[@]}" \
+    test python -m pytest -q -ra --tb=short -p no:cacheprovider --junitxml=/tmp/foundation-results/w4_events_bff.xml tests/integration/test_w4_events_bff.py -k 'not backpressure' | tee "$private/w4_events_bff.log"
+  b21_check_report w4_events_bff
+  mkdir -m 1777 "$private/b23-sse-control"
+  cat > "$private/b23-override.yaml" <<YAML
+services:
+  web:
+    environment:
+      NODE_OPTIONS: --import=/run/b23-sse-transport-witness.mjs
+    volumes:
+      - $PWD/tests/fixtures/b23-sse-transport-witness.mjs:/run/b23-sse-transport-witness.mjs:ro
+      - $private/b23-sse-control:/tmp/b23-sse-control:rw
+YAML
+  docker compose -f compose.yaml -f "$private/b21-override.yaml" -f "$private/b23-override.yaml" up -d --no-build --no-deps --force-recreate web
+  b21_ready
+  docker compose --profile test run --rm --no-deps "${b23_fixture_args[@]}" \
+    -v "$private/b23-sse-control:/tmp/b23-sse-control:rw" \
+    test python -m pytest -q -ra --tb=short -p no:cacheprovider --junitxml=/tmp/foundation-results/w4_events_backpressure.xml tests/integration/test_w4_events_bff.py -k 'backpressure and not reset_revokes' | tee "$private/w4_events_backpressure.log"
+  b21_check_report w4_events_backpressure
+  docker compose --profile sender run --rm --no-deps -T --entrypoint python \
+    -e CI=true -e CP_CI_PROJECT="$CP_CI_PROJECT" -e COMPOSE_PROJECT_NAME="$CP_CI_PROJECT" \
+    -e CP_COMPOSE_CONFIG_PATH=/tmp/foundation-compose.json \
+    -v "$PWD/tests:/srv/tests:ro" \
+    -v "$private/foundation-results:/tmp/foundation-results:rw" \
+    -v "$private/compose.json:/tmp/foundation-compose.json:ro" \
+    -v "$CP_DB_PASSWORD_FILE:/run/secrets/postgres_password:ro" \
+    -v "$CP_WORKER_DB_PASSWORD_SOURCE_FILE:/run/secrets/worker_db_password:ro" \
+    -v "$private/b23-sse-control:/tmp/b23-sse-control:rw" \
+    sender -m pytest -q -ra --tb=short -p no:cacheprovider \
+    --junitxml=/tmp/foundation-results/w4_events_reset.xml \
+    tests/integration/test_w4_events_bff.py -k backpressure_reset_revokes | tee "$private/w4_events_reset.log"
+  b21_check_report w4_events_reset
+  docker compose logs --no-color web api > "$private/b23-runtime-logs"
+  if grep -aF -f "$private/canaries" "$private/b23-runtime-logs" "$private"/w4_events*.log "$private"/foundation-results/w4_events*.xml > /dev/null; then
+    echo 'FAIL synthetic key in B-23 logs/reports'; exit 1
+  else
+    code=$?; if [ "$code" -ne 1 ]; then echo 'FAIL B-23 runtime-log scan error'; exit 1; fi
+  fi
+  docker compose -f compose.yaml -f "$private/b21-override.yaml" up -d --no-build --no-deps --force-recreate web
+  b21_ready
   # Use only the disposable test container as a transport witness. Actual Web
   # still signs each phase and actual API/DB commit; the witness drops replies.
   witness="$CP_CI_PROJECT-b21-witness"

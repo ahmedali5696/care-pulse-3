@@ -33,6 +33,9 @@ _POLICY_NUMBERS = (
     "signed_request_freshness_seconds",
     "signed_request_max_skew_seconds",
     "download_grant_expiry_seconds",
+    "sse_poll_interval_ms",
+    "sse_batch_limit",
+    "sse_max_auth_recheck_interval_ms",
 )
 _FILE_POLICY_KEYS = frozenset(
     {
@@ -84,6 +87,9 @@ class SecurityPolicy:
     signed_request_freshness_seconds: int
     signed_request_max_skew_seconds: int
     download_grant_expiry_seconds: int
+    sse_poll_interval_ms: int
+    sse_batch_limit: int
+    sse_max_auth_recheck_interval_ms: int
     file_policy: FilePolicy
 
 
@@ -137,6 +143,18 @@ def file_policy_digest(policy: SecurityPolicy) -> str:
         "profile": "synthetic",
         "file_policy": fields,
         "download_grant_expiry_seconds": policy.download_grant_expiry_seconds,
+    }
+    return sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def sse_policy_digest(policy: SecurityPolicy) -> str:
+    payload = {
+        "profile": "synthetic",
+        "sse_poll_interval_ms": policy.sse_poll_interval_ms,
+        "sse_batch_limit": policy.sse_batch_limit,
+        "sse_max_auth_recheck_interval_ms": policy.sse_max_auth_recheck_interval_ms,
     }
     return sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()

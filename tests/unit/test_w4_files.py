@@ -49,7 +49,9 @@ def config():
         True,
         True,
     )
-    security = SecurityPolicy(30, 180, 4, 10, 3, 15, 60, 25, 7, 90, 15, 20, policy)
+    security = SecurityPolicy(
+        30, 180, 4, 10, 3, 15, 60, 25, 7, 90, 15, 20, 250, 16, 2000, policy
+    )
     return ServiceConfig(
         environment="test",
         policy=security,

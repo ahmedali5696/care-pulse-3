@@ -24,6 +24,7 @@ from carepulse.config import (
     file_policy_digest,
     file_runtime_settings,
     load_config,
+    sse_policy_digest,
 )
 from carepulse.files.storage import PrivateStorage
 from carepulse.identity.contracts import ContractError, error_response
@@ -281,6 +282,13 @@ class ClosedServiceBoundary:
                 raise BoundaryDenied(invalid.status_code) from invalid
         if permitted_purpose != envelope.purpose:
             raise BoundaryDenied(403)
+        if envelope.purpose in {
+            "EVENT_STREAM_READ",
+            "EVENT_SNAPSHOT_READ",
+            "NOTIFICATION_LIST",
+            "NOTIFICATION_MARK_READ",
+        }:
+            _notification_policy(scope, envelope.purpose)
         try:
             if not headers["db-key-id"] or len(headers["db-proof"]) != 64:
                 raise BoundaryDenied(401)
@@ -333,5 +341,20 @@ def _attachment_policy(scope: Scope) -> None:
             raise BoundaryDenied(503)
         PrivateStorage(settings.root).validate_root()
         scope["carepulse.file_config"] = config, settings
+    except (ConfigError, ContractError, ValueError, UnicodeError):
+        raise BoundaryDenied(503) from None
+
+
+def _notification_policy(scope: Scope, purpose: str) -> None:
+    try:
+        config = load_config("api")
+        query = parse_qs(
+            canonical_query(scope.get("query_string", b"")), keep_blank_values=True
+        )
+        if purpose in {"EVENT_STREAM_READ", "EVENT_SNAPSHOT_READ"} and query.get(
+            "policy_digest"
+        ) != [sse_policy_digest(config.policy)]:
+            raise BoundaryDenied(503)
+        scope["carepulse.notification_config"] = config
     except (ConfigError, ContractError, ValueError, UnicodeError):
         raise BoundaryDenied(503) from None

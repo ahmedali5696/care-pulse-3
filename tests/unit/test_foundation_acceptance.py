@@ -168,6 +168,8 @@ def test_wave4_ampersand_ref_retains_exact_workflow_identity(env):
         "w4-file-races",
         "w4-exports",
         "w4-export-races",
+        "w4-notifications",
+        "w4-notification-races",
     ],
 )
 def test_wave3_diagnostic_remains_isolated_from_full_acceptance(env, diagnostic):
@@ -540,13 +542,13 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
     core = inventory.REPORT_COUNTS["ordinary-db-core"]
     clinical = inventory.REPORT_COUNTS["ordinary-db-clinical"]
     assert not core.keys() & clinical.keys()
-    assert (sum(core.values()), sum(clinical.values())) == (499, 266)
-    assert (len(core), len(clinical)) == (13, 20)
+    assert (sum(core.values()), sum(clinical.values())) == (499, 294)
+    assert (len(core), len(clinical)) == (13, 22)
     assert list(clinical)[:2] == ["w3_boundary_security", "w3_queue_scope"]
     db = core | clinical
     stack = inventory.REPORT_COUNTS["ordinary-stack"]
-    assert (sum(db.values()), sum(stack.values())) == (765, 626)
-    assert (len(db), len(stack)) == (33, 38)
+    assert (sum(db.values()), sum(stack.values())) == (793, 641)
+    assert (len(db), len(stack)) == (35, 41)
     assert db["w3_intake"] == 10
     assert (db["w3_queue_policy"], db["w3_placement_races"]) == (11, 4)
     assert (db["w3_visits"], db["w3_visit_races"], stack["w3_visit_bff"]) == (11, 10, 1)
@@ -586,9 +588,16 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
         49,
         3,
     )
-    assert sum(len(counts) for counts in inventory.REPORT_COUNTS.values()) == 78
+    assert (db["w4_notifications"], db["w4_notification_races"]) == (12, 16)
     assert (
-        sum(sum(counts.values()) for counts in inventory.REPORT_COUNTS.values()) == 1609
+        stack["w4_events_bff"],
+        stack["w4_events_backpressure"],
+        stack["w4_events_reset"],
+        stack["secrets"],
+    ) == (4, 7, 1, 41)
+    assert sum(len(counts) for counts in inventory.REPORT_COUNTS.values()) == 83
+    assert (
+        sum(sum(counts.values()) for counts in inventory.REPORT_COUNTS.values()) == 1652
     )
     assert not db.keys() & stack.keys()
     assert not (

@@ -31,6 +31,8 @@ from carepulse.identity.contracts import (
 )
 from carepulse.identity.receipts import ReceiptConflict
 from carepulse.identity.staff_routes import router as staff_router
+from carepulse.notifications.routes import NOTIFICATION_ROUTE_PATTERNS
+from carepulse.notifications.routes import router as notification_router
 from carepulse.patients.routes import router as patient_router
 from carepulse.policies.admission_routes import router as admission_router
 from carepulse.policies.pricing_routes import router as pricing_router
@@ -92,6 +94,7 @@ app.include_router(admission_router)
 app.include_router(queue_policy_router)
 app.include_router(attachment_router)
 app.include_router(export_router)
+app.include_router(notification_router)
 app.add_exception_handler(ContractError, contract_exception_handler)
 app.add_exception_handler(
     RequestValidationError, lambda _request, _error: error_response(422)
@@ -124,6 +127,9 @@ app.add_exception_handler(
 app.add_middleware(
     ClosedServiceBoundary,
     routes={
+        ("GET", "/v1/events/stream"): "EVENT_STREAM_READ",
+        ("GET", "/v1/events/snapshot"): "EVENT_SNAPSHOT_READ",
+        ("GET", "/v1/notifications"): "NOTIFICATION_LIST",
         ("POST", "/v1/attachments/initiate"): "ATTACHMENT_INITIATE",
         ("POST", "/v1/provisioning/owner-activate"): "OWNER_ACTIVATION",
         ("GET", "/v1/staff/receptionists"): "STAFF_MANAGEMENT",
@@ -167,6 +173,7 @@ app.add_middleware(
         ): "QUEUE_CONFIRMATION_USABLE",
     },
     route_patterns=(
+        *NOTIFICATION_ROUTE_PATTERNS,
         *ATTACHMENT_ROUTE_PATTERNS,
         *EXPORT_ROUTE_PATTERNS,
         (

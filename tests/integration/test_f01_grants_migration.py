@@ -371,6 +371,8 @@ def test_f01_populated_0040_cutover_preserves_history_and_rolls_back_each_correc
             "0074_b21_files",
             "0075_b22_snapshot",
             "0076_b22_exports",
+            "0077_b23_notifications",
+            "0078_b23_stream",
         ]
         assert any(row["disposition"] == "ACTIVE" for row in retained["queue_entries"])
         for revision in revisions:
@@ -505,6 +507,12 @@ def test_f01_populated_0040_cutover_preserves_history_and_rolls_back_each_correc
                         b22_snapshot_constraints - {cleanup_kind} <= current_constraints
                     )
                     assert cleanup_kind[:6] + (expected_kind,) in current_constraints
+                    b22_constraints = current_constraints
+                elif target == "0077_b23_notifications":
+                    assert b22_constraints <= current_constraints
+                    b23_constraints = current_constraints
+                elif target == "0078_b23_stream":
+                    assert b23_constraints <= current_constraints
                 else:
                     assert set(original_constraints) <= current_constraints
                 after = _snapshot(connection)

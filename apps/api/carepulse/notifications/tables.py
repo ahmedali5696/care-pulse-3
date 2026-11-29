@@ -111,6 +111,115 @@ outbox_events = Table(
         nullable=False,
         server_default=text("date_trunc('second', clock_timestamp())"),
     ),
+    UniqueConstraint("organization_id", "id", name="outbox_events_tenant_id"),
+)
+
+outbox_deliveries = Table(
+    "outbox_deliveries",
+    metadata,
+    Column("organization_id", UUID(as_uuid=True), primary_key=True),
+    Column("event_id", UUID(as_uuid=True), primary_key=True),
+    Column("consumer", String, primary_key=True),
+    Column("claimant_id", UUID(as_uuid=True), nullable=False),
+    Column("generation", BigInteger, nullable=False),
+    Column("lease_expires_at", DateTime(timezone=True)),
+    Column("attempt_count", Integer, nullable=False),
+    Column("next_eligible_at", DateTime(timezone=True), nullable=False),
+    Column("outcome", String, nullable=False),
+    Column("failure_category", String),
+    Column("attempt_reference", UUID(as_uuid=True), nullable=False),
+    Column("published_count", Integer),
+    ForeignKeyConstraint(
+        ["organization_id", "event_id"],
+        ["public.outbox_events.organization_id", "public.outbox_events.id"],
+    ),
+    CheckConstraint("consumer='IN_APP'"),
+    CheckConstraint("generation=attempt_count AND attempt_count>0"),
+    CheckConstraint("claimant_id=attempt_reference"),
+    CheckConstraint("outcome IN ('CLAIMED','RETRY','PUBLISHED','FAILED')"),
+    CheckConstraint("(outcome='CLAIMED')=(lease_expires_at IS NOT NULL)"),
+    CheckConstraint("(outcome IN ('RETRY','FAILED'))=(failure_category IS NOT NULL)"),
+    CheckConstraint("(outcome='PUBLISHED')=(published_count IS NOT NULL)"),
+    CheckConstraint("published_count>=0"),
+    CheckConstraint(
+        "failure_category IN ('PUBLICATION_FAILED','INVALID_SOURCE','LEASE_EXPIRED')"
+    ),
+)
+Index(
+    "b23_delivery_claim",
+    outbox_deliveries.c.organization_id,
+    outbox_deliveries.c.consumer,
+    outbox_deliveries.c.next_eligible_at,
+    outbox_deliveries.c.lease_expires_at,
+    outbox_deliveries.c.event_id,
+    postgresql_where=outbox_deliveries.c.outcome.in_(("CLAIMED", "RETRY")),
+)
+Index(
+    "b23_source_candidates",
+    outbox_events.c.organization_id,
+    outbox_events.c.occurred_at,
+    outbox_events.c.id,
+)
+
+tenant_stream_state = Table(
+    "tenant_stream_state",
+    metadata,
+    Column(
+        "organization_id",
+        UUID(as_uuid=True),
+        ForeignKey("public.organizations.id"),
+        primary_key=True,
+    ),
+    Column("next_position", BigInteger, nullable=False),
+    CheckConstraint("next_position>0"),
+)
+
+recipient_notifications = Table(
+    "recipient_notifications",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column("organization_id", UUID(as_uuid=True), nullable=False),
+    Column("event_id", UUID(as_uuid=True), nullable=False),
+    Column("consumer", String, nullable=False, server_default=text("'IN_APP'")),
+    Column("recipient_id", UUID(as_uuid=True), nullable=False),
+    Column("recipient_role", String, nullable=False),
+    Column("notification_type", String, nullable=False),
+    Column("payload", JSONB, nullable=False),
+    Column("origin_role", String, nullable=False),
+    Column("position", BigInteger, nullable=False),
+    Column("published_at", DateTime(timezone=True), nullable=False),
+    Column("read_at", DateTime(timezone=True)),
+    UniqueConstraint(
+        "organization_id", "event_id", "recipient_id", "notification_type"
+    ),
+    UniqueConstraint("organization_id", "position"),
+    ForeignKeyConstraint(
+        ["organization_id", "event_id", "consumer"],
+        [
+            "public.outbox_deliveries.organization_id",
+            "public.outbox_deliveries.event_id",
+            "public.outbox_deliveries.consumer",
+        ],
+    ),
+    ForeignKeyConstraint(
+        ["organization_id", "recipient_id"],
+        ["public.staff_accounts.organization_id", "public.staff_accounts.id"],
+    ),
+    CheckConstraint("consumer='IN_APP'"),
+    CheckConstraint("recipient_role IN ('DOCTOR_OWNER','RECEPTIONIST')"),
+    CheckConstraint("origin_role IN ('DOCTOR_OWNER','RECEPTIONIST','SYSTEM')"),
+    CheckConstraint(
+        "notification_type IN ('DOCTOR_ATTENDANCE','RECEPTIONIST_ADMISSION',"
+        "'RECEPTIONIST_REVIEW','OPERATIONAL_UPDATE')"
+    ),
+    CheckConstraint("position>0"),
+    CheckConstraint("read_at>=published_at"),
+)
+Index(
+    "b23_recipient_replay",
+    recipient_notifications.c.organization_id,
+    recipient_notifications.c.recipient_id,
+    recipient_notifications.c.position,
 )
 
 delivery_jobs = Table(

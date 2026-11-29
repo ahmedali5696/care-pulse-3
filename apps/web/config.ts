@@ -32,6 +32,9 @@ type WebPolicy = {
   signed_request_freshness_seconds: number;
   signed_request_max_skew_seconds: number;
   download_grant_expiry_seconds: number;
+  sse_poll_interval_ms: number;
+  sse_batch_limit: number;
+  sse_max_auth_recheck_interval_ms: number;
   file_policy: FilePolicy;
 };
 
@@ -43,6 +46,7 @@ const POLICY_NUMBERS = [
   "doctor_confirmation_expiry_minutes",
   "signed_request_freshness_seconds", "signed_request_max_skew_seconds",
   "download_grant_expiry_seconds",
+  "sse_poll_interval_ms", "sse_batch_limit", "sse_max_auth_recheck_interval_ms",
 ] as const;
 
 function invalid(field: string): never {
@@ -232,6 +236,21 @@ export function filePolicyDigest(policy: WebPolicy): string {
     file_policy: fields,
     profile: policy.profile,
   })).digest("hex");
+}
+
+export function ssePolicy(policy: WebPolicy) {
+  const fields = {
+    profile: policy.profile,
+    sse_batch_limit: policy.sse_batch_limit,
+    sse_max_auth_recheck_interval_ms: policy.sse_max_auth_recheck_interval_ms,
+    sse_poll_interval_ms: policy.sse_poll_interval_ms,
+  };
+  return {
+    digest: createHash("sha256").update(JSON.stringify(fields)).digest("hex"),
+    batchLimit: fields.sse_batch_limit,
+    pollIntervalMs: fields.sse_poll_interval_ms,
+    maxRecheckMs: fields.sse_max_auth_recheck_interval_ms,
+  };
 }
 
 export function attachmentPolicy(policy: WebPolicy) {

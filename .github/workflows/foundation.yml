@@ -67,6 +67,8 @@ on:
           - w4-file-races
           - w4-exports
           - w4-export-races
+          - w4-notifications
+          - w4-notification-races
           - compat-us1
           - compat-us2
           - compat-us3

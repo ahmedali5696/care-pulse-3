@@ -42,6 +42,9 @@ POLICY_REQUIRED = (
     "signed_request_freshness_seconds",
     "signed_request_max_skew_seconds",
     "download_grant_expiry_seconds",
+    "sse_poll_interval_ms",
+    "sse_batch_limit",
+    "sse_max_auth_recheck_interval_ms",
 )
 FILE_POLICY_REQUIRED = (
     "allowed_extensions",
