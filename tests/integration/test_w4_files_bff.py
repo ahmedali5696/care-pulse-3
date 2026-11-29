@@ -625,7 +625,25 @@ def test_private_prefix_replay_mismatch_and_public_resubmission(invited_patients
         "phase": "COMMITTED",
     }
     _denied(_stage(sessions, attachment, b"z" * CHUNK, whole), 409)
-    _denied(_upload(sessions.owner, attachment, whole), 409)
+    # A stale revision must be rejected before the declared upload body is read.
+    stale_query = urlencode(
+        {
+            "generation": attachment["generation"],
+            "expected_revision": attachment["revision"],
+        }
+    )
+    _denied(
+        _headers_only(
+            f"{_WEB}/api/attachments/{target}/upload?{stale_query}",
+            {
+                **_mutation_headers(),
+                "Cookie": sessions.owner,
+                "Content-Type": "text/plain",
+            },
+            len(whole),
+        ),
+        409,
+    )
     _denied(
         _upload(
             sessions.owner,
