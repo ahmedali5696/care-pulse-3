@@ -93,6 +93,14 @@ def _physical(clinic):
     }
 
 
+def _after_disposal(physical, *locators):
+    expected = dict(physical)
+    for locator in locators:
+        expected.pop(str(locator), None)
+        expected[f".disposed-{locator}"] = sha256(b"").hexdigest()
+    return expected
+
+
 def _only_changes(before, after, allowed):
     for table in before:
         if table not in allowed:
@@ -338,7 +346,7 @@ def test_snapshot_and_actual_clinical_correction_serialize(exports, extract_firs
             clinic,
             change,
             extract,
-            "INSERT INTO public.clinical_revisions",
+            "SELECT public.f01_b16_mutate()",
             lambda observer: _assert_same(clinic, observer, before),
         )
         prepared = result.result()
@@ -431,9 +439,7 @@ def test_same_artifact_grant_has_exactly_one_redeeming_winner(
         with pytest.raises(ContractError):
             redeem(index)
     assert _state(clinic) == committed
-    assert _physical(clinic) == {
-        k: v for k, v in physical.items() if k != str(attempts[first_index])
-    }
+    assert _physical(clinic) == _after_disposal(physical, attempts[first_index])
 
 
 @pytest.mark.parametrize("first_kind", ["record", "manifest"])
@@ -447,6 +453,7 @@ def test_independent_artifact_grants_each_consume_once(exports, first_kind):
         for kind in (first_kind, second_kind)
     }
     before = _state(clinic)
+    physical = _physical(clinic)
     redeem = lambda kind: _redeem(clinic, actor, export_id, kind, *grants[kind])
     first, second = _ordered(
         clinic,
@@ -474,6 +481,9 @@ def test_independent_artifact_grants_each_consume_once(exports, first_kind):
         with pytest.raises(ContractError):
             redeem(kind)
     assert _state(clinic) == after
+    assert _physical(clinic) == _after_disposal(
+        physical, *(attempt for _, attempt in grants.values())
+    )
 
 
 def _withdrawal(clinic, actor, withdrawal, request):
@@ -621,11 +631,9 @@ def test_authority_withdrawal_and_export_commit_serialize(
                 if a["id"] == grant["redemption_audit_id"]
             ]
             assert audit["after_state"]["attempt_id"] == str(attempt)
-        assert _physical(clinic) == {
-            k: v
-            for k, v in physical.items()
-            if not (export_first and k == str(attempt))
-        }
+        assert _physical(clinic) == (
+            _after_disposal(physical, attempt) if export_first else physical
+        )
     with pytest.raises(ContractError):
         execute()
     assert _state(clinic) == after
@@ -798,6 +806,7 @@ def test_reserve_publish_and_redeem_unknown_commit_reconcile_before_replay(
         cleanup_preflight(worker, clinic.file_settings, preflight, attempt)
         assert _state(clinic) == after
         assert not (clinic.file_settings.root / str(attempt)).exists()
+        physical = _after_disposal(physical, attempt)
     assert _physical(clinic) == physical
 
 
@@ -899,9 +908,10 @@ def test_cleanup_and_ready_publication_serialize_exact_generation(
             _export_rows(after, "staging_attempts", export_id)[0]["state"] == "DISPOSED"
         )
         assert _quota_observed(clinic, patient) == (0, 0)
-        assert not _physical(clinic)
+        disposed = _after_disposal(physical, *physical)
+        assert _physical(clinic) == disposed
         dispose()
-        assert _state(clinic) == after
+        assert _state(clinic) == after and _physical(clinic) == disposed
         with pytest.raises(ContractError):
             cleanup_generation(
                 worker, clinic.file_settings, replace(target, claimant_id=uuid4())
@@ -913,6 +923,11 @@ def test_cleanup_and_ready_publication_serialize_exact_generation(
         replacement = _extract(clinic, actor, reset, key)
         newer = _physical(clinic)
         assert set(newer).isdisjoint(physical)
+        assert {k: newer[k] for k in disposed} == disposed
+        assert set(newer) - set(disposed) == {
+            replacement["record_object_id"],
+            replacement["manifest_object_id"],
+        }
         with pytest.raises(ContractError):
             dispose()
         with pytest.raises(DBAPIError) as stale_finish, worker.begin() as connection:
@@ -966,7 +981,9 @@ def test_partial_candidate_cleanup_releases_only_failed_reservation(
     _no_ready(after, failed)
     _ready_evidence(after, ready)
     assert _quota_observed(clinic, patient) == actual
-    assert _physical(clinic) == committed_physical
+    assert _physical(clinic) == _after_disposal(
+        committed_physical, prepared["record_object_id"], prepared["manifest_object_id"]
+    )
 
 
 def test_extract_lost_commit_without_render_reprepares_only_after_disposal(
@@ -989,13 +1006,25 @@ def test_extract_lost_commit_without_render_reprepares_only_after_disposal(
     _wait_abandoned(clinic, export_id)
     assert _reconcile(clinic, actor, reserved, key)["phase"] == "ABORTED"
     cleanup_generation(worker, clinic.file_settings, target)
+    (old_attempt,) = _export_rows(before, "staging_attempts", export_id)
+    disposed = _after_disposal(
+        {}, old_attempt["attempt_id"], old_attempt["b22_manifest_locator"]
+    )
+    assert _physical(clinic) == disposed
     clinic.file_settings = replace(clinic.file_settings, lease_seconds=120)
     reset = _reserve(clinic, actor, patient, key)
     assert reset["generation"] == 2 and reset["export_id"] == str(export_id)
     with pytest.raises(ContractError):
         _extract(clinic, actor, reserved, key)
-    ready = _publish(clinic, actor, _extract(clinic, actor, reset, key), key)
+    replacement = _extract(clinic, actor, reset, key)
+    ready = _publish(clinic, actor, replacement, key)
     _ready_evidence(_state(clinic), ready)
+    physical = _physical(clinic)
+    assert {k: physical[k] for k in disposed} == disposed
+    assert set(physical) - set(disposed) == {
+        replacement["record_object_id"],
+        replacement["manifest_object_id"],
+    }
 
 
 def test_expired_handoff_and_abandoned_preflight_cleanup_preserve_ready_bytes(
@@ -1043,10 +1072,12 @@ def test_expired_handoff_and_abandoned_preflight_cleanup_preserve_ready_bytes(
         ]
         == "DISPOSED"
     )
-    assert _physical(clinic) == originals
+    assert _physical(clinic) == _after_disposal(originals, attempt)
     _ready_evidence(after, ready)
     cleanup_preflight(worker, clinic.file_settings, target, attempt)
-    assert _state(clinic) == after
+    assert _state(clinic) == after and _physical(clinic) == _after_disposal(
+        originals, attempt
+    )
 
 
 def test_signed_wrong_export_attempt_phase_actor_and_digest_have_zero_effects(exports):

@@ -34,6 +34,7 @@ from carepulse.files.exports import (
 from carepulse.files.lifecycle import initiate_attachment
 from carepulse.files.scanner import ScanEvidence
 from carepulse.identity.contracts import ContractError
+from runtime_identity_fixture import signed_test_transaction
 from sqlalchemy import text
 from test_booking import booking_clinic as booking_clinic  # noqa: PLC0414
 from test_patients import create_patient, private_request
@@ -434,6 +435,33 @@ def test_all_staff_full_history_and_independent_verified_handoff(
         ready["record_artifact_id"],
         ready["manifest_artifact_id"],
     }
+    (ready_audit,) = [
+        audit
+        for audit in before["sensitive_audit"]
+        if audit["action"] == "PATIENT_EXPORT_READY"
+        and audit["after_state"]["export_id"] == export_id
+    ]
+    assert ready_audit["id"] == row["success_audit_id"]
+    assert ready_audit["actor_staff_id"] == actor.staff_id
+    assert ready_audit["actor_role"] == actor.role
+    assert ready_audit["after_state"]["purpose"] == PURPOSE
+    (receipt,) = [
+        receipt
+        for receipt in before["idempotency_receipts"]
+        if receipt["operation"] == "exports.create"
+        and receipt["result_projection"]["export_id"] == export_id
+    ]
+    assert receipt["id"] == row["receipt_id"]
+    assert receipt["result_projection"] == {
+        k: v for k, v in ready.items() if k != "phase"
+    }
+    objects = [
+        obj for obj in before["private_objects"] if obj.get("export_id") == export_id
+    ]
+    assert len(objects) == 2 and all(obj["state"] == "COMMITTED" for obj in objects)
+    assert {obj["id"] for obj in objects} == {
+        a["private_object_id"] for a in artifacts.values()
+    }
     assert not [r for r in before["download_grants"] if r.get("export_id") == export_id]
     assert _reserve(clinic, actor, patient, key, _command(format)) == ready
     assert _status(clinic, actor, patient, key, prepared["request_digest"]) == ready
@@ -534,6 +562,25 @@ def test_all_staff_full_history_and_independent_verified_handoff(
         assert datetime.fromisoformat(row["as_of"]) <= datetime.fromisoformat(
             grant["handoff_verified_at"]
         )
+        for action in ("PATIENT_EXPORT_GRANT_ISSUED", "DOWNLOAD_GRANT_REDEEMED"):
+            (audit,) = [
+                audit
+                for audit in after["sensitive_audit"]
+                if audit["action"] == action
+                and audit["after_state"].get("grant_id") == grant["id"]
+            ]
+            assert audit["actor_staff_id"] == actor.staff_id
+            assert audit["actor_role"] == actor.role
+            evidence = audit["after_state"]
+            assert evidence["export_id"] == export_id
+            assert evidence["artifact_id"] == grant["artifact_id"]
+            assert evidence["purpose"] == PURPOSE
+            assert evidence["recipient_reference"] == RECIPIENT
+            assert evidence["verifier_id"] == actor.staff_id
+            assert evidence["verification_outcome"] == "VERIFIED"
+            assert datetime.fromisoformat(
+                evidence["verified_at"]
+            ) == datetime.fromisoformat(grant["handoff_verified_at"])
     for table in clinical:
         if table not in {"sensitive_audit", "idempotency_receipts"}:
             assert clinical[table] == effects(clinic)[table]
@@ -574,7 +621,38 @@ def test_export_scope_conflicts_and_manager_designation(exports):
     foreign, foreign_patient = _foreign_actor_and_patient(clinic)
     _owner_changes_manager(clinic, True, 0)
     manager = _fresh_receptionist_session(clinic, 1)
-    ready, _, _, key = _create(clinic, manager, patient)
+    ready, reserved, _, key = _create(clinic, manager, patient)
+    before = _effects(clinic)
+    assert _extract(clinic, manager, reserved, key) == ready
+    assert _effects(clinic) == before
+    with clinic.runtime.connect() as connection:
+        assert connection.scalar(text("SELECT public.f01_b22_snapshot()")) is None
+        assert (
+            connection.scalar(text("SELECT count(*) FROM public.patient_exports")) == 0
+        )
+        assert (
+            connection.scalar(text("SELECT count(*) FROM public.export_artifacts")) == 0
+        )
+    with signed_test_transaction(
+        clinic,
+        manager,
+        method="GET",
+        path=f"/v1/patients/{patient}",
+        purpose="PATIENT_REGISTRY",
+    ) as (connection, _):
+        assert connection.scalar(text("SELECT public.f01_b22_snapshot()")) is None
+        assert (
+            connection.scalar(text("SELECT count(*) FROM public.patient_exports")) == 0
+        )
+        assert (
+            connection.scalar(text("SELECT count(*) FROM public.export_artifacts")) == 0
+        )
+    assert _effects(clinic) == before
+    _deny(
+        clinic,
+        lambda: _extract(clinic, manager, reserved, key, expected_revision=2147483647),
+        statuses=(409,),
+    )
     _deny(
         clinic,
         lambda: _reserve(

@@ -3,17 +3,23 @@
 import csv
 import io
 import json
+import secrets
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
+import pytest
+from carepulse.config import _load_policy, file_policy_digest
 from carepulse.files.crypto import (
     ObjectIdentity,
     decrypt_object,
     open_stage,
     unpack_encrypted,
 )
+from carepulse.provisioning.operators import authenticate_operator
 from psycopg.rows import dict_row
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from test_patients import PATIENT, browser_request
 from test_patients import invited_patients as invited_patients  # noqa: PLC0414
 from test_sessions import _database
@@ -534,6 +540,13 @@ def test_receptionist_csv_exact_source_and_independent_manifest(invited_patients
     assert source["visits"][0]["medical_notes"] == _LONG
     assert source["patient"][0]["declared_age"] == "26.500"
     assert source["appointment_price_snapshots"][0]["base_egp"] == "100.00"
+    visit = source["visits"][0]["id"]
+    visit_path = f"/api/visits/{visit}"
+    search_path = "/api/patients?phone=%2B201234567890"
+    ordinary_before = browser_request(sessions.receptionist, visit_path)
+    search_before = browser_request(sessions.receptionist, search_path)
+    assert ordinary_before[0] == search_before[0] == 200
+    assert patient in {item["id"] for item in search_before[1]["data"]["items"]}
     key = str(uuid4())
     export = _create(sessions.receptionist, patient, "csv", key)
     _assert_creation_signatures(export, key, "RECEPTIONIST")
@@ -582,6 +595,28 @@ def test_receptionist_csv_exact_source_and_independent_manifest(invited_patients
         and expected["attachments"][0]["attachment_id"] == attachment
     )
     _assert_manifest(manifest_bytes, expected)
+    ordinary_after = browser_request(sessions.receptionist, visit_path)
+    search_after = browser_request(sessions.receptionist, search_path)
+    assert ordinary_after == ordinary_before
+    assert search_after == search_before
+    assert (
+        not {
+            "examination",
+            "findings",
+            "diagnosis",
+            "medical_notes",
+            "treatment",
+            "tests",
+            "recommendation",
+        }
+        & ordinary_after[1]["data"].keys()
+    )
+    assert ordinary_after[1]["data"]["visit_id"] == visit
+    for response in (ordinary_after, search_after):
+        serialized = json.dumps(response[1], ensure_ascii=False)
+        assert "Synthetic corrected diagnosis" not in serialized
+        assert "ENTRY 001" not in serialized
+        assert "END-OF-PDF-RECORD" not in serialized
     _denied(
         _json_public(
             sessions.receptionist, f"/api/attachments/{attachment}/download-grants", {}
@@ -685,8 +720,66 @@ def test_owner_archived_pdf_pages_and_manifest_from_actual_download(invited_pati
     assert _source_records(sessions.clinic, patient) == source
 
 
+def _assert_direct_database_denials(role_engine, export):
+    # Operator tooling has no HTTP staff session. Authenticate the actual CLI
+    # identity, then probe the actual restricted database login.
+    operator_id, secret = uuid4(), secrets.token_hex(32)
+    with _database() as connection:
+        connection.execute(
+            """INSERT INTO public.operator_identities
+                (id,credential_digest,issued_by_reference,issued_at)
+                VALUES (%s,%s,'synthetic-b22',clock_timestamp())""",
+            (operator_id, _digest(secret.encode("ascii"))),
+        )
+    operator = role_engine("carepulse_operator")
+    api = role_engine("carepulse_api")
+    try:
+        assert (
+            authenticate_operator(operator, operator_id, secret, _load_policy()).id
+            == operator_id
+        )
+        with operator.connect() as connection:
+            assert (
+                connection.scalar(text("SELECT session_user")) == "carepulse_operator"
+            )
+        for statement in (
+            "SELECT id FROM public.patient_exports WHERE id=:id",
+            "SELECT id FROM public.export_artifacts WHERE export_id=:id",
+            "SELECT id FROM public.download_grants WHERE export_id=:id",
+            "SELECT public.f01_b22_snapshot()",
+        ):
+            with pytest.raises(DBAPIError) as denied, operator.begin() as connection:
+                connection.execute(text(statement), {"id": export["export_id"]})
+            assert denied.value.orig.sqlstate == "42501"
+        with api.begin() as connection:
+            assert connection.scalar(text("SELECT session_user")) == "carepulse_api"
+            assert connection.scalar(text("SELECT public.f01_b22_snapshot()")) is None
+            for table, column in (
+                ("patient_exports", "id"),
+                ("export_artifacts", "export_id"),
+                ("private_objects", "export_id"),
+                ("download_grants", "export_id"),
+                ("staging_attempts", "export_id"),
+            ):
+                assert (
+                    connection.scalar(
+                        text(f"SELECT count(*) FROM public.{table} WHERE {column}=:id"),
+                        {"id": export["export_id"]},
+                    )
+                    == 0
+                )
+        with pytest.raises(DBAPIError) as denied, api.begin() as connection:
+            connection.execute(text("SELECT public.f01_b22_lock_patient()"))
+        assert denied.value.orig.sqlstate == "42501"
+    finally:
+        operator.dispose()
+        api.dispose()
+
+
 def test_export_creation_and_handoff_denials_do_not_publish_or_disclose(
     invited_patients,
+    role_engine,
+    monkeypatch,
 ):
     sessions = invited_patients
     status, patient = browser_request(
@@ -721,6 +814,7 @@ def test_export_creation_and_handoff_denials_do_not_publish_or_disclose(
         ).fetchone() == (0,)
     export = _create(sessions.owner, patient, "csv")
     before = _export_effects(export)
+    _assert_direct_database_denials(role_engine, export)
     grant_path = f"/api/exports/{export['export_id']}/download-grants"
     handoff = {"artifact": "record", "recipient": _RECIPIENT, "verification": _VERIFIED}
     for invalid in (
@@ -735,6 +829,44 @@ def test_export_creation_and_handoff_denials_do_not_publish_or_disclose(
         403,
     )
     _denied(_json_public(sessions.other, grant_path, handoff), 404)
+    with monkeypatch.context() as patch:
+        patch.setenv("CP_POLICY_FILE", "/tmp/b21-policy-control/api.json")
+        policy = {"policy_digest": file_policy_digest(_load_policy())}
+        for invalid in (
+            {**handoff, "verification": {"method": "synthetic", "outcome": "FAILED"}},
+            {k: v for k, v in handoff.items() if k != "verification"},
+            {**handoff, "artifact": "original"},
+        ):
+            _denied(
+                _private(
+                    sessions,
+                    f"/v1/exports/{export['export_id']}/download-grants",
+                    "EXPORT_GRANT_ISSUE",
+                    body=json.dumps(invalid).encode(),
+                    query=policy,
+                ),
+                422,
+            )
+        _denied(
+            _private(
+                sessions,
+                f"/v1/exports/{export['export_id']}/download-grants",
+                "EXPORT_GRANT_ISSUE",
+                body=json.dumps({**handoff, "recipient": "Other recipient"}).encode(),
+                query=policy,
+            ),
+            403,
+        )
+        _denied(
+            _private(
+                sessions,
+                f"/v1/exports/{export['export_id']}/download-grants",
+                "EXPORT_DOWNLOAD_PREFLIGHT",
+                body=json.dumps(handoff).encode(),
+                query=policy,
+            ),
+            401,
+        )
     _denied(
         _public(
             sessions.owner,

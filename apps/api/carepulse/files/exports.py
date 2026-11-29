@@ -426,6 +426,8 @@ def extract_export(ctx: FileRequest, export_id: UUID, command: ExtractExport) ->
         row = export_row(connection, actor, export_id)
         _check_command(row, command, ctx)
         if row["state"] == "READY":
+            if command.expected_revision != row["revision"] - 2:
+                raise ContractError(409)
             return _saved(connection, actor, row)
         prepared = _preparation(connection, ctx, row)
         if (

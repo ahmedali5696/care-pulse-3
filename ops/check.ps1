@@ -1613,6 +1613,7 @@ YAML
   # B-22 has a separate synthetic quota; keep all predecessor test inputs.
   for consumer in web api; do
     install -m 0444 "$PWD/tests/fixtures/b22-file-policy.json" "$private/b21-policy-control/$consumer-next.json"
+    sudo chown 65532:65532 "$private/b21-policy-control/$consumer-next.json"
     mv -f "$private/b21-policy-control/$consumer-next.json" "$private/b21-policy-control/$consumer.json"
   done
   docker compose --profile test run --rm --no-deps "${b21_fixture_args[@]}" \
@@ -1627,6 +1628,7 @@ YAML
   fi
   for consumer in web api; do
     install -m 0444 "$CP_ACTIVE_POLICY_SOURCE_FILE" "$private/b21-policy-control/$consumer-next.json"
+    sudo chown 65532:65532 "$private/b21-policy-control/$consumer-next.json"
     mv -f "$private/b21-policy-control/$consumer-next.json" "$private/b21-policy-control/$consumer.json"
   done
   # Use only the disposable test container as a transport witness. Actual Web
