@@ -40,7 +40,10 @@ class Diagnostic:
             path = Path(path).as_posix()
             if call.excinfo:
                 for entry in reversed(call.excinfo.traceback):
-                    if entry.path == item.path:
+                    if entry.path == item.path and not (
+                        item.path.name == "test_w4_notification_races.py"
+                        and entry.name == "assert_http_status"
+                    ):
                         line = entry.lineno
                         break
             name = item.originalname if isinstance(item, pytest.Function) else ""
@@ -67,6 +70,15 @@ class Diagnostic:
                         f" bulk_first={str(case['bulk_first']).lower()}"
                     )
             error = call.excinfo.value if call.excinfo else None
+            if (
+                path == "tests/integration/test_w4_notification_races.py"
+                and isinstance(error, pytest.fail.Exception)
+                and re.fullmatch(
+                    r"T041 HTTP [1-5][0-9]{2} error_code=(UNAUTHENTICATED|FORBIDDEN|NOT_FOUND|CONFLICT|IDEMPOTENCY_CONFLICT|INVALID_INPUT|RATE_LIMITED|UNAVAILABLE|UNAVAILABLE_CODE)",
+                    str(error),
+                )
+            ):
+                detail += f" | {error}"
             if isinstance(error, PostgresLockNotObserved):
                 detail += f" | {error}"
             if isinstance(error, DBAPIError):

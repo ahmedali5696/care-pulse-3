@@ -4,6 +4,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from carepulse.config import sse_policy_digest
+from carepulse.identity import boundary
 from carepulse.notifications import outbox
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -24,6 +25,31 @@ from test_w4_notifications import POLICY, cancel_source, delivery, notifications
 
 PUBLISH_SQL = "SELECT public.f01_b23_publish("
 CLAIM_SQL = "SELECT public.f01_b23_claim("
+
+
+@pytest.fixture
+def notification_clinic(intake_clinic, monkeypatch):
+    # The in-process signed API fixture has no standalone API secret environment.
+    monkeypatch.setattr(boundary, "load_config", lambda _consumer: intake_clinic.config)
+    return intake_clinic
+
+
+def assert_http_status(status, payload, expected):
+    if status not in expected:
+        error = payload.get("error", {}) if isinstance(payload, dict) else {}
+        code = error.get("code") if isinstance(error, dict) else None
+        if code not in (
+            "UNAUTHENTICATED",
+            "FORBIDDEN",
+            "NOT_FOUND",
+            "CONFLICT",
+            "IDEMPOTENCY_CONFLICT",
+            "INVALID_INPUT",
+            "RATE_LIMITED",
+            "UNAVAILABLE",
+        ):
+            code = "UNAVAILABLE_CODE"
+        pytest.fail(f"T041 HTTP {status:d} error_code={code}", pytrace=False)
 
 
 def snapshot(clinic, actor):
@@ -133,9 +159,9 @@ def test_origin_commit_visibility_and_rollback(intake_clinic, worker, rollback):
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("rollback", [False, True])
 def test_stream_commit_order_and_snapshot_watermark(
-    intake_clinic, worker, reverse, rollback
+    notification_clinic, worker, reverse, rollback
 ):
-    clinic = intake_clinic
+    clinic = notification_clinic
     events = [cancel_source(clinic), cancel_source(clinic)]
     if reverse:
         events.reverse()
@@ -146,7 +172,7 @@ def test_stream_commit_order_and_snapshot_watermark(
     assert first is not None and second is not None
     before = effects(clinic)
     code, initial = snapshot(clinic, clinic.receptionist)
-    assert code == 200, initial
+    assert_http_status(code, initial, {200})
     initial = initial["data"]
     assert initial["items"] == []
 
@@ -182,19 +208,19 @@ def test_stream_commit_order_and_snapshot_watermark(
         2,
     ]
     code, batch = replay(clinic, clinic.receptionist, initial["cursor"])
-    assert code == 200, batch
+    assert_http_status(code, batch, {200})
     assert batch["requires_snapshot"] is False
     assert [row["event_id"] for row in batch["items"]] == [
         str(event_id) for event_id in ordered
     ]
     code, final = snapshot(clinic, clinic.receptionist)
-    assert code == 200, final
+    assert_http_status(code, final, {200})
     assert [row["event_id"] for row in final["data"]["items"]] == [
         str(event_id) for event_id in ordered
     ]
-    assert (
-        replay(clinic, clinic.receptionist, final["data"]["cursor"])[1]["items"] == []
-    )
+    code, tail = replay(clinic, clinic.receptionist, final["data"]["cursor"])
+    assert_http_status(code, tail, {200})
+    assert tail["items"] == []
     assert effects(clinic) == before
 
 
@@ -275,9 +301,9 @@ def test_reclaim_first_fences_stale_finish_and_retry(intake_clinic, worker):
 @pytest.mark.parametrize("publication_first", [False, True])
 @pytest.mark.parametrize("withdrawal", ["disable", "manager", "session", "suspension"])
 def test_publication_authority_order(
-    intake_clinic, worker, request, role_engine, withdrawal, publication_first
+    notification_clinic, worker, request, role_engine, withdrawal, publication_first
 ):
-    clinic = intake_clinic
+    clinic = notification_clinic
     event_id = cancel_source(clinic)
     actor = clinic.receptionist
     if withdrawal == "manager":
@@ -397,12 +423,12 @@ def test_publication_authority_order(
     rows = notifications(clinic, event_id)
     assert len(rows) == expected_count
     code, denied = snapshot(clinic, actor)
-    assert code in {401, 403}, denied
+    assert_http_status(code, denied, {401, 403})
     assert "data" not in denied
     if withdrawal == "manager":
         fresh = _fresh_receptionist_session(clinic, 2)
         code, current = snapshot(clinic, fresh)
-        assert code == 200, current
+        assert_http_status(code, current, {200})
         assert [row["event_id"] for row in current["data"]["items"]] == [str(event_id)]
     after = effects(clinic)
     for relation in before.keys() - {
