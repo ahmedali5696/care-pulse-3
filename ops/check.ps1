@@ -203,12 +203,17 @@ expected_paths = {
     '/v1/exports/{export_id}/extract', '/v1/exports/{export_id}/publish',
     '/v1/exports/{export_id}/download-grants', '/v1/exports/{export_id}/download/preflight',
     '/v1/exports/{export_id}/download/redeem', '/v1/exports/{export_id}/download/status',
+    '/v1/events/stream', '/v1/events/snapshot', '/v1/notifications',
+    '/v1/notifications/{notification_id}/read',
 }
 assert set(app.openapi()['paths']) == expected_paths
 assert app.openapi_url is None and len(app.user_middleware) == 1
 boundary = app.user_middleware[0]
 assert boundary.cls is ClosedServiceBoundary
 assert boundary.kwargs['routes'] == {
+    ('GET', '/v1/events/stream'): 'EVENT_STREAM_READ',
+    ('GET', '/v1/events/snapshot'): 'EVENT_SNAPSHOT_READ',
+    ('GET', '/v1/notifications'): 'NOTIFICATION_LIST',
     ('POST', '/v1/attachments/initiate'): 'ATTACHMENT_INITIATE',
     ('POST', '/v1/provisioning/owner-activate'): 'OWNER_ACTIVATION',
     ('GET', '/v1/staff/receptionists'): 'STAFF_MANAGEMENT',
@@ -247,6 +252,7 @@ assert boundary.kwargs['routes'] == {
 }
 uuid = r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
 assert {(method, pattern.pattern, purpose) for method, pattern, purpose in boundary.kwargs['route_patterns']} == {
+    ('POST', f'/v1/notifications/{uuid}/read', 'NOTIFICATION_MARK_READ'),
     ('POST', f'/v1/patients/{uuid}/exports/reserve', 'EXPORT_RESERVE'),
     ('GET', f'/v1/patients/{uuid}/exports/status', 'EXPORT_STATUS'),
     ('POST', f'/v1/exports/{uuid}/extract', 'EXPORT_EXTRACT'),
