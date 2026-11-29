@@ -506,8 +506,14 @@ def test_all_staff_full_history_and_independent_verified_handoff(
         with pypdfium2.PdfDocument(contents["record"]) as document:
             chunks = []
             for page in document:
-                with page, page.get_textpage() as tp:
-                    chunks.append(tp.get_text_range())
+                try:
+                    tp = page.get_textpage()
+                    try:
+                        chunks.append(tp.get_text_range())
+                    finally:
+                        tp.close()
+                finally:
+                    page.close()
             rendered = " ".join(" ".join(chunks).split())
         for marker in (
             "Synthetic intake",
