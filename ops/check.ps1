@@ -628,6 +628,7 @@ upgrade_head() {
     -v "$CP_MIGRATION_SECRET_FILE:/run/secrets/migration_password:ro" \
     test python -m ops.migration_startup > "$private/migration-startup.log" 2>&1; then
     grep -E '^MIGRATION_STARTUP FAIL category=(database|runtime|other) sqlstate=([A-Z0-9]{5}|unavailable) location=([0-9]{4}_[a-z0-9_]+\.py:[0-9]+|unavailable)$' "$private/migration-startup.log" || true
+    grep -E '^MIGRATION_STARTUP SYNTAX (statement_position=[1-9][0-9]{0,8}( internal_position=[1-9][0-9]{0,8})?|internal_position=[1-9][0-9]{0,8})$' "$private/migration-startup.log" || true
     echo 'FAIL PostgreSQL Alembic upgrade to head'; return 1
   fi
   grep -Fx 'MIGRATION_STARTUP PASS' "$private/migration-startup.log"

@@ -229,9 +229,9 @@ def _identity() -> None:
                     RAISE EXCEPTION 'Upload command key denied' USING ERRCODE='22023';
                 END IF;
                 IF req.purpose='ATTACHMENT_UPLOAD_STATUS' AND req.idempotency_key IS DISTINCT FROM
-                    CASE WHEN command ? 'offset' THEN
+                    (CASE WHEN command ? 'offset' THEN
                         'upload:'||(command->>'generation')||':'||(command->>'offset')
-                    ELSE '' END THEN
+                    ELSE '' END) THEN
                     RAISE EXCEPTION 'Upload status key denied' USING ERRCODE='22023';
                 END IF;
                 UPDATE f01_private.requests SET target_id=target,b21_command=command,b21_digest=signed_digest
