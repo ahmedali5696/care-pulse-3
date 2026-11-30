@@ -283,6 +283,21 @@ def _cairo_today_and_yesterday() -> tuple:
     return today, today - timedelta(days=1)
 
 
+def _cutoff_enabled(clinic) -> bool:
+    with clinic.migration.connect() as conn:
+        enabled = conn.execute(
+            text("""SELECT (v.payload->'no_show_cutoff'->>'enabled')::boolean
+                FROM public.clinic_policy_heads h
+                JOIN public.clinic_policy_versions v ON
+                    (v.organization_id, v.kind, v.version) =
+                    (h.organization_id, h.kind, h.current_version)
+                WHERE h.organization_id=:tenant AND h.kind='SCHEDULE'"""),
+            {"tenant": clinic.tenant},
+        ).scalar_one()
+    assert isinstance(enabled, bool)
+    return enabled
+
+
 def _assert_no_secrets_in_text(
     text_blob: str, extra_secrets: tuple[str, ...] = ()
 ) -> None:
@@ -335,7 +350,8 @@ def test_compose_scheduled_worker_delivers_mail_notifications_and_due_cutoffs(
         # Seed B-23 notification source and multi-tenant/older-day/disabled cutoff targets.
         event_id = cancel_source(intake_clinic)
         today, yesterday = _cairo_today_and_yesterday()
-        _configure(intake_clinic, enabled=False)
+        # The intake fixture already publishes a disabled cutoff; no-op activation is invalid.
+        assert _cutoff_enabled(intake_clinic) is False
         due_today = UUID(
             _seed_booked(
                 intake_clinic,
@@ -483,8 +499,11 @@ def test_compose_scheduled_worker_delivers_mail_notifications_and_due_cutoffs(
         assert _job_row(migration, reset_job)[:2] == ("SENT", 1)
         assert version >= 1
     finally:
-        _configure(intake_clinic, enabled=False)
-        migration.dispose()
+        try:
+            if _cutoff_enabled(intake_clinic):
+                _configure(intake_clinic, enabled=False)
+        finally:
+            migration.dispose()
 
 
 def test_subprocess_worker_restart_stop_points_and_confirmed_fence_crash(
@@ -797,7 +816,7 @@ def test_cairo_dst_midnight_disabled_and_stale_cutoff_discovery(
             assert fold.astimezone(CAIRO).utcoffset() == timedelta(hours=2)
 
         # 2. Disabled cutoff + restart performs zero mutations even at past dates.
-        _configure(intake_clinic, enabled=False)
+        assert _cutoff_enabled(intake_clinic) is False
         today, yesterday = _cairo_today_and_yesterday()
         disabled_appt = UUID(
             _seed_booked(
@@ -875,8 +894,11 @@ def test_cairo_dst_midnight_disabled_and_stale_cutoff_discovery(
         assert statuses[due_older] == "No-show"
         assert statuses[due_future] == "Booked"
     finally:
-        _configure(intake_clinic, enabled=False)
-        worker_engine.dispose()
+        try:
+            if _cutoff_enabled(intake_clinic):
+                _configure(intake_clinic, enabled=False)
+        finally:
+            worker_engine.dispose()
 
 
 def test_definite_smtp_failure_retries_within_bounds_and_ambiguous_ack_holds(
