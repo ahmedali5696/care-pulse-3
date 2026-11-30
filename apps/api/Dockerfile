@@ -7,8 +7,10 @@ RUN python -m pip install "pip @ https://files.pythonhosted.org/packages/3f/06/3
     && python -c "import pip; assert pip.__version__ == '26.2.2'"
 
 COPY requirements.lock /srv/requirements.lock
-RUN python -m pip install --require-hashes --only-binary=:all: -r /srv/requirements.lock \
-    && python -m pip check
+COPY vendor/wheels/ /srv/vendor/wheels/
+RUN python -m pip install --require-hashes --only-binary=:all: --find-links=/srv/vendor/wheels -r /srv/requirements.lock \
+    && python -m pip check \
+    && python -c "import http_ece, py_vapid, pywebpush"
 
 COPY --chown=65532:65532 apps/api/carepulse/ /srv/apps/api/carepulse/
 COPY --chown=65532:65532 apps/worker/ /srv/apps/worker/

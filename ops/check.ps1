@@ -85,7 +85,7 @@ require(web['private'] is True, 'private web package')
 npmrc = dict(line.split('=', 1) for line in Path('.npmrc').read_text().splitlines() if line.strip())
 require(npmrc == {'engine-strict':'true','package-manager-strict':'true','package-manager-strict-version':'true','manage-package-manager-versions':'false','strict-peer-dependencies':'true','auto-install-peers':'false'}, 'strict engines/peers')
 require(Path('pnpm-workspace.yaml').read_text().split() == ['packages:', '-', 'apps/web'], 'workspace membership')
-approved_locks = {'pnpm-lock.yaml':'cc80cf7fb9ae5ea3ab0cc671ede25203d06312421687692f826548fde646274b','requirements.lock':'b988b7209e80c61649abd36b38b7adba52c1481e57fa1b7c4b3910bcc26efb9c'}
+approved_locks = {'pnpm-lock.yaml':'cc80cf7fb9ae5ea3ab0cc671ede25203d06312421687692f826548fde646274b','requirements.lock':'c3ed3796b5b9ab9bb09498ac5649d70651d9e536ab451f35dbeed2dd0e583886'}
 for filename, approved in approved_locks.items():
     raw = Path(filename).read_bytes()
     canonical = hashlib.sha256(raw.replace(b'\r\n', b'\n')).hexdigest()
@@ -98,7 +98,12 @@ for line in Path('requirements.in').read_text().splitlines():
     match = re.fullmatch(r'([A-Za-z0-9_\[\]-]+)==([0-9.]+)', line)
     require(match is not None, 'exact Python direct pins')
     direct[match[1].lower()] = match[2]
-require(direct == {'fastapi':'0.158.1','starlette':'1.9.0','uvicorn':'0.54.0','sqlalchemy':'2.0.55','psycopg[binary]':'3.3.6','alembic':'1.20.0','pytest':'9.1.1','ruff':'0.17.1','cryptography':'50.0.2','reportlab':'5.1.2','uharfbuzz':'0.57.0','python-bidi':'0.6.12'}, 'approved Python direct pins')
+require(direct == {'fastapi':'0.158.1','starlette':'1.9.0','uvicorn':'0.54.0','sqlalchemy':'2.0.55','psycopg[binary]':'3.3.6','alembic':'1.20.0','pytest':'9.1.1','ruff':'0.17.1','cryptography':'50.0.2','reportlab':'5.1.2','uharfbuzz':'0.57.0','python-bidi':'0.6.12','pywebpush':'2.5.0','py-vapid':'1.9.6'}, 'approved Python direct pins')
+wheel_dir = Path('vendor/wheels')
+wheel = wheel_dir / 'http_ece-1.2.1-py2.py3-none-any.whl'
+require(sorted(wheel_dir.glob('*.whl')) == [wheel], 'approved local wheel inventory')
+require(hashlib.sha256(wheel.read_bytes()).hexdigest() == '7c83926f5f6e7600b4eaf7bb7f1f273cecf631e6af0f0f9e8750533e6a35a26d', 'approved local wheel digest')
+require(hashlib.sha256((wheel_dir / 'http-ece-LICENSE.txt').read_bytes().replace(b'\r\n', b'\n')).hexdigest() == '7d71f48c474da1de82fbdaac7fea5a1eaa41e4ac998dd44fd2897812812138d9', 'approved local wheel license')
 for line in Path('requirements.lock').read_text().splitlines():
     if not line.strip() or line.startswith('#'):
         continue
@@ -111,11 +116,11 @@ images = re.findall(r'^\s*(?:FROM|image:)\s+(\S+)', Path('compose.yaml').read_te
 require(images == ['postgres:17.11-bookworm@sha256:858bb5e98eed02eb8cafbcdc007f9a65d1b613972028944a8ec2133ccaf80d27','axllent/mailpit:v1.31.6@sha256:23fe39e81bde596a918000b3135c0f85dc8bb4c9ea6be274b051143f3e300387','clamav/clamav:1.5.4-debian13-slim@sha256:d7ede3cefeaf3b8a72ebcdee849d13f504bbca3f3b3cfade5bc7b6ee06a4f62c'], 'compose.yaml approved image references')
 # Fingerprint whole files so added commands cannot evade line-prefix checks.
 approved_bootstrap_files = {
-    '.github/workflows/foundation.yml': '17f369adc68edc99e5529a5c61c371af31e792ffc74012846512396c702760a4',
-    '.github/workflows/fast-feedback.yml': '814f40f9f2a09d6337e5d4e14f1d4851e88301e64c1f28d5e538d3549dccce8b',
+    '.github/workflows/foundation.yml': '9302f42caaebad3fd0911d96e0428d8baadb701384f7895afba70122e4deb57f',
+    '.github/workflows/fast-feedback.yml': 'f1b2a9e798fc7e0d5477a61c852e6ee295d00d4bd685cb7f8f52ca802ba972e6',
     'compose.yaml': '665c010860fdb5b0d4786e336cdaba041baa97208c0c4806f0f88ecb62677770',
     'compose.compat.yaml': 'b5db3597e5b57d9cde63858cd66960950a37eca35b546619ee7e5fc962d8ddf2',
-    'apps/api/Dockerfile': '2a38d64083600e9c14f1395131d2da3674aa187c54bbc442e7970091c70d83cb',
+    'apps/api/Dockerfile': '1e782f9700542f818118533747af0eaf7645e5da9bc49e92bc0d288225849d38',
     'apps/web/Dockerfile': 'f4c68d5acdb939573661e8d79b1e08c901fa54cf87993464942eedab8f8df93b',
     'tests/fixtures/b22-pdf-qa-lock.txt': '8233e1dfe14cb79af5d78890d618b95d27d8126821768280c28b112586cf73a1',
 }
@@ -163,6 +168,7 @@ from carepulse.main import app
 from carepulse.identity.boundary import ClosedServiceBoundary
 from carepulse.visits.clinical_contracts import signed_visit_patch_purpose
 import apps.worker.main
+import http_ece, py_vapid, pywebpush
 
 expected_paths = {
     '/health/live', '/health/ready', '/v1/provisioning/owner-activate',
@@ -205,6 +211,7 @@ expected_paths = {
     '/v1/exports/{export_id}/download/redeem', '/v1/exports/{export_id}/download/status',
     '/v1/events/stream', '/v1/events/snapshot', '/v1/notifications',
     '/v1/notifications/{notification_id}/read',
+    '/v1/push/subscribe', '/v1/push/unsubscribe',
 }
 assert set(app.openapi()['paths']) == expected_paths
 assert app.openapi_url is None and len(app.user_middleware) == 1
@@ -214,6 +221,8 @@ assert boundary.kwargs['routes'] == {
     ('GET', '/v1/events/stream'): 'EVENT_STREAM_READ',
     ('GET', '/v1/events/snapshot'): 'EVENT_SNAPSHOT_READ',
     ('GET', '/v1/notifications'): 'NOTIFICATION_LIST',
+    ('POST', '/v1/push/subscribe'): 'PUSH_SUBSCRIBE',
+    ('POST', '/v1/push/unsubscribe'): 'PUSH_UNSUBSCRIBE',
     ('POST', '/v1/attachments/initiate'): 'ATTACHMENT_INITIATE',
     ('POST', '/v1/provisioning/owner-activate'): 'OWNER_ACTIVATION',
     ('GET', '/v1/staff/receptionists'): 'STAFF_MANAGEMENT',
@@ -422,6 +431,9 @@ print('PASS approved signed Owner, Receptionist and recovery routes')
             foreach ($suite in @('tests/integration/test_w4_db_security.py', 'tests/integration/test_w4_db_migrations.py', 'tests/integration/test_w4_db_invariants.py', 'tests/integration/test_w4_db_lock_order.py')) {
                 if (-not (Test-Path -LiteralPath $suite -PathType Leaf)) { throw "Missing required D-12 verification: $suite" }
             }
+            foreach ($suite in @('tests/unit/test_w4_push.py', 'tests/integration/test_w4_push.py', 'tests/integration/test_w4_push_persistence.py')) {
+                if (-not (Test-Path -LiteralPath $suite -PathType Leaf)) { throw "Missing required B-24 verification: $suite" }
+            }
             # Linux CI retains the accepted Bash probes; PowerShell checks their exit immediately.
             $integration = @'
 set -euo pipefail
@@ -508,6 +520,7 @@ if [ "$1" = integration-diagnostic ]; then
     w4-db-migrations) focused_target='tests/integration/test_w4_db_migrations.py' ;;
     w4-db-invariants) focused_target='tests/integration/test_w4_db_invariants.py' ;;
     w4-db-lock-order) focused_target='tests/integration/test_w4_db_lock_order.py' ;;
+    w4-push-persistence) focused_target='tests/integration/test_w4_push_persistence.py' ;;
     *) echo 'FAIL unapproved PostgreSQL diagnostic selection'; exit 1 ;;
   esac
   printf 'Focused PostgreSQL diagnostic only: %s (SHA %s, project %s)\n' "$focused_target" "$GITHUB_SHA" "$CP_CI_PROJECT"
@@ -570,7 +583,7 @@ cleanup() {
         ordinary-stack) export CP_FOUNDATION_COVERAGE=current-head-stack ;;
         historical) export CP_FOUNDATION_COVERAGE=immutable-0040-selected-nodes-on-isolated-postgres ;;
       esac
-      export CP_FOUNDATION_CANDIDATE_SCHEMA=0081_b05_patient_archive
+      export CP_FOUNDATION_CANDIDATE_SCHEMA=0082_b24_push
       export CP_FOUNDATION_HISTORICAL_SHA=6cf2973c07f6e0ef2d8040d1eb3c235fd1598df7
       export CP_FOUNDATION_HISTORICAL_SCHEMA=0040_t173_numeric_money
       export CP_FOUNDATION_VERIFIED_TESTS="$foundation_tests" CP_FOUNDATION_LANE="$foundation_lane"
@@ -717,7 +730,7 @@ if [ -n "$focused_target" ]; then
   case "$focused_target" in
     tests/integration/test_w3_cutoff_races.py) worker_fixture_args=(-v "$CP_WORKER_DB_PASSWORD_SOURCE_FILE:/run/secrets/worker_db_password:ro" -v "$CP_OPERATOR_SECRET_FILE:/run/secrets/operator_password:ro") ;;
     tests/integration/test_w3_migration.py) worker_fixture_args=(-v "$CP_DB_PASSWORD_FILE:/run/secrets/postgres_password:ro") ;;
-    tests/integration/test_w4_file_persistence.py|tests/integration/test_w4_file_migration.py|tests/integration/test_w4_file_races.py|tests/integration/test_w4_exports.py|tests/integration/test_w4_export_races.py|tests/integration/test_w4_notifications.py|tests/integration/test_w4_notification_races.py|tests/integration/test_w4_worker_races.py|tests/integration/test_w4_db_security.py|tests/integration/test_w4_db_migrations.py|tests/integration/test_w4_db_invariants.py|tests/integration/test_w4_db_lock_order.py)
+    tests/integration/test_w4_file_persistence.py|tests/integration/test_w4_file_migration.py|tests/integration/test_w4_file_races.py|tests/integration/test_w4_exports.py|tests/integration/test_w4_export_races.py|tests/integration/test_w4_notifications.py|tests/integration/test_w4_notification_races.py|tests/integration/test_w4_worker_races.py|tests/integration/test_w4_db_security.py|tests/integration/test_w4_db_migrations.py|tests/integration/test_w4_db_invariants.py|tests/integration/test_w4_db_lock_order.py|tests/integration/test_w4_push_persistence.py)
       worker_fixture_args=(-v "$CP_DB_PASSWORD_FILE:/run/secrets/postgres_password:ro"
         -v "$CP_AUTH_DB_PASSWORD_SOURCE_FILE:/run/secrets/auth_db_password:ro"
         -v "$CP_OPERATOR_SECRET_FILE:/run/secrets/operator_password:ro"
@@ -1032,7 +1045,7 @@ fi
 upgrade_head
 seed_identity_policy
 if [ "$foundation_full" = true ]; then
-  if ! test "$(docker compose exec -T db psql --no-psqlrc -At -U carepulse_bootstrap -d carepulse -c 'SELECT version_num FROM public.alembic_version')" = 0081_b05_patient_archive; then
+  if ! test "$(docker compose exec -T db psql --no-psqlrc -At -U carepulse_bootstrap -d carepulse -c 'SELECT version_num FROM public.alembic_version')" = 0082_b24_push; then
     echo 'FAIL ordinary current schema verification'; exit 1
   fi
   echo 'PASS ordinary current schema verification'
@@ -1106,7 +1119,7 @@ if [ "$foundation_db_lane" = true ] || { [ "$foundation_lane" = standard ] && [ 
   if [ "$foundation_db_lane" = true ]; then
     w4_suites="$(python3 -c 'from ops.foundation_inventory import REPORT_COUNTS; import sys; print(" ".join(name for name in REPORT_COUNTS[sys.argv[1]] if name.startswith("w4_")))' "$foundation_lane")"
   else
-    w4_suites='w4_file_persistence w4_file_migration w4_file_races w4_exports w4_export_races w4_notifications w4_notification_races w4_worker_races w4_db_security w4_db_migrations w4_db_invariants w4_db_lock_order'
+    w4_suites='w4_file_persistence w4_file_migration w4_file_races w4_exports w4_export_races w4_notifications w4_notification_races w4_worker_races w4_db_security w4_db_migrations w4_db_invariants w4_db_lock_order w4_push_persistence'
   fi
   for suite in $w4_suites; do
     docker compose --profile test run --rm --no-deps "${identity_fixture_args[@]}" \
@@ -1704,6 +1717,27 @@ YAML
     code=$?; if [ "$code" -ne 1 ]; then echo 'FAIL B-23 runtime-log scan error'; exit 1; fi
   fi
   docker compose -f compose.yaml -f "$private/b21-override.yaml" up -d --no-build --no-deps --force-recreate web
+  b21_ready
+  # B-24 registration resolves a synthetic hostname only; the actual send test
+  # controls DNS and sockets inside the disposable test process. No provider I/O.
+  cat > "$private/b24-override.yaml" <<YAML
+services:
+  api:
+    extra_hosts:
+      - "push.b24.example.invalid:8.8.8.8"
+YAML
+  docker compose -f compose.yaml -f "$private/b21-override.yaml" -f "$private/b24-override.yaml" up -d --no-build --no-deps --force-recreate api
+  b21_ready
+  docker compose --profile test run --rm --no-deps "${b23_fixture_args[@]}" \
+    test python -m pytest -q -ra --tb=short -p no:cacheprovider --junitxml=/tmp/foundation-results/w4_push.xml tests/integration/test_w4_push.py | tee "$private/w4_push.log"
+  b21_check_report w4_push
+  docker compose logs --no-color web api > "$private/b24-runtime-logs"
+  if grep -aF -f "$private/canaries" "$private/b24-runtime-logs" "$private/w4_push.log" "$private/foundation-results/w4_push.xml" > /dev/null; then
+    echo 'FAIL synthetic key in B-24 logs/reports'; exit 1
+  else
+    code=$?; if [ "$code" -ne 1 ]; then echo 'FAIL B-24 runtime-log scan error'; exit 1; fi
+  fi
+  docker compose -f compose.yaml -f "$private/b21-override.yaml" up -d --no-build --no-deps --force-recreate api
   b21_ready
   # Use only the disposable test container as a transport witness. Actual Web
   # still signs each phase and actual API/DB commit; the witness drops replies.

@@ -24,6 +24,8 @@ def checkout(tmp_path):
         "pnpm-lock.yaml",
         "requirements.in",
         "requirements.lock",
+        "vendor/wheels/http_ece-1.2.1-py2.py3-none-any.whl",
+        "vendor/wheels/http-ece-LICENSE.txt",
         "tests/fixtures/b22-pdf-qa-lock.txt",
         "apps/web/Dockerfile",
         "apps/api/Dockerfile",
@@ -104,6 +106,14 @@ def test_inconsistent_lock_is_rejected_without_regeneration(checkout, filename):
     assert completed.returncode != 0
     assert filename + " drift" in completed.stdout + completed.stderr
     assert lock.read_bytes() == before
+
+
+def test_local_wheel_drift_is_rejected(checkout):
+    wheel = checkout / "vendor/wheels/http_ece-1.2.1-py2.py3-none-any.whl"
+    wheel.write_bytes(wheel.read_bytes() + b"synthetic drift")
+    completed = _check(checkout)
+    assert completed.returncode != 0
+    assert "approved local wheel digest" in completed.stdout + completed.stderr
 
 
 def _native_stub(checkout, name, body):

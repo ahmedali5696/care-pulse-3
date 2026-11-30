@@ -31,6 +31,7 @@ from carepulse.identity.contracts import (
 )
 from carepulse.identity.receipts import ReceiptConflict
 from carepulse.identity.staff_routes import router as staff_router
+from carepulse.notifications.push_routes import router as push_router
 from carepulse.notifications.routes import NOTIFICATION_ROUTE_PATTERNS
 from carepulse.notifications.routes import router as notification_router
 from carepulse.patients.routes import router as patient_router
@@ -95,6 +96,7 @@ app.include_router(queue_policy_router)
 app.include_router(attachment_router)
 app.include_router(export_router)
 app.include_router(notification_router)
+app.include_router(push_router)
 app.add_exception_handler(ContractError, contract_exception_handler)
 app.add_exception_handler(
     RequestValidationError, lambda _request, _error: error_response(422)
@@ -130,6 +132,8 @@ app.add_middleware(
         ("GET", "/v1/events/stream"): "EVENT_STREAM_READ",
         ("GET", "/v1/events/snapshot"): "EVENT_SNAPSHOT_READ",
         ("GET", "/v1/notifications"): "NOTIFICATION_LIST",
+        ("POST", "/v1/push/subscribe"): "PUSH_SUBSCRIBE",
+        ("POST", "/v1/push/unsubscribe"): "PUSH_UNSUBSCRIBE",
         ("POST", "/v1/attachments/initiate"): "ATTACHMENT_INITIATE",
         ("POST", "/v1/provisioning/owner-activate"): "OWNER_ACTIVATION",
         ("GET", "/v1/staff/receptionists"): "STAFF_MANAGEMENT",

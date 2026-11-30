@@ -137,10 +137,14 @@ def safe_notification_projection(payload: dict) -> dict:
     return payload.copy()
 
 
-def sound_eligible(kind: NotificationType) -> bool:
-    """Logical alert metadata only; replay/snapshot must not trigger a new sound."""
-    return kind in (
-        "DOCTOR_ATTENDANCE",
-        "RECEPTIONIST_ADMISSION",
-        "RECEPTIONIST_REVIEW",
+def push_eligible(kind: NotificationType | None, recipient_role: str) -> bool:
+    """Only an authorized Doctor's committed attendance alert may initiate push."""
+    return kind == "DOCTOR_ATTENDANCE" and recipient_role == "DOCTOR_OWNER"
+
+
+def sound_eligible(kind: NotificationType | None, recipient_role: str) -> bool:
+    """Stable logical metadata; Wave 5 deduplicates replay and gates playback."""
+    return push_eligible(kind, recipient_role) or (
+        recipient_role == "RECEPTIONIST"
+        and kind in ("RECEPTIONIST_ADMISSION", "RECEPTIONIST_REVIEW")
     )

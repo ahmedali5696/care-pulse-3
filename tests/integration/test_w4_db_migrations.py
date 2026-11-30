@@ -21,7 +21,8 @@ from test_w3_visits import visit_request
 from test_w4_file_migration import _bootstrap_roles
 from test_w4_file_migration import role_engine as role_engine  # noqa: PLC0414
 
-HEAD = "0081_b05_patient_archive"
+HEAD = "0082_b24_push"
+ARCHIVE_HEAD = "0081_b05_patient_archive"
 NOTIFICATION_HEAD = "0080_b25_notification_due"
 PREDECESSOR = "0079_b25_worker"
 PATIENT_SOURCE = "0014_patients"
@@ -381,6 +382,35 @@ def test_populated_current_predecessor_preserves_claim_and_metadata(
 
 
 def _assert_archive_successor(migration, scripts, before, retained):
+    target = scripts / "versions" / f"{ARCHIVE_HEAD}.py"
+    original = target.read_text(encoding="utf-8")
+    marker = "\ndef downgrade() -> None:"
+    assert original.count(marker) == 1
+    target.write_text(
+        original.replace(marker, '\n    op.execute("SELECT 1 / 0")\n' + marker),
+        encoding="utf-8",
+    )
+    with pytest.raises(DBAPIError) as rejected:
+        _upgrade(migration, ARCHIVE_HEAD, scripts)
+    assert rejected.value.orig.sqlstate == "22012"
+    with migration.connect() as connection:
+        assert _snapshot(connection) == before
+        assert _retained_rows(connection) == retained
+    _upgrade(migration, ARCHIVE_HEAD)
+    with migration.connect() as connection:
+        assert _version(connection) == [ARCHIVE_HEAD]
+        assert _retained_rows(connection) == retained
+        _assert_current_indexes(connection)
+        upgraded = _snapshot(connection)
+        _assert_archive_catalog(before, upgraded)
+    _upgrade(migration, ARCHIVE_HEAD)
+    with migration.connect() as connection:
+        assert _snapshot(connection) == upgraded
+        assert _retained_rows(connection) == retained
+    _assert_push_successor(migration, scripts, upgraded, retained)
+
+
+def _assert_push_successor(migration, scripts, before, retained):
     target = scripts / "versions" / f"{HEAD}.py"
     original = target.read_text(encoding="utf-8")
     marker = "\ndef downgrade() -> None:"
@@ -399,9 +429,42 @@ def _assert_archive_successor(migration, scripts, before, retained):
     with migration.connect() as connection:
         assert _version(connection) == [HEAD]
         assert _retained_rows(connection) == retained
+        assert connection.scalar(text("SELECT count(*) FROM public.push_attempts")) == 0
+        assert (
+            connection.scalar(
+                text("SELECT count(*) FROM public.doctor_device_subscriptions")
+            )
+            == 0
+        )
         _assert_current_indexes(connection)
         upgraded = _snapshot(connection)
-        _assert_archive_catalog(before, upgraded)
+        for index in (1, 2, 8, 9, 10):
+            assert set(before[index]) <= set(upgraded[index])
+        for index in (3, 5, 6):
+            assert before[index] == upgraded[index]
+        assert {
+            row[0]
+            for row in set(upgraded[8]) - set(before[8])
+            if not row[0].startswith("RI_ConstraintTrigger_")
+        } == {"b24_revoke_suspended_devices"}
+        assert before[11:] == upgraded[11:]
+        old_funcs = {r[0]: r[1:] for r in before[4]}
+        new_funcs = {r[0]: r[1:] for r in upgraded[4]}
+        assert old_funcs.keys() <= new_funcs.keys()
+        assert [name for name in old_funcs if old_funcs[name] != new_funcs[name]] == [
+            "f01_register_proof(bytea,text,bytea,bytea)"
+        ]
+        assert {
+            name
+            for name in new_funcs.keys() - old_funcs.keys()
+            if not name.startswith(("b24_", "f01_b24_"))
+        } == {"f01_register_proof_before_b24(bytea,text,bytea,bytea)"}
+        old_private = {r[0]: r[1:] for r in before[7]}
+        new_private = {r[0]: r[1:] for r in upgraded[7]}
+        assert old_private.keys() == new_private.keys()
+        assert [
+            name for name in old_private if old_private[name] != new_private[name]
+        ] == ["route_purpose"]
     _upgrade(migration, HEAD)
     with migration.connect() as connection:
         assert _snapshot(connection) == upgraded
