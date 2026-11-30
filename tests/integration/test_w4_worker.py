@@ -70,6 +70,42 @@ def _wait_until(
         time.sleep(0.25)
 
 
+def _notification_progress(clinic, event_id):
+    # Observe only counts and constrained delivery states through the existing test role.
+    with clinic.migration.connect() as conn:
+        return dict(
+            conn.execute(
+                text("""
+            WITH target AS (
+                SELECT organization_id, occurred_at, id FROM public.outbox_events
+                WHERE organization_id=:tenant AND id=:event
+            )
+            SELECT
+                (SELECT count(*) FROM public.organizations WHERE state='ACTIVE') AS active_tenants,
+                (SELECT count(*) FROM public.organizations WHERE state='ACTIVE'
+                    AND id<:tenant) AS earlier_tenants,
+                (SELECT count(*) FROM public.outbox_events e
+                    LEFT JOIN public.outbox_deliveries d ON
+                        (d.organization_id,d.event_id)=(e.organization_id,e.id)
+                        AND d.consumer='IN_APP'
+                    WHERE e.organization_id=t.organization_id
+                        AND (e.occurred_at,e.id)<(t.occurred_at,t.id)
+                        AND public.b23_source_supported(e.event_type)
+                        AND (d.event_id IS NULL OR d.outcome IN ('CLAIMED','RETRY'))
+                ) AS earlier_unsettled,
+                coalesce(d.outcome,'ABSENT') AS outcome,
+                d.generation, d.attempt_count, d.failure_category, d.published_count
+            FROM target t LEFT JOIN public.outbox_deliveries d ON
+                (d.organization_id,d.event_id)=(t.organization_id,t.id)
+                AND d.consumer='IN_APP'
+        """),
+                {"tenant": clinic.tenant, "event": event_id},
+            )
+            .mappings()
+            .one()
+        )
+
+
 def _seed_invitation_job(
     migration,
     *,
@@ -451,14 +487,22 @@ def test_compose_scheduled_worker_delivers_mail_notifications_and_due_cutoffs(
         reset_proof = parse_qs(urlsplit(link.group()).fragment)["proof"][0]
         assert hashlib.sha256(reset_proof.encode()).hexdigest() == reset_digest
 
-        _wait_until(
-            lambda: (
-                delivery(intake_clinic, event_id) is not None
-                and delivery(intake_clinic, event_id)["outcome"] == "PUBLISHED"
-            ),
-            timeout_seconds=25.0,
-            message="Compose worker did not publish B-23 notification",
-        )
+        before_wait = _notification_progress(intake_clinic, event_id)
+        try:
+            _wait_until(
+                lambda: (
+                    delivery(intake_clinic, event_id) is not None
+                    and delivery(intake_clinic, event_id)["outcome"] == "PUBLISHED"
+                ),
+                timeout_seconds=25.0,
+                message="Compose worker did not publish B-23 notification",
+            )
+        except pytest.fail.Exception:
+            print(f"Notification wait start: {before_wait}")
+            print(
+                f"Notification wait end: {_notification_progress(intake_clinic, event_id)}"
+            )
+            raise
         assert len(notifications(intake_clinic, event_id)) > 0
 
         def cutoffs_settled():

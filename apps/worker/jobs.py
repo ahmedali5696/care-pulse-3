@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import re
 import socket
 import stat
 import threading
@@ -243,8 +244,14 @@ class WorkerScheduler:
         cutoffs = 0
         try:
             notifications = self._run_notifications(engine, active_config, on_heartbeat)
-        except SQLAlchemyError:
-            _LOG.warning("Worker notification tick unavailable")
+        except SQLAlchemyError as exc:
+            sqlstate = getattr(getattr(exc, "orig", None), "sqlstate", None)
+            _LOG.warning(
+                "Worker notification tick unavailable sqlstate=%s",
+                sqlstate
+                if isinstance(sqlstate, str) and re.fullmatch(r"[A-Z0-9]{5}", sqlstate)
+                else "unavailable",
+            )
         try:
             cutoffs = self._run_cutoffs(engine, active_config, on_heartbeat)
         except SQLAlchemyError:

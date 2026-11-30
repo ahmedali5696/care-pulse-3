@@ -1863,10 +1863,26 @@ if [ "${CP_B04_SPIKE:-false}" = false ] && [ "${CP_T133_MODE:-false}" = false ] 
     -v "$CP_WORKER_DB_PASSWORD_SOURCE_FILE:/run/secrets/worker_db_password:ro"
     -v "$CP_AUTH_DB_PASSWORD_SOURCE_FILE:/run/secrets/auth_db_password:ro"
     -v "$CP_WEB_DB_PASSWORD_SOURCE_FILE:/run/secrets/web_db_password:ro")
-  docker compose --profile test run --rm --no-deps -T "${b25_test_args[@]}" \
+  if docker compose --profile test run --rm --no-deps -T "${b25_test_args[@]}" \
     test python -m pytest -q -ra --tb=short -p no:cacheprovider \
     --junitxml=/tmp/foundation-results/w4_worker_compose.xml \
-    tests/integration/test_w4_worker.py -k compose | tee "$private/w4_worker_compose.log"
+    tests/integration/test_w4_worker.py -k compose | tee "$private/w4_worker_compose.log"; then
+    :
+  else
+    compose_test_code=$?
+    docker compose --profile sender --profile mail logs --no-color web api worker sender mail > "$private/b25-runtime-logs"
+    if grep -aF -f "$private/canaries" "$private/b25-runtime-logs" "$private/w4_worker_compose.log" > /dev/null; then
+      echo 'FAIL synthetic key in B-25 failure logs'; exit 1
+    else
+      code=$?; if [ "$code" -ne 1 ]; then echo 'FAIL B-25 failure-log scan error'; exit 1; fi
+    fi
+    for warning in 'Worker notification tick unavailable' 'Worker cutoff tick unavailable' 'Worker scheduler tick skipped due to configuration or dependency state' 'Notification delivery failed' 'Notification delivery unresolved'; do
+      count=$(grep -cF "$warning" "$private/b25-runtime-logs") || [ "$?" -eq 1 ]
+      printf 'B-25 failure diagnostic: %s count=%s\n' "$warning" "$count"
+    done
+    grep -oE 'Worker notification tick unavailable sqlstate=([A-Z0-9]{5}|unavailable)$' "$private/b25-runtime-logs" | sort | uniq -c || true
+    exit "$compose_test_code"
+  fi
   if grep -Eq '[0-9]+ skipped|no tests ran' "$private/w4_worker_compose.log"; then
     echo 'FAIL mandatory B-25 Compose worker evidence skipped'; exit 1
   fi
