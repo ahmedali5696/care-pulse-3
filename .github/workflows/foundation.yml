@@ -70,6 +70,10 @@ on:
           - w4-notifications
           - w4-notification-races
           - w4-worker-races
+          - w4-db-security
+          - w4-db-migrations
+          - w4-db-invariants
+          - w4-db-lock-order
           - compat-us1
           - compat-us2
           - compat-us3

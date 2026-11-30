@@ -419,6 +419,9 @@ print('PASS approved signed Owner, Receptionist and recovery routes')
             foreach ($suite in @('tests/unit/test_w4_worker.py', 'tests/integration/test_w4_worker.py', 'tests/integration/test_w4_worker_races.py')) {
                 if (-not (Test-Path -LiteralPath $suite -PathType Leaf)) { throw "Missing required B-25 verification: $suite" }
             }
+            foreach ($suite in @('tests/integration/test_w4_db_security.py', 'tests/integration/test_w4_db_migrations.py', 'tests/integration/test_w4_db_invariants.py', 'tests/integration/test_w4_db_lock_order.py')) {
+                if (-not (Test-Path -LiteralPath $suite -PathType Leaf)) { throw "Missing required D-12 verification: $suite" }
+            }
             # Linux CI retains the accepted Bash probes; PowerShell checks their exit immediately.
             $integration = @'
 set -euo pipefail
@@ -501,6 +504,10 @@ if [ "$1" = integration-diagnostic ]; then
     w4-notifications) focused_target='tests/integration/test_w4_notifications.py' ;;
     w4-notification-races) focused_target='tests/integration/test_w4_notification_races.py' ;;
     w4-worker-races) focused_target='tests/integration/test_w4_worker_races.py' ;;
+    w4-db-security) focused_target='tests/integration/test_w4_db_security.py' ;;
+    w4-db-migrations) focused_target='tests/integration/test_w4_db_migrations.py' ;;
+    w4-db-invariants) focused_target='tests/integration/test_w4_db_invariants.py' ;;
+    w4-db-lock-order) focused_target='tests/integration/test_w4_db_lock_order.py' ;;
     *) echo 'FAIL unapproved PostgreSQL diagnostic selection'; exit 1 ;;
   esac
   printf 'Focused PostgreSQL diagnostic only: %s (SHA %s, project %s)\n' "$focused_target" "$GITHUB_SHA" "$CP_CI_PROJECT"
@@ -710,7 +717,7 @@ if [ -n "$focused_target" ]; then
   case "$focused_target" in
     tests/integration/test_w3_cutoff_races.py) worker_fixture_args=(-v "$CP_WORKER_DB_PASSWORD_SOURCE_FILE:/run/secrets/worker_db_password:ro" -v "$CP_OPERATOR_SECRET_FILE:/run/secrets/operator_password:ro") ;;
     tests/integration/test_w3_migration.py) worker_fixture_args=(-v "$CP_DB_PASSWORD_FILE:/run/secrets/postgres_password:ro") ;;
-    tests/integration/test_w4_file_persistence.py|tests/integration/test_w4_file_migration.py|tests/integration/test_w4_file_races.py|tests/integration/test_w4_exports.py|tests/integration/test_w4_export_races.py|tests/integration/test_w4_notifications.py|tests/integration/test_w4_notification_races.py|tests/integration/test_w4_worker_races.py)
+    tests/integration/test_w4_file_persistence.py|tests/integration/test_w4_file_migration.py|tests/integration/test_w4_file_races.py|tests/integration/test_w4_exports.py|tests/integration/test_w4_export_races.py|tests/integration/test_w4_notifications.py|tests/integration/test_w4_notification_races.py|tests/integration/test_w4_worker_races.py|tests/integration/test_w4_db_security.py|tests/integration/test_w4_db_migrations.py|tests/integration/test_w4_db_invariants.py|tests/integration/test_w4_db_lock_order.py)
       worker_fixture_args=(-v "$CP_DB_PASSWORD_FILE:/run/secrets/postgres_password:ro"
         -v "$CP_AUTH_DB_PASSWORD_SOURCE_FILE:/run/secrets/auth_db_password:ro"
         -v "$CP_OPERATOR_SECRET_FILE:/run/secrets/operator_password:ro"
@@ -1095,8 +1102,13 @@ if [ "$foundation_db_lane" = true ] || { [ "$foundation_lane" = standard ] && [ 
     fi
   done
 fi
-if [ "$foundation_lane" = ordinary-db-clinical ] || { [ "$foundation_lane" = standard ] && [ "${CP_B04_SPIKE:-false}" = false ] && [ "${CP_T133_MODE:-false}" = false ] && [ -z "${CP_T133_SHA:-}" ]; }; then
-  for suite in w4_file_persistence w4_file_migration w4_file_races w4_exports w4_export_races w4_notifications w4_notification_races w4_worker_races; do
+if [ "$foundation_db_lane" = true ] || { [ "$foundation_lane" = standard ] && [ "${CP_B04_SPIKE:-false}" = false ] && [ "${CP_T133_MODE:-false}" = false ] && [ -z "${CP_T133_SHA:-}" ]; }; then
+  if [ "$foundation_db_lane" = true ]; then
+    w4_suites="$(python3 -c 'from ops.foundation_inventory import REPORT_COUNTS; import sys; print(" ".join(name for name in REPORT_COUNTS[sys.argv[1]] if name.startswith("w4_")))' "$foundation_lane")"
+  else
+    w4_suites='w4_file_persistence w4_file_migration w4_file_races w4_exports w4_export_races w4_notifications w4_notification_races w4_worker_races w4_db_security w4_db_migrations w4_db_invariants w4_db_lock_order'
+  fi
+  for suite in $w4_suites; do
     docker compose --profile test run --rm --no-deps "${identity_fixture_args[@]}" \
       -e CP_CI_PROJECT="$CP_CI_PROJECT" -e CP_COMPOSE_CONFIG_PATH=/tmp/foundation-compose.json \
       -v "$private/foundation-results:/tmp/foundation-results:rw" \
@@ -1111,7 +1123,7 @@ if [ "$foundation_lane" = ordinary-db-clinical ] || { [ "$foundation_lane" = sta
       -v "$CP_DB_PASSWORD_FILE:/run/secrets/postgres_password:ro" \
       test python -m pytest -q -s -ra --tb=short -p no:cacheprovider "--junitxml=/tmp/foundation-results/$suite.xml" "tests/integration/test_$suite.py" | tee "$private/$suite.log"
     if grep -Eq '[0-9]+ skipped|no tests ran' "$private/$suite.log"; then
-      echo "FAIL mandatory D-10/B-21 evidence skipped: $suite"; exit 1
+      echo "FAIL mandatory Wave 4 DB evidence skipped: $suite"; exit 1
     fi
   done
 fi

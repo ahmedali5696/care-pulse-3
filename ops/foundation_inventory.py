@@ -24,6 +24,8 @@ REPORT_COUNTS = {
         "w3_admission_races": 20,
         "w3_queue_policy": 11,
         "w3_placement_races": 4,
+        "w4_db_security": 2,
+        "w4_db_lock_order": 12,
     },
     "ordinary-db-clinical": {
         "w3_boundary_security": 4,
@@ -49,6 +51,8 @@ REPORT_COUNTS = {
         "w4_notifications": 12,
         "w4_notification_races": 16,
         "w4_worker_races": 7,
+        "w4_db_migrations": 5,
+        "w4_db_invariants": 4,
     },
     "ordinary-stack": {
         "d06": 19,
@@ -145,6 +149,10 @@ EXPECTED_IDENTITY_DIGESTS = {
     "w4_notifications": "2e44217409db6f22a69c6c4297c3ce9486194cb0695c43c87f2a6e72b8bf1cc9",
     "w4_notification_races": "4b5eeeed3234d047523f04629aa79c612096c90677fda93a1faa3c4235d4144e",
     "w4_worker_races": "fcc496e5ae47d2715ea6f26611fbd6a830ce2139b56de27752b6112ebe6b2e98",
+    "w4_db_security": "c361bcea590701886cb2411cd032b93a3af44ac475f970cf45f2bff763c4f5e0",
+    "w4_db_migrations": "e0b3a27e053c5a59aeed3954b785d3853915fcb45bf73981a0fd9658cf20a1e4",
+    "w4_db_invariants": "4a097800a44730c58b06e629bbf4c652edfcf1155e4d41c8a816a889955d0266",
+    "w4_db_lock_order": "df3b1b2f3ec5879289342910bf44a1ce59cf2dbbbc049078f1d632b66eeab30e",
     "w4_worker_compose": "712d12c42920eb0d833c2c88adc845f5ad36b78eebb0a06d64a8475ecd5a4cae",
     "w4_worker": "263764d52f04adf14276c7c932608e2145ab3be8dc8146aefb06890588ee5de2",
     "w4_events_bff": "3f197138b60f276d4ead6c92d5fb53dbcccd04f5a3178106c708c9a5c27066fe",

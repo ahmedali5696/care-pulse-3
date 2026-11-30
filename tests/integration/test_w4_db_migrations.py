@@ -1,0 +1,378 @@
+"""T052: current-head redeploy and populated upgrade, including Issue #13."""
+
+import shutil
+from uuid import uuid4
+
+import psycopg
+import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+from test_booking import booking_clinic as booking_clinic  # noqa: PLC0414
+from test_database import ROOT
+from test_database import admin as admin  # noqa: PLC0414
+from test_database import disposable_project as disposable_project  # noqa: PLC0414
+from test_database import empty_database as empty_database  # noqa: PLC0414
+from test_f01_grants_migration import _historic_rows, _snapshot, _upgrade
+from test_followups_races import followup_clinic as followup_clinic  # noqa: PLC0414
+from test_patients import patient_backend as patient_backend  # noqa: PLC0414
+from test_request_boundary import boundary_data as boundary_data  # noqa: PLC0414
+from test_w3_visit_races import _claimed_visit
+from test_w3_visits import visit_request
+from test_w4_file_migration import _bootstrap_roles
+from test_w4_file_migration import role_engine as role_engine  # noqa: PLC0414
+
+HEAD = "0080_b25_notification_due"
+PREDECESSOR = "0079_b25_worker"
+PATIENT_SOURCE = "0014_patients"
+
+
+def _version(connection):
+    return connection.scalars(
+        text("SELECT version_num FROM public.alembic_version")
+    ).all()
+
+
+def _patient_catalog(connection):
+    return connection.execute(
+        text("""
+        SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity, c.relacl::text,
+               k.conname, pg_get_constraintdef(k.oid)
+        FROM pg_class c JOIN pg_constraint k ON k.conrelid=c.oid
+        WHERE c.oid='public.patients'::regclass ORDER BY k.conname
+    """)
+    ).all()
+
+
+def _patient_schema(connection):
+    return (
+        _patient_catalog(connection),
+        connection.execute(
+            text("""
+            SELECT t.tgname,t.tgenabled,pg_get_triggerdef(t.oid),pg_get_functiondef(t.tgfoid)
+            FROM pg_trigger t WHERE t.tgrelid='public.patients'::regclass
+            ORDER BY t.tgname
+        """)
+        ).all(),
+        connection.execute(
+            text("""
+            SELECT policyname,permissive,roles::text,cmd,qual,with_check
+            FROM pg_policies WHERE schemaname='public' AND tablename='patients'
+            ORDER BY policyname
+        """)
+        ).all(),
+        connection.execute(
+            text("""
+            SELECT indexname,indexdef FROM pg_indexes
+            WHERE schemaname='public' AND tablename='patients' ORDER BY indexname
+        """)
+        ).all(),
+    )
+
+
+def _patients(connection):
+    return connection.execute(
+        text("""
+        SELECT to_jsonb(p), p.name_parts::text
+        FROM public.patients p ORDER BY p.id
+    """)
+    ).all()
+
+
+def _seed_historical_patients(migration, name_parts):
+    with migration.begin() as connection:
+        operator = uuid4()
+        connection.execute(
+            text("""
+            INSERT INTO public.operator_identities
+                (id, credential_digest, issued_by_reference, issued_at)
+            VALUES (:id, :digest, 'synthetic-ci', clock_timestamp())
+        """),
+            {"id": operator, "digest": f"synthetic:{operator}"},
+        )
+        for names in ("{Synthetic,Valid,Patient}", name_parts):
+            tenant = uuid4()
+            connection.execute(
+                text("""
+                INSERT INTO public.organizations (id, branch, created_by_operator_id)
+                VALUES (:tenant, 'Synthetic D12', :operator)
+            """),
+                {"tenant": tenant, "operator": operator},
+            )
+            connection.execute(
+                text("""
+                INSERT INTO public.patients
+                    (id,organization_id,name_parts,date_of_birth)
+                VALUES (:id,:tenant,CAST(:names AS text[]),DATE '2000-01-01')
+            """),
+                {"id": uuid4(), "tenant": tenant, "names": names},
+            )
+
+
+@pytest.mark.parametrize("role_engine", ["fresh"], indirect=True)
+@pytest.mark.parametrize(
+    ("name_parts", "target", "constraint"),
+    [
+        (
+            '{Synthetic,"\t",Patient}',
+            "0015_d03_patient_initial_state",
+            "patients_name_parts_valid",
+        ),
+        (
+            "[0:3]={Synthetic,Valid,Other,Patient}",
+            "0016_d03_patient_name_bounds",
+            "patients_name_array_starts_at_one",
+        ),
+    ],
+    ids=["whitespace", "array-bounds"],
+)
+def test_issue13_incompatible_patient_upgrade_preserves_predecessor(
+    role_engine, name_parts, target, constraint
+):
+    migration = role_engine("carepulse_migration")
+    try:
+        _upgrade(migration, PATIENT_SOURCE)
+        _seed_historical_patients(migration, name_parts)
+        with migration.connect() as connection:
+            assert _version(connection) == [PATIENT_SOURCE]
+            retained = _patients(connection)
+            catalog = _patient_schema(connection)
+        with pytest.raises(DBAPIError) as rejected:
+            _upgrade(migration, target)
+        assert rejected.value.orig.sqlstate == "23514"
+        assert rejected.value.orig.diag.constraint_name == constraint
+        with migration.connect() as connection:
+            assert _version(connection) == [PATIENT_SOURCE]
+            assert _patients(connection) == retained
+            assert _patient_schema(connection) == catalog
+    finally:
+        migration.dispose()
+
+
+@pytest.mark.parametrize("role_engine", ["fresh"], indirect=True)
+def test_issue13_compatible_patient_upgrade_retains_identifiers(role_engine):
+    migration = role_engine("carepulse_migration")
+    try:
+        _upgrade(migration, PATIENT_SOURCE)
+        _seed_historical_patients(migration, "{Synthetic,Other,Patient}")
+        with migration.connect() as connection:
+            retained = _patients(connection)
+            assert len(retained) == 2
+        _upgrade(migration, HEAD)
+        with migration.connect() as connection:
+            assert _version(connection) == [HEAD]
+            assert _patients(connection) == retained
+            catalog = _patient_catalog(connection)
+            assert all(row[1:3] == (True, True) for row in catalog)
+            assert {
+                "patients_name_parts_valid",
+                "patients_name_array_starts_at_one",
+            } <= {row[4] for row in catalog}
+    finally:
+        migration.dispose()
+
+
+INDEX_COLUMNS = {
+    "attachments_lookup_1": ("organization_id", "patient_id", "created_at"),
+    "attachments_lookup_2": ("organization_id", "patient_id", "visit_id"),
+    "attachments_lookup_3": ("organization_id", "state", "generation"),
+    "patient_exports_lookup_1": ("organization_id", "patient_id", "created_at"),
+    "patient_exports_lookup_2": ("organization_id", "state", "generation"),
+    "private_objects_lookup_1": (
+        "organization_id",
+        "patient_id",
+        "owner_kind",
+        "owner_id",
+        "generation",
+    ),
+    "private_objects_lookup_2": ("organization_id", "state", "lease_expires_at"),
+    "export_artifacts_lookup_1": ("organization_id", "patient_id", "export_id"),
+    "download_grants_lookup_1": ("organization_id", "actor_id", "state", "expires_at"),
+    "download_grants_lookup_2": (
+        "organization_id",
+        "patient_id",
+        "resource_kind",
+        "resource_id",
+    ),
+    "staging_attempts_lookup_1": (
+        "organization_id",
+        "patient_id",
+        "owner_kind",
+        "owner_id",
+        "generation",
+        "phase",
+    ),
+    "staging_attempts_lookup_2": ("organization_id", "state", "lease_expires_at"),
+    "d10_committed_grant_attempt_unique": ("organization_id", "grant_id"),
+    "d10_committed_publication_attempt_unique": (
+        "organization_id",
+        "owner_kind",
+        "owner_id",
+        "generation",
+        "phase",
+    ),
+}
+
+
+def _assert_current_indexes(connection):
+    indexes = connection.execute(
+        text("""
+        SELECT c.relname, i.indisvalid, i.indisready, i.indisunique,
+               pg_get_expr(i.indpred, i.indrelid),
+               ARRAY(SELECT pg_get_indexdef(i.indexrelid, k, true)
+                     FROM generate_series(1, i.indnkeyatts::integer) AS k)
+        FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
+        WHERE c.relnamespace='public'::regnamespace AND c.relname=ANY(:names)
+    """),
+        {"names": list(INDEX_COLUMNS)},
+    ).all()
+    assert {row[0] for row in indexes} == set(INDEX_COLUMNS)
+    for name, valid, ready, unique, predicate, columns in indexes:
+        assert valid and ready and tuple(columns) == INDEX_COLUMNS[name], name
+        assert unique is name.endswith("_unique"), name
+        if unique:
+            assert "'COMMITTED'" in predicate, name
+            if "grant_attempt" in name:
+                assert "grant_id IS NOT NULL" in predicate, name
+            else:
+                assert "ATTACHMENT_FINALIZE_PREPARE" in predicate, name
+                assert "EXPORT_EXTRACT" in predicate, name
+        else:
+            assert predicate is None, name
+
+
+def _verify_head_install(connect_as):
+    migration = connect_as("carepulse_migration")
+    try:
+        _upgrade(migration, HEAD)
+        with migration.connect() as connection:
+            assert _version(connection) == [HEAD]
+            _assert_current_indexes(connection)
+            assert not any(_retained_rows(connection).values())
+            snapshot = _snapshot(connection)
+        _upgrade(migration, HEAD)
+        with migration.connect() as connection:
+            assert _snapshot(connection) == snapshot
+            _assert_current_indexes(connection)
+    finally:
+        migration.dispose()
+
+
+@pytest.mark.parametrize("role_engine", ["fresh"], indirect=True)
+def test_current_empty_repeat_upgrade_and_clean_redeploy(
+    admin, empty_database, role_engine
+):
+    _verify_head_install(role_engine)
+    admin.execute(
+        psycopg.sql.SQL("DROP DATABASE {} WITH (FORCE)").format(
+            psycopg.sql.Identifier(empty_database)
+        )
+    )
+    _bootstrap_roles(admin, empty_database)
+    _verify_head_install(role_engine)
+
+
+def _retained_rows(connection):
+    return _historic_rows(connection) | {
+        table: connection.scalars(
+            text(f"SELECT to_jsonb(r) FROM public.{table} r ORDER BY to_jsonb(r)::text")
+        ).all()
+        for table in ("attachments", "outbox_deliveries", "recipient_notifications")
+    }
+
+
+def test_populated_current_predecessor_preserves_claim_and_metadata(
+    followup_clinic, tmp_path
+):
+    clinic = followup_clinic
+    migration = clinic.migration
+    _, visit = _claimed_visit(clinic)
+    status, reply = visit_request(
+        clinic,
+        clinic.owner,
+        visit,
+        "clinical",
+        {"expected_visit_revision": 0, "diagnosis": "Synthetic D12 retained note"},
+    )
+    assert status == 200, reply
+    _upgrade(migration, "0073_d10_files")
+    with migration.begin() as connection:
+        connection.execute(
+            text("""
+            INSERT INTO public.attachments
+                (organization_id,patient_id,visit_id,attachment_class,uploader_id,
+                 uploader_role,original_filename,declared_mime,extension)
+            SELECT organization_id,patient_id,id,'clinical-report',:actor,
+                   'DOCTOR_OWNER','synthetic.pdf','application/pdf','.pdf'
+            FROM public.visits WHERE id=:visit
+        """),
+            {"actor": clinic.owner.staff_id, "visit": visit},
+        )
+    _upgrade(migration, PREDECESSOR)
+    with migration.connect() as connection:
+        assert _version(connection) == [PREDECESSOR]
+        retained = _retained_rows(connection)
+        for table in (
+            "organizations",
+            "staff_accounts",
+            '"session"',
+            "patients",
+            "appointments",
+            "appointment_day_counters",
+            "appointment_number_assignments",
+            "appointment_price_snapshots",
+            "queue_entries",
+            "visits",
+            "followup_claims",
+            "clinical_revisions",
+            "clinical_audit",
+            "appointment_history",
+            "sensitive_audit",
+            "outbox_events",
+            "idempotency_receipts",
+            "attachments",
+        ):
+            assert retained[table], table
+        assert len(retained["attachments"]) == 1
+        assert retained["attachments"][0]["visit_id"] == str(visit)
+        assert any(
+            row["visit_id"] == str(visit) for row in retained["clinical_revisions"]
+        )
+        before = _snapshot(connection)
+    # 0080 changes a discovery function, not a data constraint. Inject a fault
+    # after the real DDL in a disposable copy to prove atomic rejection.
+    scripts = tmp_path / "migrations"
+    shutil.copytree(ROOT / "db/migrations", scripts)
+    target = scripts / "versions" / f"{HEAD}.py"
+    original = target.read_text(encoding="utf-8")
+    marker = "\ndef downgrade() -> None:"
+    assert original.count(marker) == 1
+    target.write_text(
+        original.replace(marker, '\n    op.execute("SELECT 1 / 0")\n' + marker),
+        encoding="utf-8",
+    )
+    with pytest.raises(DBAPIError) as rejected:
+        _upgrade(migration, HEAD, scripts)
+    assert rejected.value.orig.sqlstate == "22012"
+    with migration.connect() as connection:
+        assert _snapshot(connection) == before
+        assert _retained_rows(connection) == retained
+    _upgrade(migration, HEAD)
+    with migration.connect() as connection:
+        assert _version(connection) == [HEAD]
+        assert _retained_rows(connection) == retained
+        _assert_current_indexes(connection)
+        upgraded = _snapshot(connection)
+        assert upgraded[1:4] == before[1:4]
+        assert upgraded[5:] == before[5:]
+        old_functions = {row[0]: row[1:] for row in before[4]}
+        new_functions = {row[0]: row[1:] for row in upgraded[4]}
+        assert old_functions.keys() == new_functions.keys()
+        changed = [
+            name for name in old_functions if old_functions[name] != new_functions[name]
+        ]
+        assert changed == ["f01_b23_notification_tenants(uuid,integer)"]
+        assert old_functions[changed[0]][:-1] == new_functions[changed[0]][:-1]
+    _upgrade(migration, HEAD)
+    with migration.connect() as connection:
+        assert _snapshot(connection) == upgraded
+        assert _retained_rows(connection) == retained
