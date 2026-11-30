@@ -577,6 +577,8 @@ def test_f01_populated_0040_cutover_preserves_history_and_rolls_back_each_correc
                         "outbox_deliveries",
                         "tenant_stream_state",
                         "recipient_notifications",
+                        "doctor_device_subscriptions",
+                        "push_attempts",
                     )
                 ]
             )
