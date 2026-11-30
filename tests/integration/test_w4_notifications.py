@@ -400,21 +400,33 @@ def test_checkin_admission_completion_and_pause(intake_clinic, worker):
 
 def test_retry_exhaustion_and_lost_commit_reconcile(intake_clinic, worker, monkeypatch):
     clinic = intake_clinic
+    # B-25 hosted timeout: idle tenants must not consume the notification batch.
+    assert clinic.tenant not in outbox.enumerate_notification_tenants(
+        worker, None, 1000
+    )
     first = cancel_source(clinic)
+    assert clinic.tenant in outbox.enumerate_notification_tenants(worker, None, 1000)
     before = effects(clinic)
     claim = outbox.claim_delivery(worker, clinic.tenant, POLICY, first)
     assert claim is not None
+    assert clinic.tenant not in outbox.enumerate_notification_tenants(
+        worker, None, 1000
+    )
     assert (
         outbox.fail_delivery(worker, claim, POLICY, "PUBLICATION_FAILED")["outcome"]
         == "RETRY"
     )
     assert outbox.claim_delivery(worker, clinic.tenant, POLICY, first) is None
+    assert clinic.tenant not in outbox.enumerate_notification_tenants(
+        worker, None, 1000
+    )
     with clinic.migration.begin() as conn:
         conn.execute(
             text("""UPDATE public.outbox_deliveries SET next_eligible_at=clock_timestamp()-interval '1 second'
             WHERE organization_id=:tenant AND event_id=:event"""),
             {"tenant": clinic.tenant, "event": first},
         )
+    assert clinic.tenant in outbox.enumerate_notification_tenants(worker, None, 1000)
     final = outbox.claim_delivery(worker, clinic.tenant, POLICY, first)
     assert final is not None and final.generation == claim.generation + 1
     failed = outbox.fail_delivery(worker, final, POLICY, "PUBLICATION_FAILED")
@@ -424,6 +436,9 @@ def test_retry_exhaustion_and_lost_commit_reconcile(intake_clinic, worker, monke
     assert outbox.claim_delivery(worker, clinic.tenant, POLICY, first) is None
     assert notifications(clinic, first) == []
     assert effects(clinic) == before
+    assert clinic.tenant not in outbox.enumerate_notification_tenants(
+        worker, None, 1000
+    )
     second = cancel_source(clinic)
     before = effects(clinic)
     real_publish = outbox.publish_delivery
@@ -440,6 +455,9 @@ def test_retry_exhaustion_and_lost_commit_reconcile(intake_clinic, worker, monke
     assert len(notifications(clinic, second)) == 1
     assert outbox.dispatch_one(worker, clinic.tenant, POLICY, second) is None
     assert effects(clinic) == before
+    assert clinic.tenant not in outbox.enumerate_notification_tenants(
+        worker, None, 1000
+    )
 
 
 def _assert_delivery_acl(connection, roles):
@@ -646,8 +664,18 @@ def test_actual_login_and_foreign_scope_denials(intake_clinic, worker, role_engi
     assert delivery(clinic, event_id) is None
     assert notifications(clinic, event_id) == []
     foreign = active_other_clinic(clinic)
+    assert foreign.tenant not in outbox.enumerate_notification_tenants(
+        worker, None, 1000
+    )
     foreign_event = cancel_source(foreign)
     assert foreign.tenant in outbox.enumerate_notification_tenants(worker, None, 1000)
+    first_tenant = min(clinic.tenant, foreign.tenant)
+    assert outbox.enumerate_notification_tenants(
+        worker, UUID(int=first_tenant.int - 1), 1
+    ) == [first_tenant]
+    assert first_tenant not in outbox.enumerate_notification_tenants(
+        worker, first_tenant, 1000
+    )
     for tenant, wrong_event in (
         (clinic.tenant, foreign_event),
         (foreign.tenant, event_id),

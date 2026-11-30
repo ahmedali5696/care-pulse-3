@@ -260,12 +260,16 @@ def test_reclaim_first_fences_stale_finish_and_retry(intake_clinic, worker):
     event_id = cancel_source(clinic)
     original = outbox.claim_delivery(worker, clinic.tenant, POLICY, event_id)
     assert original is not None
+    assert clinic.tenant not in outbox.enumerate_notification_tenants(
+        worker, None, 1000
+    )
     with clinic.migration.begin() as conn:
         conn.execute(
             text("""UPDATE public.outbox_deliveries SET lease_expires_at=clock_timestamp()-interval '1 second'
             WHERE organization_id=:tenant AND event_id=:event"""),
             {"tenant": clinic.tenant, "event": event_id},
         )
+    assert clinic.tenant in outbox.enumerate_notification_tenants(worker, None, 1000)
     before = effects(clinic)
 
     def checkpoint(observer):

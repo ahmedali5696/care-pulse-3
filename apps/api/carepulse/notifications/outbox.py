@@ -61,6 +61,7 @@ class DeliveryClaim:
 def enumerate_notification_tenants(
     engine: Engine, after: UUID | None, limit: int
 ) -> list[UUID]:
+    """Discover active tenants with due work; scoped claims remain authoritative."""
     if type(limit) is not int or not 1 <= limit <= 1000:
         raise ValueError("Invalid notification tenant limit")
     with engine.begin() as connection:

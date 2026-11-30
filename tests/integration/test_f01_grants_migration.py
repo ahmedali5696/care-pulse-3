@@ -374,6 +374,7 @@ def test_f01_populated_0040_cutover_preserves_history_and_rolls_back_each_correc
             "0077_b23_notifications",
             "0078_b23_stream",
             "0079_b25_worker",
+            "0080_b25_notification_due",
         ]
         assert any(row["disposition"] == "ACTIVE" for row in retained["queue_entries"])
         for revision in revisions:
@@ -527,6 +528,9 @@ def test_f01_populated_0040_cutover_preserves_history_and_rolls_back_each_correc
                     b23_stream_constraints = current_constraints
                 elif target == "0079_b25_worker":
                     assert b23_stream_constraints <= current_constraints
+                    b25_constraints = current_constraints
+                elif target == "0080_b25_notification_due":
+                    assert b25_constraints <= current_constraints
                 else:
                     assert set(original_constraints) <= current_constraints
                 after = _snapshot(connection)

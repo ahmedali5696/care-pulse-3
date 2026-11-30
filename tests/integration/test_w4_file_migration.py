@@ -478,6 +478,7 @@ def _published_hashes():
             "0077_b23_notifications",
             "0078_b23_stream",
             "0079_b25_worker",
+            "0080_b25_notification_due",
         )
     }
 

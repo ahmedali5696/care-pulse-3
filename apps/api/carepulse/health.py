@@ -24,7 +24,7 @@ from carepulse.config import (
 from carepulse.db import create_db_engine, transaction
 
 PROBE_DEADLINE_SECONDS = 4
-COMPATIBLE_REVISION = "0079_b25_worker"
+COMPATIBLE_REVISION = "0080_b25_notification_due"
 router = APIRouter()
 
 
