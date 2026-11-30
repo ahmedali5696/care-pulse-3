@@ -21,7 +21,14 @@ from test_w3_intake import intake_clinic as intake_clinic  # noqa: PLC0414
 from test_w3_visits import effects
 from test_w4_export_races import _withdrawal
 from test_w4_file_races import _ordered
-from test_w4_notifications import POLICY, cancel_source, delivery, notifications, source
+from test_w4_notifications import (
+    POLICY,
+    cancel_source,
+    delivery,
+    notifications,
+    settle_cancel_companion,
+    source,
+)
 
 PUBLISH_SQL = "SELECT public.f01_b23_publish("
 CLAIM_SQL = "SELECT public.f01_b23_claim("
@@ -258,6 +265,7 @@ def test_finish_first_and_unexpired_claim_not_reclaimable(intake_clinic, worker)
 def test_reclaim_first_fences_stale_finish_and_retry(intake_clinic, worker):
     clinic = intake_clinic
     event_id = cancel_source(clinic)
+    settle_cancel_companion(clinic, worker, event_id)
     original = outbox.claim_delivery(worker, clinic.tenant, POLICY, event_id)
     assert original is not None
     assert clinic.tenant not in outbox.enumerate_notification_tenants(

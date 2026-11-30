@@ -188,6 +188,20 @@ def assert_publication(clinic, worker, event_id, expected, *, origin, status):
     return rows
 
 
+def settle_cancel_companion(clinic, worker, event_id):
+    # Doctor cancellation commits a generic source as well as the review source.
+    with clinic.migration.connect() as conn:
+        target = conn.execute(
+            text("""SELECT aggregate_id FROM public.outbox_events
+                WHERE organization_id=:tenant AND id=:event"""),
+            {"tenant": clinic.tenant, "event": event_id},
+        ).scalar_one()
+    companion = source(clinic, target, "APPOINTMENT_CANCELLED").id
+    assert_publication(
+        clinic, worker, companion, {}, origin="DOCTOR_OWNER", status="Cancelled"
+    )
+
+
 def assert_origin_rollback(clinic, transaction):
     before = effects(clinic)
     with transaction as (conn, execute):
@@ -409,6 +423,8 @@ def test_retry_exhaustion_and_lost_commit_reconcile(intake_clinic, worker, monke
     before = effects(clinic)
     claim = outbox.claim_delivery(worker, clinic.tenant, POLICY, first)
     assert claim is not None
+    assert clinic.tenant in outbox.enumerate_notification_tenants(worker, None, 1000)
+    settle_cancel_companion(clinic, worker, first)
     assert clinic.tenant not in outbox.enumerate_notification_tenants(
         worker, None, 1000
     )
@@ -440,6 +456,7 @@ def test_retry_exhaustion_and_lost_commit_reconcile(intake_clinic, worker, monke
         worker, None, 1000
     )
     second = cancel_source(clinic)
+    settle_cancel_companion(clinic, worker, second)
     before = effects(clinic)
     real_publish = outbox.publish_delivery
 
