@@ -604,7 +604,7 @@ def test_operation_resource_read_isolation_across_signed_purposes(followup_clini
         )
 
     # 2. PATIENT_REGISTRY: POST cannot scan existing patients; GET {id} is single-target & lock-free;
-    #    RECEPTIONIST cannot read archived patients even via raw SQL.
+    #    RECEPTIONIST can read the exact archived target under the amended registry scope.
     patient_create_key = str(uuid4())
     with signed_test_transaction(
         clinic,
@@ -654,7 +654,16 @@ def test_operation_resource_read_isolation_across_signed_purposes(followup_clini
         path=f"/v1/patients/{archived_patient}",
         purpose="PATIENT_REGISTRY",
     ) as (connection, _):
-        assert connection.scalars(text("SELECT id FROM public.patients")).all() == []
+        assert connection.scalars(text("SELECT id FROM public.patients")).all() == [
+            archived_patient
+        ]
+        assert (
+            connection.scalar(
+                text("SELECT id FROM public.patients WHERE id=:id FOR UPDATE"),
+                {"id": archived_patient},
+            )
+            is None
+        )
 
     with signed_test_transaction(
         clinic,

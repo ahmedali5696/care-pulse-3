@@ -123,7 +123,9 @@ def register_patient(
     )
     stored = resolve_tenant_receipt(connection, query)
     if stored is not None:
-        visible_patient(connection, actor, UUID(stored[0]["id"]))
+        patient = visible_patient(connection, actor, UUID(stored[0]["id"]))
+        if patient["archived"] and actor.role != "DOCTOR_OWNER":
+            raise ContractError(404)
         return stored[0]
     fields = _validated_fields(connection, command.model_dump())
     target = PatientTarget(actor, uuid4())
@@ -145,6 +147,8 @@ def update_patient(
 ) -> dict:
     lock_patient_lifecycle(connection, target.actor.organization_id, target.patient_id)
     previous = visible_patient(connection, target.actor, target.patient_id)
+    if previous["archived"] and target.actor.role != "DOCTOR_OWNER":
+        raise ContractError(404)
     require_matching_revision(
         command.expected_demographic_revision, previous["demographic_revision"]
     )
@@ -179,7 +183,7 @@ def _transition_archive(
     command: ArchivePatient,
     action: str,
 ) -> dict:
-    if target.actor.role != "DOCTOR_OWNER":
+    if target.actor.role not in {"DOCTOR_OWNER", "RECEPTIONIST"}:
         raise ContractError(403)
     lifecycle = lock_patient_lifecycle(
         connection, target.actor.organization_id, target.patient_id

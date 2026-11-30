@@ -49,22 +49,22 @@ def _checkin(clinic, actor, appointment_id, command, key):
 
 
 @contextmanager
-def _archive(clinic, patient_id):
+def _archive(clinic, patient_id, actor=None):
     command = ArchivePatient(
         reason="CON-41 synthetic archive", expected_lifecycle_revision=0
     )
     with signed_test_transaction(
         clinic,
-        clinic.owner,
+        actor or clinic.owner,
         method="POST",
         path=f"/v1/patients/{patient_id}/archive",
         purpose="PATIENT_REGISTRY",
         body=command.model_dump(mode="json"),
-    ) as (connection, actor):
+    ) as (connection, authorized):
         yield (
             connection,
             lambda: archive_patient(
-                connection, PatientTarget(actor, patient_id), command
+                connection, PatientTarget(authorized, patient_id), command
             ),
         )
 
@@ -306,11 +306,28 @@ def test_two_connection_checkin_race_commits_once(booking_clinic, conflict):
             ).all() == ["CREATED"]
 
 
-@pytest.mark.parametrize("archive_first", [True, False])
+@pytest.mark.parametrize(
+    "archive_first,archive_role",
+    [
+        pytest.param(True, "owner", id="True"),
+        pytest.param(False, "owner", id="False"),
+        pytest.param(True, "receptionist", id="receptionist-archive-first"),
+        pytest.param(False, "receptionist", id="receptionist-checkin-first"),
+        pytest.param(True, "manager", id="manager-archive-first"),
+        pytest.param(False, "manager", id="manager-checkin-first"),
+    ],
+)
 def test_con41_archive_vs_existing_id_checkin_both_orders(
-    followup_clinic, archive_first
+    followup_clinic, archive_first, archive_role
 ):
     clinic = followup_clinic
+    from test_pricing import _fresh_receptionist_session, _owner_changes_manager
+
+    checkin_actor = clinic.receptionist
+    if archive_role == "manager":
+        _owner_changes_manager(clinic, True, 0)
+        checkin_actor = _fresh_receptionist_session(clinic, 1)
+    archive_actor = clinic.owner if archive_role == "owner" else checkin_actor
     source = completed_source(clinic)
     status, reply = booking_request(
         clinic, clinic.owner, body=followup_body(source, offset=1), key=str(uuid4())
@@ -368,10 +385,10 @@ def test_con41_archive_vs_existing_id_checkin_both_orders(
     key = str(uuid4())
 
     def checkin():
-        return _checkin(clinic, clinic.receptionist, appointment_id, command, key)
+        return _checkin(clinic, checkin_actor, appointment_id, command, key)
 
     def archive():
-        return _archive(clinic, patient_id)
+        return _archive(clinic, patient_id, archive_actor)
 
     def checkpoint(observer):
         assert state(observer) == before
@@ -390,7 +407,7 @@ def test_con41_archive_vs_existing_id_checkin_both_orders(
     assert archived["lifecycle_revision"] == 1
     assert checked[0]["status"] == "Waiting" and checked[1] == 1
     assert checked[0]["appointment_id"] == str(appointment_id)
-    _assert_checkin_effects(clinic, appointment, clinic.receptionist, key, checked[0])
+    _assert_checkin_effects(clinic, appointment, checkin_actor, key, checked[0])
     with clinic.migration.connect() as conn:
         assert conn.execute(
             text(
@@ -412,8 +429,8 @@ def test_con41_archive_vs_existing_id_checkin_both_orders(
             params,
         ).all() == [
             (
-                UUID(clinic.owner.staff_id),
-                "DOCTOR_OWNER",
+                UUID(archive_actor.staff_id),
+                archive_actor.role,
                 str(patient_id),
                 "false",
                 "0",
@@ -462,9 +479,10 @@ def test_con41_archive_vs_existing_id_checkin_both_orders(
     assert denied.value.code == "STALE_REVISION"
     with (
         pytest.raises(ContractError) as denied,
-        _checkin(
-            clinic, clinic.receptionist, appointment_id, command, str(uuid4())
-        ) as (_conn, execute),
+        _checkin(clinic, checkin_actor, appointment_id, command, str(uuid4())) as (
+            _conn,
+            execute,
+        ),
     ):
         execute()
     assert denied.value.status_code == 409

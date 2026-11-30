@@ -21,7 +21,8 @@ from test_w3_visits import visit_request
 from test_w4_file_migration import _bootstrap_roles
 from test_w4_file_migration import role_engine as role_engine  # noqa: PLC0414
 
-HEAD = "0080_b25_notification_due"
+HEAD = "0081_b05_patient_archive"
+NOTIFICATION_HEAD = "0080_b25_notification_due"
 PREDECESSOR = "0079_b25_worker"
 PATIENT_SOURCE = "0014_patients"
 
@@ -342,6 +343,44 @@ def test_populated_current_predecessor_preserves_claim_and_metadata(
     # after the real DDL in a disposable copy to prove atomic rejection.
     scripts = tmp_path / "migrations"
     shutil.copytree(ROOT / "db/migrations", scripts)
+    target = scripts / "versions" / f"{NOTIFICATION_HEAD}.py"
+    original = target.read_text(encoding="utf-8")
+    marker = "\ndef downgrade() -> None:"
+    assert original.count(marker) == 1
+    target.write_text(
+        original.replace(marker, '\n    op.execute("SELECT 1 / 0")\n' + marker),
+        encoding="utf-8",
+    )
+    with pytest.raises(DBAPIError) as rejected:
+        _upgrade(migration, NOTIFICATION_HEAD, scripts)
+    assert rejected.value.orig.sqlstate == "22012"
+    with migration.connect() as connection:
+        assert _snapshot(connection) == before
+        assert _retained_rows(connection) == retained
+    _upgrade(migration, NOTIFICATION_HEAD)
+    with migration.connect() as connection:
+        assert _version(connection) == [NOTIFICATION_HEAD]
+        assert _retained_rows(connection) == retained
+        _assert_current_indexes(connection)
+        upgraded = _snapshot(connection)
+        assert upgraded[1:4] == before[1:4]
+        assert upgraded[5:] == before[5:]
+        old_functions = {row[0]: row[1:] for row in before[4]}
+        new_functions = {row[0]: row[1:] for row in upgraded[4]}
+        assert old_functions.keys() == new_functions.keys()
+        changed = [
+            name for name in old_functions if old_functions[name] != new_functions[name]
+        ]
+        assert changed == ["f01_b23_notification_tenants(uuid,integer)"]
+        assert old_functions[changed[0]][:-1] == new_functions[changed[0]][:-1]
+    _upgrade(migration, NOTIFICATION_HEAD)
+    with migration.connect() as connection:
+        assert _snapshot(connection) == upgraded
+        assert _retained_rows(connection) == retained
+    _assert_archive_successor(migration, scripts, upgraded, retained)
+
+
+def _assert_archive_successor(migration, scripts, before, retained):
     target = scripts / "versions" / f"{HEAD}.py"
     original = target.read_text(encoding="utf-8")
     marker = "\ndef downgrade() -> None:"
@@ -362,17 +401,53 @@ def test_populated_current_predecessor_preserves_claim_and_metadata(
         assert _retained_rows(connection) == retained
         _assert_current_indexes(connection)
         upgraded = _snapshot(connection)
-        assert upgraded[1:4] == before[1:4]
-        assert upgraded[5:] == before[5:]
-        old_functions = {row[0]: row[1:] for row in before[4]}
-        new_functions = {row[0]: row[1:] for row in upgraded[4]}
-        assert old_functions.keys() == new_functions.keys()
-        changed = [
-            name for name in old_functions if old_functions[name] != new_functions[name]
-        ]
-        assert changed == ["f01_b23_notification_tenants(uuid,integer)"]
-        assert old_functions[changed[0]][:-1] == new_functions[changed[0]][:-1]
+        _assert_archive_catalog(before, upgraded)
     _upgrade(migration, HEAD)
     with migration.connect() as connection:
         assert _snapshot(connection) == upgraded
         assert _retained_rows(connection) == retained
+
+
+def _assert_archive_catalog(before, after):
+    assert after[2:4] == before[2:4]
+    assert after[5] == before[5]
+    assert after[10:] == before[10:]
+    old = {(r[0], r[1]): r[2:] for r in before[1]}
+    new = {(r[0], r[1]): r[2:] for r in after[1]}
+    added = ("patients", "f01_b05_archived_registry_read")
+    updated = ("patients", "f01_api_update")
+    assert new.keys() - old.keys() == {added}
+    assert old.keys() <= new.keys()
+    assert [key for key in old if old[key] != new[key]] == [updated]
+    assert old[updated][:-1] == new[updated][:-1]
+    old_funcs = {r[0]: r[1:] for r in before[4]}
+    new_funcs = {r[0]: r[1:] for r in after[4]}
+    assert old_funcs.keys() == new_funcs.keys()
+    changed = [name for name in old_funcs if old_funcs[name] != new_funcs[name]]
+    assert changed == ["f01_guard_patient_operation()"]
+    assert old_funcs[changed[0]][:-1] == new_funcs[changed[0]][:-1]
+    for index, names, name_index in (
+        (6, {"patient_lifecycle_revision", "patient_lifecycle_audited"}, 1),
+        (
+            7,
+            {
+                "capture_patient_lifecycle",
+                "guard_patient_lifecycle_audit",
+                "assert_patient_lifecycle_audit",
+            },
+            0,
+        ),
+        (
+            8,
+            {
+                "f01_capture_patient_lifecycle",
+                "f01_stamp_patient_lifecycle_audit",
+                "f01_guard_patient_lifecycle_audit",
+                "f01_patient_lifecycle_audit_committed",
+            },
+            0,
+        ),
+        (9, {"f01_patient_lifecycle_audit_committed"}, 2),
+    ):
+        assert set(before[index]) <= set(after[index])
+        assert {r[name_index] for r in set(after[index]) - set(before[index])} == names

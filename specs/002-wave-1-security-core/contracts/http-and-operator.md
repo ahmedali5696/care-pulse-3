@@ -49,11 +49,11 @@ Once B-02's guarded proxy is available, connect the matching browser paths witho
 
 | Browser route | Input / result and authorization |
 | --- | --- |
-| `GET /api/patients` | Optional name/phone search and opaque cursor; active-default results. Both roles receive permitted fields only. Owner may explicitly query archived records; no general Receptionist archive-administration listing. Shared-phone matches remain individually selectable across all pages. |
+| `GET /api/patients` | Optional name/phone search and opaque cursor; active-default results. All authorized staff may explicitly query archived records (`archived=true`) using the existing role-safe projection. Shared-phone matches remain individually selectable across all pages. |
 | `POST /api/patients` | `name_parts`, optional `phone_raw`, DOB or age/reference date, optional intake fields; create idempotency key. Both roles allowed. Server derives tenant/ID/normalized phone/archive/revision. |
-| `GET /api/patients/{id}` | Both roles' authorized demographic/intake projection for active patients. Own-clinic Owner can read archived detail. Receptionist general archived detail is unavailable (non-oracular 404). Minimum purpose-bound context for an existing Appointment belongs to later separately guarded operations, not this general detail endpoint. |
-| `PATCH /api/patients/{id}` | Only demographic/intake fields with expected revision. Both roles may edit active records; only own-clinic Owner may PATCH these permitted fields while the patient is archived, preserving archive state and auditing the edit. Receptionist PATCH of archived records is denied without record-existence disclosure (non-oracular 404). Editing a phone affects only this ID. |
-| `POST /api/patients/{id}/archive` or `/unarchive` | Owner only, reason + expected lifecycle revision. Increment revision and append audit, retain history. |
+| `GET /api/patients/{id}` | Both roles' authorized demographic/intake projection for active or archived patients, within their own tenant. Minimum purpose-bound context for an existing Appointment remains separately guarded. |
+| `PATCH /api/patients/{id}` | Only demographic/intake fields with expected revision. Both roles may edit active records; only own-clinic Owner may PATCH these permitted fields while the patient is archived, preserving archive state and auditing the edit. Receptionist PATCH of archived records is denied (404), with no mutation or success audit. Editing a phone affects only this ID. |
+| `POST /api/patients/{id}/archive` or `/unarchive` | Doctor/Owner, Manager and ordinary authorized Receptionist; reason + expected lifecycle revision. Exact signed Patient target, live authorization, lifecycle lock, increment revision and append immutable actual-actor audit; return the existing role-safe projection and retain history. No separate Manager grant required. |
 
 **Readable patient projection**: ID, name parts, raw/normalized phone, DOB or age/reference date, archive flag, revision and the six intake fields below. Return no implicit populated clinical relations. IDs/normalized phone/archive/revisions are read-only in ordinary mutations.
 
