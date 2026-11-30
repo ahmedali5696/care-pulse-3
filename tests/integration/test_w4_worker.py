@@ -625,6 +625,17 @@ def test_subprocess_worker_restart_stop_points_and_confirmed_fence_crash(
                 )
         return w_out, s_out
 
+    def next_witness_tenant(after: UUID) -> UUID:
+        with migration.connect() as connection:
+            occupied = set(
+                connection.scalars(text("SELECT id FROM public.organizations"))
+            )
+        candidate = UUID(int=after.int + 1)
+        while candidate in occupied:
+            candidate = UUID(int=candidate.int + 1)
+        assert candidate > after and candidate not in occupied
+        return candidate
+
     try:
         # 1. Stop before claim, restart -> delivers exactly once without re-sending.
         t1, _, j1, r1, tok1 = _seed_invitation_job(migration)
@@ -634,8 +645,8 @@ def test_subprocess_worker_restart_stop_points_and_confirmed_fence_crash(
         )
         assert len(_mailbox(r1)) == 1
         assert _job_row(migration, j1)[:3] == ("SENT", 1, 1)
-        _, _, j1_w, r1_w, tok1_w = _seed_invitation_job(
-            migration, organization_id=UUID(int=min(t1.int + 1, (1 << 128) - 1))
+        t1_w, _, j1_w, r1_w, tok1_w = _seed_invitation_job(
+            migration, organization_id=next_witness_tenant(t1)
         )
         extra_secrets.extend([tok1_w, r1_w])
         run_pair(
@@ -672,12 +683,11 @@ def test_subprocess_worker_restart_stop_points_and_confirmed_fence_crash(
             email_sender._tenant(conn, t3)
             assert confirm_delivery_handoff_fence(conn, t3, c3) is not None
         _expire_delivery_lease(migration, j3)
-        _, _, j3_w, r3_w, tok3_w = _seed_invitation_job(
+        t3_w, _, j3_w, r3_w, tok3_w = _seed_invitation_job(
             migration,
-            organization_id=UUID(
-                int=min(max(t1.int, t2.int, t3.int) + 1, (1 << 128) - 1)
-            ),
+            organization_id=next_witness_tenant(max(t1, t1_w, t2, t3)),
         )
+        assert t1 < t1_w < t3_w and t3_w > max(t2, t3)
         extra_secrets.extend([tok3_w, r3_w])
         run_pair(
             lambda: len(_mailbox(r3_w)) == 1 and _job_row(migration, j3_w)[0] == "SENT"

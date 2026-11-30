@@ -8,13 +8,30 @@ from carepulse.patients.contracts import CreatePatient
 from carepulse.patients.service import register_patient
 from runtime_identity_fixture import signed_test_transaction
 from sqlalchemy import text
+from test_database import admin as admin  # noqa: PLC0414
+from test_database import disposable_project as disposable_project  # noqa: PLC0414
+from test_database import empty_database as empty_database  # noqa: PLC0414
+from test_f01_grants_migration import _upgrade
 from test_patients import PATIENT
 from test_patients import patient_backend as patient_backend  # noqa: PLC0414
 from test_request_boundary import boundary_data as boundary_data  # noqa: PLC0414
 from test_w3_boundary_security import _assert_unbound
 from test_w3_queue_scope import _visible_ids
+from test_w4_file_migration import role_engine as role_engine  # noqa: PLC0414
 from test_w4_file_persistence import PROJECTIONS, TABLES, _attachment, _snapshot
 from test_w4_file_persistence import file_clinic as file_clinic  # noqa: PLC0414
+
+
+@pytest.fixture(autouse=True)
+def current_head(role_engine):
+    # Unrestricted RLS probes must run against the two-tenant fixture, not
+    # expire their signed authority scanning unrelated accumulated suites.
+    # Reuse the isolated actual-login database with its provisioned F-01 gate.
+    migration = role_engine("carepulse_migration")
+    try:
+        _upgrade(migration, "head")
+    finally:
+        migration.dispose()
 
 
 def test_current_metadata_force_rls_public_and_role_membership(role_engine):
@@ -155,7 +172,11 @@ def test_pool_rollback_preserves_two_tenant_metadata_and_domain(file_clinic):
         created = register_patient(
             connection, actor, CreatePatient.model_validate(PATIENT), key
         )
-        assert _visible_ids(connection, "patients") == {created["id"]}
+        visible = _visible_ids(connection, "patients")
+        assert connection.scalar(text("SELECT public.f01_org()")) == (
+            fixture.foreign.organization_id
+        )
+        assert visible == {created["id"]}
         assert _snapshot(fixture) == before
         raise RuntimeError("Synthetic D12 rollback")
 
