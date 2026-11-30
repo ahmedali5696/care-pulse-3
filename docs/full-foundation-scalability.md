@@ -176,3 +176,22 @@ The [B-21 owner evidence](../specs/006-wave-4-supporting-services/quickstart.md#
 | Mandatory cases / reports | 1502 / 70 | 1544 / 75 |
 
 Critical path shifted from Common -> Core -> gate to Common -> Stack -> gate (1096s job work plus 11s queue/handoff). Clinical adds 31 PostgreSQL cases; Stack adds 11 actual BFF/scanner/private-volume cases across four reports (44.31s suite time). All 70 predecessor counts, identities and lane assignments preserved; zero mandatory failures/skips. The changed coverage, service setup and hosted variability limit causal comparisons. Stack is 239s longer than Core by completion time; earlier Stack suites also took longer. No automatic repartition, new numerical threshold, production optimization or measurement-only run. Per-report actual times, pins, receipt digests and governance limitations remain in the linked owner record. This synthetic engineering evidence does not authorize production file uploads or release.
+
+## Wave 4 B-25 measured acceptance (2026-11-30)
+
+[B-25 owner evidence](../specs/006-wave-4-supporting-services/quickstart.md#b-25-integration-evidence-and-owner-closure-t044-t049---2026-11-30) records exact executable `fe5abea1bc05c92d7d78379fffd15bbc81bd9784`, [Full #46377311835 attempt 1](https://github.com/ahmedali5696/care-pulse-3/actions/runs/46377311835/attempts/1), all seven jobs successful and five independently validated receipts. Compare preceding accepted B-23 #46311157593 attempt 1 at `2119e930df5f5bc89a19fc636713649fa57795de`.
+
+| Metric | B-23 | B-25 |
+| --- | ---: | ---: |
+| Workflow elapsed | 973s | 1122s |
+| Common | 111s | 93s |
+| Core | 748s | 711s |
+| Clinical | 844s | 744s |
+| Stack | 845s | 1004s |
+| Historical | 166s | 180s |
+| Compatibility | 326s | 259s |
+| Final gate | 7s | 13s |
+| Aggregate runner-minutes (exact seconds / 60) | 3047/60 | 3004/60 |
+| Mandatory cases / reports | 1652 / 83 | 1664 / 86 |
+
+Critical path remains Common -> Stack -> gate (1110s job intervals plus 12s queue/handoff/final update). Clinical adds seven real PostgreSQL races (14.46s); Stack adds five real process/mail cases (16.10s + 33.10s). All 83 predecessor counts and identities preserved; zero mandatory failures/skips; ordinary head 0080, historical/compatibility pins unchanged. The failed accumulated diagnostic found 668 active tenants, 443 earlier IDs, one earlier unsettled source and no target delivery attempt. Corrected owner discovery excludes idle tenants without increasing original 25s assertion or batch limit. Final successful runtime proves the existing assertion, not a general throughput guarantee. Observed wall +149s, aggregate job seconds -43; changed coverage, setup/teardown and hosted variability limit attribution. No measurement-only dispatch, new lane, repartition, numerical threshold or production performance claim. Full timings and receipt digests in linked owner record.
