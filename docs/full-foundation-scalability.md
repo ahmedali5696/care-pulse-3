@@ -195,3 +195,22 @@ Critical path shifted from Common -> Core -> gate to Common -> Stack -> gate (10
 | Mandatory cases / reports | 1652 / 83 | 1664 / 86 |
 
 Critical path remains Common -> Stack -> gate (1110s job intervals plus 12s queue/handoff/final update). Clinical adds seven real PostgreSQL races (14.46s); Stack adds five real process/mail cases (16.10s + 33.10s). All 83 predecessor counts and identities preserved; zero mandatory failures/skips; ordinary head 0080, historical/compatibility pins unchanged. The failed accumulated diagnostic found 668 active tenants, 443 earlier IDs, one earlier unsettled source and no target delivery attempt. Corrected owner discovery excludes idle tenants without increasing original 25s assertion or batch limit. Final successful runtime proves the existing assertion, not a general throughput guarantee. Observed wall +149s, aggregate job seconds -43; changed coverage, setup/teardown and hosted variability limit attribution. No measurement-only dispatch, new lane, repartition, numerical threshold or production performance claim. Full timings and receipt digests in linked owner record.
+
+## Wave 4 D-12 measured executable verification (2026-11-30)
+
+[D-12 E1 evidence](../specs/006-wave-4-supporting-services/quickstart.md#exact-current-executable-verification-e1-and-residual-disposition), exact executable `352843bcb721c67f4686c83e5e527e9bb556772a`, [Full #46396354862 attempt 1](https://github.com/ahmedali5696/care-pulse-3/actions/runs/46396354862/attempts/1), all seven jobs successful and five independently verified actual ZIP receipts. Compare accepted B-25 E0 above.
+
+| Metric | B-25 | D-12 E1 |
+| --- | ---: | ---: |
+| Workflow elapsed | 1122s | 1084s |
+| Common | 93s | 108s |
+| Core | 711s | 956s |
+| Clinical | 744s | 763s |
+| Stack | 1004s | 898s |
+| Historical | 180s | 169s |
+| Compatibility | 259s | 268s |
+| Final gate | 13s | 10s |
+| Aggregate runner-minutes (exact seconds / 60) | 3004/60 | 3172/60 |
+| Mandatory cases / reports | 1664 / 86 | 1687 / 90 |
+
+Critical path shifts to Common -> Core -> gate (1074s job intervals plus 10s scheduling/handoff). Wall time -38s; aggregate job time +168s. Core adds 14 cases (T051 44.24s, T054 12.33s); Clinical adds nine cases (T052 9.12s, T053 11.21s). All 86 predecessor counts, identities and lane assignments preserved. Existing Core reports also ran longer; coverage, fixture cost and hosted variability prevent causal attribution of the entire +245s Core delta. The failed accumulated T051 scan (290.25s) was replaced by the existing isolated actual-login disposable fixture with unrestricted probes preserved and live context explicitly checked. Corrected B-25 witness IDs avoid a fixture collision without weakening the process proof. The successful run has zero mandatory failures/skips. No new lane, measurement-only dispatch, timeout increase, numerical threshold or production performance claim. T053/T055 remain blocked by the B-05 archive authority discrepancy; these measurements do not close that product gap or authorize future scope.
