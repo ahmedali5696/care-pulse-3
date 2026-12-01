@@ -583,7 +583,7 @@ The numbered substeps beneath each task are instructions within that task, not a
 
 **Purpose**: Finalize only the authorized Wave 4 engineering record and downstream contract handoff.
 
-- [ ] T076 Perform the final clean-code-guard/test-guard self-check and scoped changes/consumer/authority review; update supporting-operation usage and Wave 5 handoff in `specs/006-wave-4-supporting-services/quickstart.md`, preserving approved IDs, dependencies, checklists, historical evidence and the representative U-12 UI/E2E scope.
+- [X] T076 Perform the final clean-code-guard/test-guard self-check and scoped changes/consumer/authority review; update supporting-operation usage and Wave 5 handoff in `specs/006-wave-4-supporting-services/quickstart.md`, preserving approved IDs, dependencies, checklists, historical evidence and the representative U-12 UI/E2E scope.
   1. Entry: T055 and T075 plus all nine owner closures; authority plan §§3/9/14, Constitution, Wave 4 spec/plan and approved U-12 scope. No implementation permission inferred from readiness.
   2. Read actual changed files/consumers and run applicable clean-code-guard/test-guard final self-check, compare original scope/dependencies and protected authorities/checklist hashes. In quickstart describe actual supporting API operations, accepted schema, required configuration and safe error/recovery behavior; distinguish planned/unavailable parts. Map to Wave 5 consumers without implementing UI or broadening representative E2E.
   3. Acceptance: traceable handoff with actual code/test paths, no drift in Master scope, field allowlists, historical evidence or checklist markers; record unresolved defects under appropriate owner and do not mask them as polish.
