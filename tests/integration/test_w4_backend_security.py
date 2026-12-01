@@ -17,7 +17,7 @@ from test_w3_admission import today
 from test_w3_boundary_security import _snapshot
 
 _DAY = today().isoformat()
-_UUID = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+_UUID = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 
 
 def _w4_routes():

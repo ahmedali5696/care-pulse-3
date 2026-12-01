@@ -5,6 +5,7 @@ from uuid import uuid4
 from sqlalchemy import text
 from test_booking import booking_clinic as booking_clinic  # noqa: PLC0414
 from test_patients import patient_backend as patient_backend  # noqa: PLC0414
+from test_request_boundary import boundary_data as boundary_data  # noqa: PLC0414
 from test_w4_backend_security import _assert_error, _request, _snapshot
 
 

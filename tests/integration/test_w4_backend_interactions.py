@@ -9,6 +9,10 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
+from test_booking import booking_clinic as booking_clinic  # noqa: PLC0414
+from test_patients import patient_backend as patient_backend  # noqa: PLC0414
+from test_request_boundary import boundary_data as boundary_data  # noqa: PLC0414
+from test_w3_cutoff_races import worker as worker  # noqa: PLC0414
 from test_w4_export_races import (
     _after_disposal,
     _create,
