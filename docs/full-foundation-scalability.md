@@ -233,3 +233,22 @@ Critical path shifts to Common -> Core -> gate (1074s job intervals plus 10s sch
 | Mandatory cases / reports | 1697 / 90 | 1721 / 92 |
 
 Critical path remains Common -> Stack -> gate (1234s job intervals plus 10s scheduling/handoff). Wall +61s, aggregate job time -195s. Clinical adds 21 PostgreSQL cases (21.86s); Stack adds three actual service/controlled-transport cases (11.04s). All 90 predecessor report counts, identities and lane assignments preserved; ordinary head 0082, Historical and bounded Compatibility pins unchanged. Setup, existing report durations and hosted variability differ, so do not attribute entire Stack +70s or aggregate reduction to B-24. Exact existing RLS and auth/mail inventory assertions required adding the two new tables; neither weakened. Zero mandatory failures/skips; no measurement-only dispatch, extra lane, timeout increase, numerical gate or production throughput claim. Full receipt digests and report timings in linked owner record.
+
+## Wave 4 B-26 measured executable acceptance (2026-12-01)
+
+[B-26 owner evidence and all 95 report timings](../specs/006-wave-4-supporting-services/quickstart.md#b-26-exact-executable-acceptance-and-owner-closure-t063-t068-2026-12-01), executable `70ea145f803b5369d5bab5ea5504140c013a248d`, [Full #46641692729 attempt 1](https://github.com/ahmedali5696/care-pulse-3/actions/runs/46641692729/attempts/1). All seven jobs successful, five actual receipt ZIPs independently validated, zero mandatory failures/skips.
+
+| Metric | B-24 | B-26 |
+| --- | ---: | ---: |
+| Workflow elapsed | 1244s | 1175s |
+| Common | 88s | 104s |
+| Core | 897s | 871s |
+| Clinical | 583s | 628s |
+| Stack | 1140s | 1047s |
+| Historical | 188s | 146s |
+| Compatibility | 337s | 252s |
+| Final gate | 6s | 12s |
+| Aggregate runner-minutes (exact seconds / 60) | 3239/60 | 3060/60 |
+| Mandatory cases / reports | 1721 / 92 | 1728 / 95 |
+
+Critical path Common -> Stack -> gate: 1163s job intervals plus 12s scheduling/handoff. Wall -69s; aggregate runner time -179s. Core adds three actual PostgreSQL metric cases (74.51s), Stack adds three actual BFF/signed/concurrency cases (37.70s) and one isolated missing-bound case (7.07s). Assignment follows database vs actual HTTP/service dependency; no repartition, lane addition, mandatory selector removal or timeout increase. All 92 predecessor report identities/counts/assignments preserved; ordinary head 0083_b26_metrics, Historical and Compatibility pins unchanged. Timing variation and changed coverage preclude attributing the elapsed reduction solely to B-26. No new production throughput target or measurement-only run. Successful ordered-race assertions execute against actual PostgreSQL; dynamic witness print literals are unavailable because pytest captures passing stdout, as disclosed in the owner record.
