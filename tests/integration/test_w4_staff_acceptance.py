@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 import pytest
 from carepulse.db import transaction
 from sqlalchemy import text
+from test_booking import booking_clinic as booking_clinic  # noqa: PLC0414
 from test_booking import booking_effects, booking_request
 from test_followup_decisions import (
     _confirmed,
@@ -22,7 +23,9 @@ from test_followups import (
     followup_body,
 )
 from test_followups import followup_clinic as followup_clinic  # noqa: PLC0414
+from test_patients import patient_backend as patient_backend  # noqa: PLC0414
 from test_pricing import _fresh_receptionist_session, _owner_changes_manager
+from test_request_boundary import boundary_data as boundary_data  # noqa: PLC0414
 
 
 def _manager_variant(clinic):

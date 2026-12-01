@@ -12,11 +12,12 @@ from runtime_identity_fixture import db_proof_headers
 from sqlalchemy import text
 from test_booking import booking_clinic as booking_clinic  # noqa: PLC0414
 from test_patients import patient_backend as patient_backend  # noqa: PLC0414
+from test_request_boundary import boundary_data as boundary_data  # noqa: PLC0414
 from test_w3_admission import today
 from test_w3_boundary_security import _snapshot
 
 _DAY = today().isoformat()
-_UUID = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+_UUID = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 
 
 def _w4_routes():
