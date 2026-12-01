@@ -1681,6 +1681,7 @@ YAML
     -v "$CP_WEB_DB_PASSWORD_SOURCE_FILE:/run/secrets/web_db_password:ro" \
     -v "$CP_WORKER_DB_PASSWORD_SOURCE_FILE:/run/secrets/worker_db_password:ro" \
     -v "$CP_SENDER_DB_PASSWORD_SOURCE_FILE:/run/secrets/sender_password:ro" \
+    -v "$CP_MIGRATION_SECRET_FILE:/run/secrets/migration_password:ro" \
     test python -m pytest -q -ra --tb=short -p no:cacheprovider --junitxml=/tmp/foundation-results/w4_contracts_bff.xml tests/integration/test_w4_contracts_bff.py | tee "$private/w4_contracts_bff.log"
   b21_check_report w4_contracts_bff
   b21_spool_empty

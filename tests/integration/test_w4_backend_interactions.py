@@ -387,7 +387,7 @@ def _attendance_event(clinic, device):
     set_intake_schedule(clinic)
     appointment = book_case(clinic, waiting=True)
     event = source(clinic, appointment, "APPOINTMENT_INTAKE")
-    return UUID(event.id)
+    return event.id
 
 
 def _attempt_row(clinic, device, event_id):
