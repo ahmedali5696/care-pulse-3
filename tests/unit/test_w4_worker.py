@@ -253,6 +253,8 @@ def test_worker_scheduler_cycles_cursors_discards_stale_cutoffs_and_honors_shutd
     assert scheduler.run_tick(loaded) == {
         "notifications": 0,
         "cutoffs": 0,
+        "cleanup": 0,
+        "push": 0,
         "mail": None,
     }
     monkeypatch.delenv("CP_COMPAT_TARGET_ID")
@@ -261,6 +263,8 @@ def test_worker_scheduler_cycles_cursors_discards_stale_cutoffs_and_honors_shutd
     assert scheduler.run_tick(loaded) == {
         "notifications": 0,
         "cutoffs": 0,
+        "cleanup": 0,
+        "push": 0,
         "mail": None,
     }
     scheduler.close()

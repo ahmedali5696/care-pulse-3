@@ -781,6 +781,8 @@ def test_worker_policy_omission_readiness_and_metadata_authority_denials(
             assert scheduler.run_tick() == {
                 "notifications": 0,
                 "cutoffs": 0,
+                "cleanup": 0,
+                "push": 0,
                 "mail": None,
             }
         finally:
