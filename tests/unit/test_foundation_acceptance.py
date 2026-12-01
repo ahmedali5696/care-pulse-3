@@ -548,13 +548,13 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
     core = inventory.REPORT_COUNTS["ordinary-db-core"]
     clinical = inventory.REPORT_COUNTS["ordinary-db-clinical"]
     assert not core.keys() & clinical.keys()
-    assert (sum(core.values()), sum(clinical.values())) == (520, 335)
-    assert (len(core), len(clinical)) == (16, 26)
+    assert (sum(core.values()), sum(clinical.values())) == (520, 353)
+    assert (len(core), len(clinical)) == (16, 30)
     assert list(clinical)[:2] == ["w3_boundary_security", "w3_queue_scope"]
     db = core | clinical
     stack = inventory.REPORT_COUNTS["ordinary-stack"]
-    assert (sum(db.values()), sum(stack.values())) == (855, 655)
-    assert (len(db), len(stack)) == (42, 46)
+    assert (sum(db.values()), sum(stack.values())) == (873, 655)
+    assert (len(db), len(stack)) == (46, 46)
     assert db["w3_intake"] == 10
     assert (db["w3_queue_policy"], db["w3_placement_races"]) == (11, 4)
     assert (db["w3_visits"], db["w3_visit_races"], stack["w3_visit_bff"]) == (11, 10, 1)
@@ -614,13 +614,19 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
     ) == (2, 5, 8, 12)
     assert (clinical["w4_push_persistence"], stack["w4_push"]) == (21, 3)
     assert (
+        clinical["w4_backend_interactions"],
+        clinical["w4_backend_security"],
+        clinical["w4_contracts_bff"],
+        clinical["w4_staff_acceptance"],
+    ) == (7, 3, 4, 4)
+    assert (
         core["w4_metrics"],
         stack["w4_metrics_bff"],
         stack["w4_metrics_missing_bound"],
     ) == (3, 3, 1)
-    assert sum(len(counts) for counts in inventory.REPORT_COUNTS.values()) == 95
+    assert sum(len(counts) for counts in inventory.REPORT_COUNTS.values()) == 99
     assert (
-        sum(sum(counts.values()) for counts in inventory.REPORT_COUNTS.values()) == 1728
+        sum(sum(counts.values()) for counts in inventory.REPORT_COUNTS.values()) == 1746
     )
     assert not db.keys() & stack.keys()
     assert not (
