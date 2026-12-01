@@ -1,4 +1,4 @@
-"""One-process bounded worker scheduler orchestrating B-23, B-20, and sender polling."""
+"""One-process bounded worker scheduler orchestrating B-23, B-20, B-21, B-24 and mail."""
 
 import json
 import logging
@@ -9,24 +9,38 @@ import stat
 import threading
 from collections.abc import Callable
 from datetime import date
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from carepulse.appointments.cutoff import apply_selected_cutoff
 from carepulse.compat.admission import is_compat_enabled
 from carepulse.config import (
     ConfigError,
+    FileRuntimeSettings,
     ServiceConfig,
     WorkerMailSettings,
+    WorkerPushSettings,
     load_config,
+    worker_cleanup_settings,
     worker_cutoff_settings,
     worker_mail_settings,
     worker_notification_settings,
+    worker_push_settings,
 )
 from carepulse.db import create_db_engine
+from carepulse.files.cleanup import CleanupTarget, cleanup_generation
+from carepulse.identity.contracts import ContractError
+from carepulse.notifications.devices import PostgresPushAttemptStore
 from carepulse.notifications.outbox import (
     NotificationPolicy,
     dispatch_one,
     enumerate_notification_tenants,
+)
+from carepulse.notifications.webpush import (
+    PinnedWebPushProvider,
+    PushDeliveryPolicy,
+    PushTarget,
+    PushTransportPolicy,
+    send_push,
 )
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
@@ -59,6 +73,66 @@ def enumerate_due_cutoffs(
             {"after_tenant": after_tenant, "after_day": after_day, "limit": limit},
         ).all()
     return [(row[0], row[1], int(row[2])) for row in rows]
+
+
+def enumerate_cleanup_targets(
+    engine: Engine, after: tuple[UUID, UUID] | None, cutoff_seconds: int, limit: int
+) -> list[tuple[UUID, str, UUID, int]]:
+    """Return bounded abandoned (tenant, kind, owner, generation) export candidates."""
+    if type(cutoff_seconds) is not int or not 1 <= cutoff_seconds <= 86_400:
+        raise ValueError("Invalid cleanup discovery cutoff")
+    if type(limit) is not int or not 1 <= limit <= 1000:
+        raise ValueError("Invalid cleanup discovery limit")
+    after_tenant, after_owner = after if after is not None else (None, None)
+    with engine.begin() as connection:
+        rows = connection.execute(
+            text("""
+                SELECT organization_id, owner_kind, owner_id, generation
+                FROM public.f01_b27_cleanup_selections(
+                    :after_tenant, :after_owner, :cutoff_seconds, :limit)
+            """),
+            {
+                "after_tenant": after_tenant,
+                "after_owner": after_owner,
+                "cutoff_seconds": cutoff_seconds,
+                "limit": limit,
+            },
+        ).all()
+    return [(row[0], row[1], row[2], int(row[3])) for row in rows]
+
+
+def enumerate_push_targets(
+    engine: Engine, after: tuple[UUID, UUID] | None, limit: int
+) -> list[PushTarget]:
+    """Return bounded due Doctor-attendance (tenant, event, device) push targets."""
+    if type(limit) is not int or not 1 <= limit <= 1000:
+        raise ValueError("Invalid push discovery limit")
+    after_tenant, after_owner = after if after is not None else (None, None)
+    with engine.begin() as connection:
+        rows = connection.execute(
+            text("""
+                SELECT organization_id, event_id, device_subscription_id
+                FROM public.f01_b27_push_selections(:after_tenant, :after_owner, :limit)
+            """),
+            {"after_tenant": after_tenant, "after_owner": after_owner, "limit": limit},
+        ).all()
+    return [PushTarget(row[0], row[1], row[2]) for row in rows]
+
+
+def _push_provider(settings: WorkerPushSettings) -> PinnedWebPushProvider:
+    """Build the B-24 owner transport from the explicit synthetic VAPID configuration."""
+    private_key = settings.private_key_path.read_bytes()
+    if len(private_key) > 8_192:
+        raise ConfigError("Invalid CP_PUSH_VAPID_PRIVATE_KEY_FILE")
+    return PinnedWebPushProvider(
+        private_key,
+        settings.subject,
+        PushTransportPolicy(
+            settings.transport_timeout_seconds,
+            settings.transport_ttl_seconds,
+            settings.transport_vapid_expiry_seconds,
+        ),
+    )
 
 
 def _validate_client_socket(mail_settings: WorkerMailSettings) -> None:
@@ -133,12 +207,14 @@ class WorkerScheduler:
         shutdown_event: threading.Event | None = None,
         *,
         engine: Engine | None = None,
-    ) -> None:
+    ):
         self.shutdown_event = shutdown_event or threading.Event()
         self._engine = engine
         self._owns_engine = engine is None
         self._notification_after: UUID | None = None
         self._cutoff_after: tuple[UUID, date] | None = None
+        self._cleanup_after: tuple[UUID, UUID] | None = None
+        self._push_after: tuple[UUID, UUID] | None = None
 
     def _ensure_engine(self, config: ServiceConfig) -> Engine:
         if self._engine is None:
@@ -215,6 +291,96 @@ class WorkerScheduler:
             self._cutoff_after = None
         return applied
 
+    def _run_cleanup(
+        self,
+        engine: Engine,
+        config: ServiceConfig,
+        on_heartbeat: Callable[[], None] | None,
+    ) -> int:
+        try:
+            settings = worker_cleanup_settings(config)
+        except ConfigError:
+            return 0
+        targets = enumerate_cleanup_targets(
+            engine, self._cleanup_after, settings.lease_seconds, settings.batch_limit
+        )
+        if not targets and self._cleanup_after is not None:
+            self._cleanup_after = None
+            targets = enumerate_cleanup_targets(
+                engine, None, settings.lease_seconds, settings.batch_limit
+            )
+        disposed = 0
+        for organization_id, owner_kind, owner_id, generation in targets:
+            if self.shutdown_event.is_set():
+                break
+            self._cleanup_after = (organization_id, owner_id)
+            # The B-21 owner keeps every eligibility and fencing rule; a denied
+            # claim only marks this candidate not disposable in this tick.
+            try:
+                cleanup_generation(
+                    engine,
+                    FileRuntimeSettings(
+                        settings.root,
+                        settings.lease_seconds,
+                        settings.scan_timeout_seconds,
+                        settings.disposal_enabled,
+                    ),
+                    CleanupTarget(
+                        organization_id, owner_kind, owner_id, generation, uuid4()
+                    ),
+                )
+            except ContractError:
+                continue
+            disposed += 1
+            if on_heartbeat is not None:
+                on_heartbeat()
+        if len(targets) < settings.batch_limit and not self.shutdown_event.is_set():
+            self._cleanup_after = None
+        return disposed
+
+    def _run_push(
+        self,
+        engine: Engine,
+        config: ServiceConfig,
+        on_heartbeat: Callable[[], None] | None,
+    ) -> int:
+        try:
+            settings = worker_push_settings(config)
+        except ConfigError:
+            return 0
+        try:
+            provider = _push_provider(settings)
+        except (ConfigError, ValueError, OSError):
+            # A missing or invalid synthetic VAPID configuration only disables
+            # push scheduling for this tick; the worker keeps serving owners.
+            return 0
+        store = PostgresPushAttemptStore(engine)
+        policy = PushDeliveryPolicy(
+            NotificationPolicy(
+                settings.lease_seconds,
+                settings.max_attempts,
+                settings.retry_seconds,
+            ),
+            config.policy.session_idle_minutes,
+        )
+        targets = enumerate_push_targets(engine, self._push_after, settings.batch_limit)
+        if not targets and self._push_after is not None:
+            self._push_after = None
+            targets = enumerate_push_targets(engine, None, settings.batch_limit)
+        attempted = 0
+        for target in targets:
+            if self.shutdown_event.is_set():
+                break
+            self._push_after = (target.organization_id, target.device_subscription_id)
+            # The B-24 owner keeps every claim, consent and outcome rule.
+            if send_push(store, target, policy, provider) != "NO_WORK":
+                attempted += 1
+            if on_heartbeat is not None:
+                on_heartbeat()
+        if len(targets) < settings.batch_limit and not self.shutdown_event.is_set():
+            self._push_after = None
+        return attempted
+
     def _run_mail_poll(
         self, config: ServiceConfig, on_heartbeat: Callable[[], None] | None
     ) -> str | None:
@@ -238,10 +404,18 @@ class WorkerScheduler:
         """Run one bounded tick across enabled notification, cutoff, and mail owners."""
         active_config = config or load_config("worker")
         if is_compat_enabled() or self.shutdown_event.is_set():
-            return {"notifications": 0, "cutoffs": 0, "mail": None}
+            return {
+                "notifications": 0,
+                "cutoffs": 0,
+                "cleanup": 0,
+                "push": 0,
+                "mail": None,
+            }
         engine = self._ensure_engine(active_config)
         notifications = 0
         cutoffs = 0
+        cleanup = 0
+        push = 0
         try:
             notifications = self._run_notifications(engine, active_config, on_heartbeat)
         except SQLAlchemyError as exc:
@@ -256,10 +430,20 @@ class WorkerScheduler:
             cutoffs = self._run_cutoffs(engine, active_config, on_heartbeat)
         except SQLAlchemyError:
             _LOG.warning("Worker cutoff tick unavailable")
+        try:
+            cleanup = self._run_cleanup(engine, active_config, on_heartbeat)
+        except SQLAlchemyError:
+            _LOG.warning("Worker cleanup tick unavailable")
+        try:
+            push = self._run_push(engine, active_config, on_heartbeat)
+        except SQLAlchemyError:
+            _LOG.warning("Worker push tick unavailable")
         mail_disposition = self._run_mail_poll(active_config, on_heartbeat)
         return {
             "notifications": notifications,
             "cutoffs": cutoffs,
+            "cleanup": cleanup,
+            "push": push,
             "mail": mail_disposition,
         }
 

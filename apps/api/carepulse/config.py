@@ -154,6 +154,28 @@ class WorkerMailSettings:
     timeout_seconds: int
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class WorkerCleanupSettings:
+    root: Path
+    lease_seconds: int
+    scan_timeout_seconds: int
+    disposal_enabled: bool
+    batch_limit: int
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class WorkerPushSettings:
+    batch_limit: int
+    lease_seconds: int
+    max_attempts: int
+    retry_seconds: int
+    private_key_path: Path
+    subject: str
+    transport_timeout_seconds: int
+    transport_ttl_seconds: int
+    transport_vapid_expiry_seconds: int
+
+
 def _positive_bounded(
     name: str, *, minimum: int = 1, maximum: int = _MAX_POLICY_INTEGER
 ) -> int:
@@ -227,6 +249,62 @@ def worker_mail_settings(config: ServiceConfig) -> WorkerMailSettings:
     return WorkerMailSettings(socket_path=socket_path, timeout_seconds=timeout)
 
 
+def worker_cleanup_settings(config: ServiceConfig) -> WorkerCleanupSettings:
+    """Explicit bounded abandoned-export disposal policy for worker dispatch.
+
+    Only the narrow cleanup capability is configured here; the B-21 owner
+    handler keeps every eligibility and fencing rule.
+    """
+    if config.db_user != "carepulse_worker":
+        raise ConfigError("Invalid worker runtime identity")
+    root = Path(_required_path("CP_FILE_ROOT"))
+    if not root.is_absolute() or ".." in root.parts:
+        raise ConfigError("Invalid CP_FILE_ROOT")
+    lease_seconds = _positive_bounded("CP_FILE_LEASE_SECONDS", maximum=86_400)
+    scan_timeout_seconds = _positive_bounded(
+        "CP_FILE_SCAN_TIMEOUT_SECONDS", maximum=86_400
+    )
+    if scan_timeout_seconds >= lease_seconds:
+        raise ConfigError("File scan timeout exceeds lease")
+    return WorkerCleanupSettings(
+        root=root,
+        lease_seconds=lease_seconds,
+        scan_timeout_seconds=scan_timeout_seconds,
+        disposal_enabled=_flag("CP_FILE_DISPOSAL_ENABLED"),
+        batch_limit=_positive_bounded("CP_WORKER_CLEANUP_BATCH_LIMIT", maximum=1000),
+    )
+
+
+def worker_push_settings(config: ServiceConfig) -> WorkerPushSettings:
+    """Explicit bounded Doctor-attendance push policy required for dispatch.
+
+    Synthetic transport values only configure the B-24 owner send handler;
+    no production provider value is approved by this configuration.
+    """
+    if config.db_user != "carepulse_worker":
+        raise ConfigError("Invalid worker runtime identity")
+    private_key_path = Path(_required_path("CP_PUSH_VAPID_PRIVATE_KEY_FILE"))
+    if not private_key_path.is_absolute() or ".." in private_key_path.parts:
+        raise ConfigError("Invalid CP_PUSH_VAPID_PRIVATE_KEY_FILE")
+    return WorkerPushSettings(
+        batch_limit=_positive_bounded("CP_WORKER_PUSH_BATCH_LIMIT", maximum=1000),
+        lease_seconds=_positive_bounded("CP_WORKER_PUSH_LEASE_SECONDS", maximum=86_400),
+        max_attempts=_positive_bounded("CP_WORKER_PUSH_MAX_ATTEMPTS", maximum=100),
+        retry_seconds=_positive_bounded("CP_WORKER_PUSH_RETRY_SECONDS", maximum=86_400),
+        private_key_path=private_key_path,
+        subject=_required("CP_PUSH_VAPID_SUBJECT"),
+        transport_timeout_seconds=_positive_bounded(
+            "CP_PUSH_TRANSPORT_TIMEOUT_SECONDS", maximum=300
+        ),
+        transport_ttl_seconds=_positive_bounded(
+            "CP_PUSH_TTL_SECONDS", maximum=2_147_483_647
+        ),
+        transport_vapid_expiry_seconds=_positive_bounded(
+            "CP_PUSH_VAPID_EXPIRY_SECONDS", maximum=86_400
+        ),
+    )
+
+
 def validate_worker_readiness_config(config: ServiceConfig) -> None:
     """Reject partial or malformed worker scheduler policy while permitting disabled capabilities."""
     if config.db_user != "carepulse_worker":
@@ -242,6 +320,20 @@ def validate_worker_readiness_config(config: ServiceConfig) -> None:
         worker_notification_settings(config)
     if os.environ.get("CP_WORKER_CUTOFF_BATCH_LIMIT", "") != "":
         worker_cutoff_settings(config)
+    cleanup_keys = ("CP_WORKER_CLEANUP_BATCH_LIMIT", "CP_FILE_LEASE_SECONDS")
+    if any(os.environ.get(key, "") != "" for key in cleanup_keys):
+        worker_cleanup_settings(config)
+    push_keys = (
+        "CP_WORKER_PUSH_BATCH_LIMIT",
+        "CP_WORKER_PUSH_LEASE_SECONDS",
+        "CP_WORKER_PUSH_MAX_ATTEMPTS",
+        "CP_WORKER_PUSH_RETRY_SECONDS",
+        "CP_PUSH_TRANSPORT_TIMEOUT_SECONDS",
+        "CP_PUSH_TTL_SECONDS",
+        "CP_PUSH_VAPID_EXPIRY_SECONDS",
+    )
+    if any(os.environ.get(key, "") != "" for key in push_keys):
+        worker_push_settings(config)
     if config.mail_enabled:
         worker_mail_settings(config)
     elif os.environ.get("CP_WORKER_MAIL_TIMEOUT_SECONDS", "") != "":
