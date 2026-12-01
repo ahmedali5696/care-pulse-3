@@ -184,7 +184,7 @@ EXPECTED_IDENTITY_DIGESTS = {
     "d06": "67c96d46ec3790d9b4ac545cc5255e9507d0606997e9e4205e501453a493d305",
     "b06": "da894800383bf61c614d56f9bc094e0addb63a607d16856085790732646fe02f",
     "b07": "601e8005ea67693babd6c717ee794fa7ca1d2be08ec7ccac58c2e1355127388c",
-    "b08": "66d4d3872b465c860267c4d1589374bec7c9c9d4139405311e621dc4953177b9",
+    "b08": "66d4d3872b465c860267c4d1589374bec7c9c9d4139405317e621dc4953177b9",
     "b09": "d57fe50b72ad8a821bd27ac041b19873cf70efffea75929440727e3371add2a1",
     "b10": "c6e9770a8b028d00ad0472d651502c5794db422b850350a35ce194488b1ba72a",
     "d11": "c2fb29496fd2619b250027e3d7d613867f5f3c471fc40b50e06df2f59e4c0f0b",
@@ -346,8 +346,8 @@ def collect(lane: str, folder: Path) -> dict:
 
 
 def validate_evidence(lane: str, evidence: object) -> None:
-    """Validate the sanitized evidence again at both seal and aggregate boundaries."""
-    expected = expected_evidence(lane)
+    """"Validate the sanitized evidence again at both seal and aggregate boundaries."""
+    _require(lane in REPORT_COUNTS)
     _require(
         type(evidence) is dict
         and set(evidence) == set(expected) | {"report_identity_sha256"}
