@@ -276,32 +276,69 @@ def test_disabled_disposal_tick_has_zero_cleanup_effects(exports, worker, monkey
         scheduler.close()
 
 
-def _wire_module(status=201):
-    """Reuse the B-24 controlled DNS/socket/TLS boundary for one transport."""
+def _wire_module(status=201, *, handoff=None):
+    """Witness complete POSTs, not individual writes to the controlled socket."""
     import io
     import socket
     import ssl
     from types import SimpleNamespace
 
-    written: list[bytes] = []
+    from py_vapid import Vapid
+
+    requests: list[bytes] = []
     connected: list[tuple] = []
     current: list[object] = []
 
     class _Connection:
+        def __init__(self):
+            self.writes: list[bytes] = []
+            self.peer = None
+            self.tls_ready = False
+            self.completed = False
+
         def settimeout(self, timeout):
             assert timeout > 0
 
         def connect(self, address):
+            assert self.peer is None and address == ("8.8.8.8", 443)
+            self.peer = address
             connected.append(address)
 
         def getpeername(self):
-            return "8.8.8.8", 443
+            assert self.peer is not None
+            return self.peer
 
         def sendall(self, data):
-            written.append(data)
+            assert self.tls_ready and not self.completed
+            self.writes.append(data)
 
         def makefile(self, mode):
-            assert mode == "rb"
+            assert mode == "rb" and self.tls_ready and not self.completed
+            head, separator, encrypted = b"".join(self.writes).partition(b"\r\n\r\n")
+            assert separator and encrypted
+            request_line, *header_lines = head.split(b"\r\n")
+            method, target, version = request_line.split(b" ")
+            assert method == b"POST" and version == b"HTTP/1.1"
+            assert (
+                target.startswith(b"/")
+                and target[1:] == str(UUID(target[1:].decode())).encode()
+            )
+            headers = {}
+            for line in header_lines:
+                name, value = line.split(b": ", 1)
+                name = name.lower()
+                assert name not in headers
+                headers[name] = value
+            assert headers[b"host"] == b"push.b24.example.invalid"
+            assert headers[b"content-length"] == str(len(encrypted)).encode()
+            assert b"transfer-encoding" not in headers
+            assert headers[b"content-encoding"] == b"aes128gcm"
+            assert Vapid.verify(headers[b"authorization"].decode("ascii"))
+            self.completed = True
+            requests.append(request_line)
+            if handoff is not None:
+                with handoff.open("ab") as witness:
+                    witness.write(b"x")
             return io.BytesIO(
                 (f"HTTP/1.1 {status} Synthetic\r\nContent-Length: 0\r\n\r\n").encode(
                     "ascii"
@@ -309,7 +346,7 @@ def _wire_module(status=201):
             )
 
         def close(self):
-            pass
+            assert self.completed, "Socket closed without a complete POST"
 
     def resolve(host, port, **kwargs):
         assert host == "push.b24.example.invalid" and port == 443
@@ -327,6 +364,9 @@ def _wire_module(status=201):
         # The B-24 owner keeps the real default TLS context; the controlled
         # wire pins the TCP/TLS boundary exactly as in the owner suite.
         assert raw is current[-1] and server_hostname == "push.b24.example.invalid"
+        assert raw.getpeername() == ("8.8.8.8", 443)
+        assert not raw.tls_ready
+        raw.tls_ready = True
         return raw
 
     def allocate(*args):
@@ -334,6 +374,9 @@ def _wire_module(status=201):
         connection = _Connection()
         current.append(connection)
         return connection
+
+    def assert_complete():
+        assert len(current) == len(connected) == len(requests)
 
     return (
         SimpleNamespace(
@@ -343,8 +386,9 @@ def _wire_module(status=201):
             IPPROTO_TCP=socket.IPPROTO_TCP,
             getaddrinfo=resolve,
             socket=allocate,
+            assert_complete=assert_complete,
         ),
-        written,
+        requests,
         connected,
         wrap_tls,
         ssl.SSLContext,
@@ -409,7 +453,7 @@ def test_worker_tick_sends_doctor_attendance_push_via_b24_handler(
     event_id = _attendance_event(clinic, device)
     _configure_tick(monkeypatch, clinic, CP_FILE_DISPOSAL_ENABLED="false")
     _configure_push(monkeypatch, _vapid_pem(tmp_path))
-    wire, written, connected, wrap_tls, context_class = _wire_module()
+    wire, requests, connected, wrap_tls, context_class = _wire_module()
     monkeypatch.setattr(webpush, "socket", wire)
     monkeypatch.setattr(context_class, "wrap_socket", wrap_tls)
     scheduler = jobs.WorkerScheduler(engine=worker)
@@ -418,10 +462,12 @@ def test_worker_tick_sends_doctor_attendance_push_via_b24_handler(
         assert tick["push"] == 1
         assert tick["cleanup"] == 0
         assert _attempt_row(clinic, device, event_id) == (1, "SENT", "NAME_ONLY")
-        assert connected == [("8.8.8.8", 443)] and len(written) == 1
+        wire.assert_complete()
+        assert connected == [("8.8.8.8", 443)] and len(requests) == 1
         # The committed terminal attempt leaves no due work for a later tick.
         assert scheduler.run_tick(_worker_config(clinic))["push"] == 0
-        assert len(written) == 1
+        wire.assert_complete()
+        assert len(requests) == 1 and connected == [("8.8.8.8", 443)]
     finally:
         scheduler.close()
 
@@ -481,29 +527,16 @@ if stop_event:
             os.kill(os.getpid(), signal.SIGSTOP)
 
 if handoff_path:
-    wire, _, _, wrap_tls, context_class = _wire_module()
-    original_socket = wire.socket
-
-    def socket_with_witness(*args):
-        connection = original_socket(*args)
-        original_send = connection.sendall
-
-        def send(data):
-            original_send(data)
-            # Persist only a handoff count, never encrypted or clear payload bytes.
-            with open(handoff_path, 'ab') as witness:
-                witness.write(b'x')
-
-        connection.sendall = send
-        return connection
-
-    wire.socket = socket_with_witness
+    wire, _, _, wrap_tls, context_class = _wire_module(handoff=Path(handoff_path))
     webpush.socket = wire
     context_class.wrap_socket = wrap_tls
 
 scheduler = jobs.WorkerScheduler()
 try:
-    print(json.dumps(scheduler.run_tick()), flush=True)
+    tick = scheduler.run_tick()
+    if handoff_path:
+        wire.assert_complete()
+    print(json.dumps(tick), flush=True)
 finally:
     scheduler.close()
 """
