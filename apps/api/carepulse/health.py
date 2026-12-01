@@ -24,7 +24,7 @@ from carepulse.config import (
 from carepulse.db import create_db_engine, transaction
 
 PROBE_DEADLINE_SECONDS = 4
-COMPATIBLE_REVISION = "0085_b27_cleanup_recovery"
+COMPATIBLE_REVISION = "0086_b27_preflight_discovery"
 router = APIRouter()
 
 

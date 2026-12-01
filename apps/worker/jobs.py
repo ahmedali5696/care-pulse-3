@@ -27,7 +27,7 @@ from carepulse.config import (
     worker_push_settings,
 )
 from carepulse.db import create_db_engine
-from carepulse.files.cleanup import CleanupTarget, cleanup_generation
+from carepulse.files.cleanup import CleanupTarget, cleanup_generation, cleanup_preflight
 from carepulse.identity.contracts import ContractError
 from carepulse.notifications.devices import PostgresPushAttemptStore
 from carepulse.notifications.outbox import (
@@ -100,6 +100,31 @@ def enumerate_cleanup_targets(
         ).all()
     return [
         CleanupTarget(row[0], row[1], row[2], int(row[3]), row[4] or uuid4())
+        for row in rows
+    ]
+
+
+def enumerate_preflight_targets(
+    engine: Engine, after: tuple[UUID, UUID] | None, limit: int
+) -> list[tuple[CleanupTarget, UUID]]:
+    """Discover exact preflight attempts, including their durable claimant."""
+    if type(limit) is not int or not 1 <= limit <= 1000:
+        raise ValueError("Invalid preflight cleanup discovery limit")
+    after_tenant, after_attempt = after if after is not None else (None, None)
+    with engine.begin() as connection:
+        rows = connection.execute(
+            text("""
+                SELECT organization_id, owner_kind, owner_id, generation, attempt_id, claimant_id
+                FROM public.f01_b27_preflight_selections(:after_tenant, :after_attempt, :limit)
+            """),
+            {
+                "after_tenant": after_tenant,
+                "after_attempt": after_attempt,
+                "limit": limit,
+            },
+        ).all()
+    return [
+        (CleanupTarget(row[0], row[1], row[2], int(row[3]), row[5] or uuid4()), row[4])
         for row in rows
     ]
 
@@ -214,6 +239,7 @@ class WorkerScheduler:
         self._notification_after: UUID | None = None
         self._cutoff_after: tuple[UUID, date] | None = None
         self._cleanup_after: tuple[UUID, UUID] | None = None
+        self._preflight_after: tuple[UUID, UUID] | None = None
         self._push_after: tuple[UUID, UUID] | None = None
 
     def _ensure_engine(self, config: ServiceConfig) -> Engine:
@@ -336,6 +362,46 @@ class WorkerScheduler:
             self._cleanup_after = None
         return disposed
 
+    def _run_preflight_cleanup(
+        self,
+        engine: Engine,
+        config: ServiceConfig,
+        on_heartbeat: Callable[[], None] | None,
+    ) -> int:
+        try:
+            settings = worker_cleanup_settings(config)
+        except ConfigError:
+            return 0
+        if not settings.disposal_enabled or self.shutdown_event.is_set():
+            return 0
+        targets = enumerate_preflight_targets(
+            engine, self._preflight_after, settings.batch_limit
+        )
+        if not targets and self._preflight_after is not None:
+            self._preflight_after = None
+            targets = enumerate_preflight_targets(engine, None, settings.batch_limit)
+        runtime = FileRuntimeSettings(
+            settings.root,
+            settings.lease_seconds,
+            settings.scan_timeout_seconds,
+            settings.disposal_enabled,
+        )
+        disposed = 0
+        for target, attempt_id in targets:
+            if self.shutdown_event.is_set():
+                break
+            self._preflight_after = (target.organization_id, attempt_id)
+            try:
+                cleanup_preflight(engine, runtime, target, attempt_id)
+            except ContractError:
+                continue
+            disposed += 1
+            if on_heartbeat is not None:
+                on_heartbeat()
+        if len(targets) < settings.batch_limit and not self.shutdown_event.is_set():
+            self._preflight_after = None
+        return disposed
+
     def _run_push(
         self,
         engine: Engine,
@@ -432,6 +498,10 @@ class WorkerScheduler:
             cleanup = self._run_cleanup(engine, active_config, on_heartbeat)
         except SQLAlchemyError:
             _LOG.warning("Worker cleanup tick unavailable")
+        try:
+            cleanup += self._run_preflight_cleanup(engine, active_config, on_heartbeat)
+        except SQLAlchemyError:
+            _LOG.warning("Worker preflight cleanup tick unavailable")
         try:
             push = self._run_push(engine, active_config, on_heartbeat)
         except SQLAlchemyError:

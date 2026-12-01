@@ -21,7 +21,7 @@ from test_w3_visits import visit_request
 from test_w4_file_migration import _bootstrap_roles
 from test_w4_file_migration import role_engine as role_engine  # noqa: PLC0414
 
-HEAD = "0085_b27_cleanup_recovery"
+HEAD = "0086_b27_preflight_discovery"
 METRICS_HEAD = "0083_b26_metrics"
 PUSH_HEAD = "0082_b24_push"
 ARCHIVE_HEAD = "0081_b05_patient_archive"
@@ -522,7 +522,8 @@ def _assert_worker_successors(migration, scripts, before, retained):
     assert added.keys() - old.keys() == {cleanup, push}
     assert all(added[name] == value for name, value in old.items())
 
-    target = scripts / "versions" / f"{HEAD}.py"
+    recovery_head = "0085_b27_cleanup_recovery"
+    target = scripts / "versions" / f"{recovery_head}.py"
     original = target.read_text(encoding="utf-8")
     marker = "\ndef downgrade() -> None:"
     assert original.count(marker) == 1
@@ -531,14 +532,14 @@ def _assert_worker_successors(migration, scripts, before, retained):
         encoding="utf-8",
     )
     with pytest.raises(DBAPIError) as rejected:
-        _upgrade(migration, HEAD, scripts)
+        _upgrade(migration, recovery_head, scripts)
     assert rejected.value.orig.sqlstate == "22012"
     with migration.connect() as connection:
         assert _snapshot(connection) == discovery
         assert _retained_rows(connection) == retained
-    _upgrade(migration, HEAD)
+    _upgrade(migration, recovery_head)
     with migration.connect() as connection:
-        assert _version(connection) == [HEAD]
+        assert _version(connection) == [recovery_head]
         assert _retained_rows(connection) == retained
         recovered = _snapshot(connection)
         assert discovery[1:4] == recovered[1:4]
@@ -548,9 +549,38 @@ def _assert_worker_successors(migration, scripts, before, retained):
         assert [name for name in added if added[name] != new[name]] == [cleanup]
         assert new[cleanup][:-1] == added[cleanup][:-1]
         assert "claimant_id uuid" in new[cleanup][-1]
-    _upgrade(migration, HEAD)
+    _upgrade(migration, recovery_head)
     with migration.connect() as connection:
         assert _snapshot(connection) == recovered
+        assert _retained_rows(connection) == retained
+    target = scripts / "versions" / f"{HEAD}.py"
+    original = target.read_text(encoding="utf-8")
+    assert original.count(marker) == 1
+    target.write_text(
+        original.replace(marker, '\n    op.execute("SELECT 1 / 0")\n' + marker),
+        encoding="utf-8",
+    )
+    with pytest.raises(DBAPIError) as rejected:
+        _upgrade(migration, HEAD, scripts)
+    assert rejected.value.orig.sqlstate == "22012"
+    with migration.connect() as connection:
+        assert _snapshot(connection) == recovered
+        assert _retained_rows(connection) == retained
+    _upgrade(migration, HEAD)
+    with migration.connect() as connection:
+        assert _version(connection) == [HEAD]
+        assert _retained_rows(connection) == retained
+        preflight = _snapshot(connection)
+        assert recovered[1:4] == preflight[1:4]
+        assert recovered[5:] == preflight[5:]
+        final = functions(preflight)
+        assert final.keys() - new.keys() == {
+            "f01_b27_preflight_selections(uuid,uuid,integer)"
+        }
+        assert all(final[name] == value for name, value in new.items())
+    _upgrade(migration, HEAD)
+    with migration.connect() as connection:
+        assert _snapshot(connection) == preflight
         assert _retained_rows(connection) == retained
 
 

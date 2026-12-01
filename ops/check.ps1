@@ -116,7 +116,7 @@ images = re.findall(r'^\s*(?:FROM|image:)\s+(\S+)', Path('compose.yaml').read_te
 require(images == ['postgres:17.11-bookworm@sha256:858bb5e98eed02eb8cafbcdc007f9a65d1b613972028944a8ec2133ccaf80d27','axllent/mailpit:v1.31.6@sha256:23fe39e81bde596a918000b3135c0f85dc8bb4c9ea6be274b051143f3e300387','clamav/clamav:1.5.4-debian13-slim@sha256:d7ede3cefeaf3b8a72ebcdee849d13f504bbca3f3b3cfade5bc7b6ee06a4f62c'], 'compose.yaml approved image references')
 # Fingerprint whole files so added commands cannot evade line-prefix checks.
 approved_bootstrap_files = {
-    '.github/workflows/foundation.yml': 'df7ded5a3a85618474aff2a807669b811523e499bcd258011f9bd93ab3e7ceb4',
+    '.github/workflows/foundation.yml': '8e32d655d27d056cefcc9ad8415ca3fcdc36b81740e6407e6c9ff18cb1f68b50',
     '.github/workflows/fast-feedback.yml': 'f1b2a9e798fc7e0d5477a61c852e6ee295d00d4bd685cb7f8f52ca802ba972e6',
     'compose.yaml': '3e2ec9c60cb7cb57d54f6364d870b6d8b19911a78727c79fe36aa838dd66c79c',
     'compose.compat.yaml': 'b5db3597e5b57d9cde63858cd66960950a37eca35b546619ee7e5fc962d8ddf2',
@@ -531,6 +531,7 @@ if [ "$1" = integration-diagnostic ]; then
     w4-push-persistence) focused_target='tests/integration/test_w4_push_persistence.py' ;;
     w4-metrics) focused_target='tests/integration/test_w4_metrics.py' ;;
     w4-backend-interactions) focused_target='tests/integration/test_w4_backend_interactions.py' ;;
+    w4-preflight-cleanup) focused_target='tests/integration/test_w4_preflight_cleanup.py' ;;
     w4-backend-security) focused_target='tests/integration/test_w4_backend_security.py' ;;
     w4-staff-acceptance) focused_target='tests/integration/test_w4_staff_acceptance.py' ;;
     *) echo 'FAIL unapproved PostgreSQL diagnostic selection'; exit 1 ;;
@@ -595,7 +596,7 @@ cleanup() {
         ordinary-stack) export CP_FOUNDATION_COVERAGE=current-head-stack ;;
         historical) export CP_FOUNDATION_COVERAGE=immutable-0040-selected-nodes-on-isolated-postgres ;;
       esac
-      export CP_FOUNDATION_CANDIDATE_SCHEMA=0085_b27_cleanup_recovery
+      export CP_FOUNDATION_CANDIDATE_SCHEMA=0086_b27_preflight_discovery
       export CP_FOUNDATION_HISTORICAL_SHA=6cf2973c07f6e0ef2d8040d1eb3c235fd1598df7
       export CP_FOUNDATION_HISTORICAL_SCHEMA=0040_t173_numeric_money
       export CP_FOUNDATION_VERIFIED_TESTS="$foundation_tests" CP_FOUNDATION_LANE="$foundation_lane"
@@ -744,7 +745,7 @@ if [ -n "$focused_target" ]; then
   case "$focused_target" in
     tests/integration/test_w3_cutoff_races.py) worker_fixture_args=(-v "$CP_WORKER_DB_PASSWORD_SOURCE_FILE:/run/secrets/worker_db_password:ro" -v "$CP_OPERATOR_SECRET_FILE:/run/secrets/operator_password:ro") ;;
     tests/integration/test_w3_migration.py) worker_fixture_args=(-v "$CP_DB_PASSWORD_FILE:/run/secrets/postgres_password:ro") ;;
-    tests/integration/test_w4_file_persistence.py|tests/integration/test_w4_file_migration.py|tests/integration/test_w4_file_races.py|tests/integration/test_w4_exports.py|tests/integration/test_w4_export_races.py|tests/integration/test_w4_notifications.py|tests/integration/test_w4_notification_races.py|tests/integration/test_w4_worker_races.py|tests/integration/test_w4_db_security.py|tests/integration/test_w4_db_migrations.py|tests/integration/test_w4_db_invariants.py|tests/integration/test_w4_db_lock_order.py|tests/integration/test_w4_push_persistence.py|tests/integration/test_w4_metrics.py|tests/integration/test_w4_backend_interactions.py|tests/integration/test_w4_backend_security.py|tests/integration/test_w4_staff_acceptance.py)
+    tests/integration/test_w4_file_persistence.py|tests/integration/test_w4_file_migration.py|tests/integration/test_w4_file_races.py|tests/integration/test_w4_exports.py|tests/integration/test_w4_export_races.py|tests/integration/test_w4_notifications.py|tests/integration/test_w4_notification_races.py|tests/integration/test_w4_worker_races.py|tests/integration/test_w4_db_security.py|tests/integration/test_w4_db_migrations.py|tests/integration/test_w4_db_invariants.py|tests/integration/test_w4_db_lock_order.py|tests/integration/test_w4_push_persistence.py|tests/integration/test_w4_metrics.py|tests/integration/test_w4_backend_interactions.py|tests/integration/test_w4_preflight_cleanup.py|tests/integration/test_w4_backend_security.py|tests/integration/test_w4_staff_acceptance.py)
       worker_fixture_args=(-v "$CP_DB_PASSWORD_FILE:/run/secrets/postgres_password:ro"
         -v "$CP_AUTH_DB_PASSWORD_SOURCE_FILE:/run/secrets/auth_db_password:ro"
         -v "$CP_OPERATOR_SECRET_FILE:/run/secrets/operator_password:ro"
@@ -1060,7 +1061,7 @@ fi
 upgrade_head
 seed_identity_policy
 if [ "$foundation_full" = true ]; then
-  if ! test "$(docker compose exec -T db psql --no-psqlrc -At -U carepulse_bootstrap -d carepulse -c 'SELECT version_num FROM public.alembic_version')" = 0085_b27_cleanup_recovery; then
+  if ! test "$(docker compose exec -T db psql --no-psqlrc -At -U carepulse_bootstrap -d carepulse -c 'SELECT version_num FROM public.alembic_version')" = 0086_b27_preflight_discovery; then
     echo 'FAIL ordinary current schema verification'; exit 1
   fi
   echo 'PASS ordinary current schema verification'
@@ -1134,7 +1135,7 @@ if [ "$foundation_db_lane" = true ] || { [ "$foundation_lane" = standard ] && [ 
   if [ "$foundation_db_lane" = true ]; then
     w4_suites="$(python3 -c 'from ops.foundation_inventory import REPORT_COUNTS; import sys; print(" ".join(name for name in REPORT_COUNTS[sys.argv[1]] if name.startswith("w4_")))' "$foundation_lane")"
   else
-    w4_suites='w4_backend_interactions w4_backend_security w4_staff_acceptance w4_file_persistence w4_file_migration w4_file_races w4_exports w4_export_races w4_notifications w4_notification_races w4_worker_races w4_db_security w4_db_migrations w4_db_invariants w4_db_lock_order w4_push_persistence w4_metrics'
+    w4_suites='w4_preflight_cleanup w4_backend_interactions w4_backend_security w4_staff_acceptance w4_file_persistence w4_file_migration w4_file_races w4_exports w4_export_races w4_notifications w4_notification_races w4_worker_races w4_db_security w4_db_migrations w4_db_invariants w4_db_lock_order w4_push_persistence w4_metrics'
   fi
   for suite in $w4_suites; do
     docker compose --profile test run --rm --no-deps "${identity_fixture_args[@]}" \

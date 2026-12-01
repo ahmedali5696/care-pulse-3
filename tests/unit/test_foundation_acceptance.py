@@ -177,6 +177,7 @@ def test_wave4_ampersand_ref_retains_exact_workflow_identity(env):
         "w4-push-persistence",
         "w4-metrics",
         "w4-backend-interactions",
+        "w4-preflight-cleanup",
         "w4-backend-security",
         "w4-staff-acceptance",
     ],
@@ -551,13 +552,13 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
     core = inventory.REPORT_COUNTS["ordinary-db-core"]
     clinical = inventory.REPORT_COUNTS["ordinary-db-clinical"]
     assert not core.keys() & clinical.keys()
-    assert (sum(core.values()), sum(clinical.values())) == (520, 363)
-    assert (len(core), len(clinical)) == (16, 29)
+    assert (sum(core.values()), sum(clinical.values())) == (520, 373)
+    assert (len(core), len(clinical)) == (16, 30)
     assert list(clinical)[:2] == ["w3_boundary_security", "w3_queue_scope"]
     db = core | clinical
     stack = inventory.REPORT_COUNTS["ordinary-stack"]
-    assert (sum(db.values()), sum(stack.values())) == (883, 661)
-    assert (len(db), len(stack)) == (45, 47)
+    assert (sum(db.values()), sum(stack.values())) == (893, 661)
+    assert (len(db), len(stack)) == (46, 47)
     assert db["w3_intake"] == 10
     assert (db["w3_queue_policy"], db["w3_placement_races"]) == (11, 4)
     assert (db["w3_visits"], db["w3_visit_races"], stack["w3_visit_bff"]) == (11, 10, 1)
@@ -627,9 +628,10 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
         stack["w4_metrics_bff"],
         stack["w4_metrics_missing_bound"],
     ) == (3, 3, 1)
-    assert sum(len(counts) for counts in inventory.REPORT_COUNTS.values()) == 99
+    assert clinical["w4_preflight_cleanup"] == 10
+    assert sum(len(counts) for counts in inventory.REPORT_COUNTS.values()) == 100
     assert (
-        sum(sum(counts.values()) for counts in inventory.REPORT_COUNTS.values()) == 1762
+        sum(sum(counts.values()) for counts in inventory.REPORT_COUNTS.values()) == 1772
     )
     assert not db.keys() & stack.keys()
     assert not (

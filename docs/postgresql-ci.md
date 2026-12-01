@@ -68,6 +68,7 @@ Dispatch **Foundation** on the candidate branch with `postgres_diagnostic` set t
 | `w4-push-persistence` | `test_w4_push_persistence.py` |
 | `w4-metrics` | `test_w4_metrics.py` |
 | `w4-backend-interactions` | `test_w4_backend_interactions.py` (real worker subprocesses, private test root and controlled push transport) |
+| `w4-preflight-cleanup` | `test_w4_preflight_cleanup.py` (attempt-specific worker discovery, process interruption/restart and ordered redemption races) |
 | `w4-backend-security` | `test_w4_backend_security.py` |
 | `w4-staff-acceptance` | `test_w4_staff_acceptance.py` |
 
