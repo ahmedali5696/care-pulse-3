@@ -378,6 +378,8 @@ def test_f01_populated_0040_cutover_preserves_history_and_rolls_back_each_correc
             "0081_b05_patient_archive",
             "0082_b24_push",
             "0083_b26_metrics",
+            "0084_b27_worker_integrations",
+            "0085_b27_cleanup_recovery",
         ]
         assert any(row["disposition"] == "ACTIVE" for row in retained["queue_entries"])
         for revision in revisions:
@@ -537,6 +539,8 @@ def test_f01_populated_0040_cutover_preserves_history_and_rolls_back_each_correc
                     "0081_b05_patient_archive",
                     "0082_b24_push",
                     "0083_b26_metrics",
+                    "0084_b27_worker_integrations",
+                    "0085_b27_cleanup_recovery",
                 ):
                     assert b25_constraints <= current_constraints
                 else:

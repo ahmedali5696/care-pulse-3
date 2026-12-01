@@ -21,7 +21,8 @@ from test_w3_visits import visit_request
 from test_w4_file_migration import _bootstrap_roles
 from test_w4_file_migration import role_engine as role_engine  # noqa: PLC0414
 
-HEAD = "0083_b26_metrics"
+HEAD = "0085_b27_cleanup_recovery"
+METRICS_HEAD = "0083_b26_metrics"
 PUSH_HEAD = "0082_b24_push"
 ARCHIVE_HEAD = "0081_b05_patient_archive"
 NOTIFICATION_HEAD = "0080_b25_notification_due"
@@ -474,6 +475,53 @@ def _assert_push_successor(migration, scripts, before, retained):
 
 
 def _assert_metrics_successor(migration, scripts, before, retained):
+    target = scripts / "versions" / f"{METRICS_HEAD}.py"
+    original = target.read_text(encoding="utf-8")
+    marker = "\ndef downgrade() -> None:"
+    assert original.count(marker) == 1
+    target.write_text(
+        original.replace(marker, '\n    op.execute("SELECT 1 / 0")\n' + marker),
+        encoding="utf-8",
+    )
+    with pytest.raises(DBAPIError) as rejected:
+        _upgrade(migration, METRICS_HEAD, scripts)
+    assert rejected.value.orig.sqlstate == "22012"
+    with migration.connect() as connection:
+        assert _snapshot(connection) == before
+        assert _retained_rows(connection) == retained
+    _upgrade(migration, METRICS_HEAD)
+    with migration.connect() as connection:
+        assert _version(connection) == [METRICS_HEAD]
+        assert _retained_rows(connection) == retained
+        _assert_current_indexes(connection)
+        upgraded = _snapshot(connection)
+        _assert_metrics_catalog(before, upgraded)
+    _upgrade(migration, METRICS_HEAD)
+    with migration.connect() as connection:
+        assert _snapshot(connection) == upgraded
+        assert _retained_rows(connection) == retained
+    _assert_worker_successors(migration, scripts, upgraded, retained)
+
+
+def _assert_worker_successors(migration, scripts, before, retained):
+    discovery_head = "0084_b27_worker_integrations"
+    _upgrade(migration, discovery_head)
+    with migration.connect() as connection:
+        discovery = _snapshot(connection)
+        assert _retained_rows(connection) == retained
+    cleanup = "f01_b27_cleanup_selections(uuid,uuid,integer,integer)"
+    push = "f01_b27_push_selections(uuid,uuid,integer)"
+
+    # Function identity output includes spaces between argument types.
+    def functions(snapshot):
+        return {row[0].replace(" ", ""): row[1:] for row in snapshot[4]}
+
+    assert before[1:4] == discovery[1:4]
+    assert before[5:] == discovery[5:]
+    old, added = functions(before), functions(discovery)
+    assert added.keys() - old.keys() == {cleanup, push}
+    assert all(added[name] == value for name, value in old.items())
+
     target = scripts / "versions" / f"{HEAD}.py"
     original = target.read_text(encoding="utf-8")
     marker = "\ndef downgrade() -> None:"
@@ -486,18 +534,23 @@ def _assert_metrics_successor(migration, scripts, before, retained):
         _upgrade(migration, HEAD, scripts)
     assert rejected.value.orig.sqlstate == "22012"
     with migration.connect() as connection:
-        assert _snapshot(connection) == before
+        assert _snapshot(connection) == discovery
         assert _retained_rows(connection) == retained
     _upgrade(migration, HEAD)
     with migration.connect() as connection:
         assert _version(connection) == [HEAD]
         assert _retained_rows(connection) == retained
-        _assert_current_indexes(connection)
-        upgraded = _snapshot(connection)
-        _assert_metrics_catalog(before, upgraded)
+        recovered = _snapshot(connection)
+        assert discovery[1:4] == recovered[1:4]
+        assert discovery[5:] == recovered[5:]
+        new = functions(recovered)
+        assert new.keys() == added.keys()
+        assert [name for name in added if added[name] != new[name]] == [cleanup]
+        assert new[cleanup][:-1] == added[cleanup][:-1]
+        assert "claimant_id uuid" in new[cleanup][-1]
     _upgrade(migration, HEAD)
     with migration.connect() as connection:
-        assert _snapshot(connection) == upgraded
+        assert _snapshot(connection) == recovered
         assert _retained_rows(connection) == retained
 
 

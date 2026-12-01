@@ -76,6 +76,9 @@ on:
           - w4-db-lock-order
           - w4-push-persistence
           - w4-metrics
+          - w4-backend-interactions
+          - w4-backend-security
+          - w4-staff-acceptance
           - compat-us1
           - compat-us2
           - compat-us3

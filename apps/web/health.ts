@@ -18,7 +18,7 @@ async function databaseReady(config: WebConfig): Promise<boolean> {
       "SELECT version_num FROM public.alembic_version",
     );
     completed = true;
-    return revision.rows.length === 1 && revision.rows[0].version_num === "0084_b27_worker_integrations";
+    return revision.rows.length === 1 && revision.rows[0].version_num === "0085_b27_cleanup_recovery";
   } catch {
     return false;
   } finally {

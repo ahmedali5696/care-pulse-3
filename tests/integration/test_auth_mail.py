@@ -270,4 +270,4 @@ def test_denied_routes_preserve_current_persistence_boundary():
         }
         assert connection.execute(
             "SELECT version_num FROM public.alembic_version"
-        ).fetchall() == [("0083_b26_metrics",)]
+        ).fetchall() == [("0085_b27_cleanup_recovery",)]

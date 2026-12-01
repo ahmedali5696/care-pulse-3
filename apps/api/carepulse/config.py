@@ -169,7 +169,7 @@ class WorkerPushSettings:
     lease_seconds: int
     max_attempts: int
     retry_seconds: int
-    private_key_path: Path
+    private_key_pem: bytes
     subject: str
     transport_timeout_seconds: int
     transport_ttl_seconds: int
@@ -283,15 +283,14 @@ def worker_push_settings(config: ServiceConfig) -> WorkerPushSettings:
     """
     if config.db_user != "carepulse_worker":
         raise ConfigError("Invalid worker runtime identity")
-    private_key_path = Path(_required_path("CP_PUSH_VAPID_PRIVATE_KEY_FILE"))
-    if not private_key_path.is_absolute() or ".." in private_key_path.parts:
-        raise ConfigError("Invalid CP_PUSH_VAPID_PRIVATE_KEY_FILE")
     return WorkerPushSettings(
         batch_limit=_positive_bounded("CP_WORKER_PUSH_BATCH_LIMIT", maximum=1000),
         lease_seconds=_positive_bounded("CP_WORKER_PUSH_LEASE_SECONDS", maximum=86_400),
         max_attempts=_positive_bounded("CP_WORKER_PUSH_MAX_ATTEMPTS", maximum=100),
         retry_seconds=_positive_bounded("CP_WORKER_PUSH_RETRY_SECONDS", maximum=86_400),
-        private_key_path=private_key_path,
+        private_key_pem=_read_file(
+            "CP_PUSH_VAPID_PRIVATE_KEY_FILE", max_bytes=_MAX_SECRET_BYTES
+        ).encode(),
         subject=_required("CP_PUSH_VAPID_SUBJECT"),
         transport_timeout_seconds=_positive_bounded(
             "CP_PUSH_TRANSPORT_TIMEOUT_SECONDS", maximum=300
@@ -320,14 +319,15 @@ def validate_worker_readiness_config(config: ServiceConfig) -> None:
         worker_notification_settings(config)
     if os.environ.get("CP_WORKER_CUTOFF_BATCH_LIMIT", "") != "":
         worker_cutoff_settings(config)
-    cleanup_keys = ("CP_WORKER_CLEANUP_BATCH_LIMIT", "CP_FILE_LEASE_SECONDS")
-    if any(os.environ.get(key, "") != "" for key in cleanup_keys):
+    if os.environ.get("CP_WORKER_CLEANUP_BATCH_LIMIT", "") != "":
         worker_cleanup_settings(config)
     push_keys = (
         "CP_WORKER_PUSH_BATCH_LIMIT",
         "CP_WORKER_PUSH_LEASE_SECONDS",
         "CP_WORKER_PUSH_MAX_ATTEMPTS",
         "CP_WORKER_PUSH_RETRY_SECONDS",
+        "CP_PUSH_VAPID_PRIVATE_KEY_FILE",
+        "CP_PUSH_VAPID_SUBJECT",
         "CP_PUSH_TRANSPORT_TIMEOUT_SECONDS",
         "CP_PUSH_TTL_SECONDS",
         "CP_PUSH_VAPID_EXPIRY_SECONDS",

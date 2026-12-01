@@ -77,8 +77,8 @@ def enumerate_due_cutoffs(
 
 def enumerate_cleanup_targets(
     engine: Engine, after: tuple[UUID, UUID] | None, cutoff_seconds: int, limit: int
-) -> list[tuple[UUID, str, UUID, int]]:
-    """Return bounded abandoned (tenant, kind, owner, generation) export candidates."""
+) -> list[CleanupTarget]:
+    """Discover eligible generations and resume the exact durable cleanup claimant."""
     if type(cutoff_seconds) is not int or not 1 <= cutoff_seconds <= 86_400:
         raise ValueError("Invalid cleanup discovery cutoff")
     if type(limit) is not int or not 1 <= limit <= 1000:
@@ -87,7 +87,7 @@ def enumerate_cleanup_targets(
     with engine.begin() as connection:
         rows = connection.execute(
             text("""
-                SELECT organization_id, owner_kind, owner_id, generation
+                SELECT organization_id, owner_kind, owner_id, generation, claimant_id
                 FROM public.f01_b27_cleanup_selections(
                     :after_tenant, :after_owner, :cutoff_seconds, :limit)
             """),
@@ -98,7 +98,10 @@ def enumerate_cleanup_targets(
                 "limit": limit,
             },
         ).all()
-    return [(row[0], row[1], row[2], int(row[3])) for row in rows]
+    return [
+        CleanupTarget(row[0], row[1], row[2], int(row[3]), row[4] or uuid4())
+        for row in rows
+    ]
 
 
 def enumerate_push_targets(
@@ -121,11 +124,8 @@ def enumerate_push_targets(
 
 def _push_provider(settings: WorkerPushSettings) -> PinnedWebPushProvider:
     """Build the B-24 owner transport from the explicit synthetic VAPID configuration."""
-    private_key = settings.private_key_path.read_bytes()
-    if len(private_key) > 8_192:
-        raise ConfigError("Invalid CP_PUSH_VAPID_PRIVATE_KEY_FILE")
     return PinnedWebPushProvider(
-        private_key,
+        settings.private_key_pem,
         settings.subject,
         PushTransportPolicy(
             settings.transport_timeout_seconds,
@@ -310,10 +310,10 @@ class WorkerScheduler:
                 engine, None, settings.lease_seconds, settings.batch_limit
             )
         disposed = 0
-        for organization_id, owner_kind, owner_id, generation in targets:
+        for target in targets:
             if self.shutdown_event.is_set():
                 break
-            self._cleanup_after = (organization_id, owner_id)
+            self._cleanup_after = (target.organization_id, target.owner_id)
             # The B-21 owner keeps every eligibility and fencing rule; a denied
             # claim only marks this candidate not disposable in this tick.
             try:
@@ -325,9 +325,7 @@ class WorkerScheduler:
                         settings.scan_timeout_seconds,
                         settings.disposal_enabled,
                     ),
-                    CleanupTarget(
-                        organization_id, owner_kind, owner_id, generation, uuid4()
-                    ),
+                    target,
                 )
             except ContractError:
                 continue

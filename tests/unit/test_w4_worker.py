@@ -145,11 +145,54 @@ def test_partial_notification_and_mail_readiness_rules(
     loaded_mail = config.load_config("worker")
     with pytest.raises(config.ConfigError, match="CP_WORKER_MAIL_SOCKET_PATH"):
         config.validate_worker_readiness_config(loaded_mail)
-
     monkeypatch.setenv("CP_WORKER_MAIL_SOCKET_PATH", "relative/worker.sock")
     monkeypatch.setenv("CP_WORKER_MAIL_TIMEOUT_SECONDS", "2")
     with pytest.raises(config.ConfigError, match="CP_WORKER_MAIL_SOCKET_PATH"):
         config.validate_worker_readiness_config(loaded_mail)
+
+
+def test_combined_worker_policy_requires_explicit_capabilities_and_safe_key(
+    policy_path, monkeypatch, tmp_path
+):
+    loaded = config.load_config("worker")
+    # Existing file settings do not activate a new worker capability.
+    monkeypatch.setenv("CP_FILE_ROOT", str(tmp_path))
+    monkeypatch.setenv("CP_FILE_LEASE_SECONDS", "30")
+    monkeypatch.setenv("CP_FILE_SCAN_TIMEOUT_SECONDS", "5")
+    monkeypatch.setenv("CP_FILE_DISPOSAL_ENABLED", "true")
+    config.validate_worker_readiness_config(loaded)
+    with pytest.raises(config.ConfigError):
+        config.worker_cleanup_settings(loaded)
+    monkeypatch.setenv("CP_WORKER_CLEANUP_BATCH_LIMIT", "2")
+    assert config.worker_cleanup_settings(loaded).batch_limit == 2
+    monkeypatch.setenv("CP_PUSH_VAPID_SUBJECT", "mailto:synthetic@example.invalid")
+    with pytest.raises(config.ConfigError):
+        config.validate_worker_readiness_config(loaded)
+    monkeypatch.setenv("CP_WORKER_PUSH_BATCH_LIMIT", "2")
+    monkeypatch.setenv("CP_WORKER_PUSH_LEASE_SECONDS", "30")
+    monkeypatch.setenv("CP_WORKER_PUSH_MAX_ATTEMPTS", "2")
+    monkeypatch.setenv("CP_WORKER_PUSH_RETRY_SECONDS", "5")
+    monkeypatch.setenv("CP_PUSH_TRANSPORT_TIMEOUT_SECONDS", "2")
+    monkeypatch.setenv("CP_PUSH_TTL_SECONDS", "30")
+    monkeypatch.setenv("CP_PUSH_VAPID_EXPIRY_SECONDS", "30")
+    key_path = tmp_path / "vapid.pem"
+    monkeypatch.setenv("CP_PUSH_VAPID_PRIVATE_KEY_FILE", str(key_path))
+    with pytest.raises(config.ConfigError):
+        config.validate_worker_readiness_config(loaded)
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    pem = ec.generate_private_key(ec.SECP256R1()).private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    key_path.write_bytes(pem)
+    key_path.chmod(0o600)
+    config.validate_worker_readiness_config(loaded)
+    settings = config.worker_push_settings(loaded)
+    assert settings.private_key_pem == pem
+    assert "PRIVATE KEY" not in repr(settings)
+    assert jobs._push_provider(settings)
 
 
 @pytest.mark.parametrize(
