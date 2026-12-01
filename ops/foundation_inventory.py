@@ -346,8 +346,9 @@ def collect(lane: str, folder: Path) -> dict:
 
 
 def validate_evidence(lane: str, evidence: object) -> None:
-    """"Validate the sanitized evidence again at both seal and aggregate boundaries."""
+    """Validate the sanitized evidence again at both seal and aggregate boundaries."""
     _require(lane in REPORT_COUNTS)
+    expected = expected_evidence(lane)
     _require(
         type(evidence) is dict
         and set(evidence) == set(expected) | {"report_identity_sha256"}
