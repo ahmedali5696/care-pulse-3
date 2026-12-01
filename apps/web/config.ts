@@ -263,6 +263,12 @@ export function attachmentPolicy(policy: WebPolicy) {
   return { file, digest: filePolicyDigest(policy), timeoutMs: Number(timeout) * 1000 };
 }
 
+export function reportRangeLimit(name: "CP_REPORT_TRENDS_MAX_DAYS" | "CP_REPORT_THROUGHPUT_MAX_SECONDS"): number {
+  const span = required(name);
+  if (!/^[1-9][0-9]{0,8}$/.test(span)) invalid(name);
+  return integer(Number(span), name);
+}
+
 function privateIpv4(host: string): boolean {
   const parts = host.split(".");
   if (parts.length !== 4 || !parts.every((part) => /^\d+$/.test(part) && Number(part) <= 255)) return false;

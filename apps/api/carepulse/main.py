@@ -42,6 +42,7 @@ from carepulse.policies.schedule_routes import router as schedule_router
 from carepulse.policies.slots_routes import router as slots_router
 from carepulse.provisioning.routes import router as provisioning_router
 from carepulse.queue.routes import router as queue_router
+from carepulse.reporting.routes import router as reporting_router
 from carepulse.visits.clinical_contracts import signed_visit_patch_purpose
 from carepulse.visits.routes import router as visit_router
 
@@ -97,6 +98,7 @@ app.include_router(attachment_router)
 app.include_router(export_router)
 app.include_router(notification_router)
 app.include_router(push_router)
+app.include_router(reporting_router)
 app.add_exception_handler(ContractError, contract_exception_handler)
 app.add_exception_handler(
     RequestValidationError, lambda _request, _error: error_response(422)
@@ -129,6 +131,10 @@ app.add_exception_handler(
 app.add_middleware(
     ClosedServiceBoundary,
     routes={
+        ("GET", "/v1/metrics/dictionary"): "METRIC_DICTIONARY_READ",
+        ("GET", "/v1/dashboard"): "DASHBOARD_READ",
+        ("GET", "/v1/reports/trends"): "REPORT_TRENDS_READ",
+        ("GET", "/v1/reports/throughput"): "REPORT_THROUGHPUT_READ",
         ("GET", "/v1/events/stream"): "EVENT_STREAM_READ",
         ("GET", "/v1/events/snapshot"): "EVENT_SNAPSHOT_READ",
         ("GET", "/v1/notifications"): "NOTIFICATION_LIST",

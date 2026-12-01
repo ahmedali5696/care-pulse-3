@@ -175,6 +175,7 @@ def test_wave4_ampersand_ref_retains_exact_workflow_identity(env):
         "w4-db-invariants",
         "w4-db-lock-order",
         "w4-push-persistence",
+        "w4-metrics",
     ],
 )
 def test_wave3_diagnostic_remains_isolated_from_full_acceptance(env, diagnostic):
@@ -547,13 +548,13 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
     core = inventory.REPORT_COUNTS["ordinary-db-core"]
     clinical = inventory.REPORT_COUNTS["ordinary-db-clinical"]
     assert not core.keys() & clinical.keys()
-    assert (sum(core.values()), sum(clinical.values())) == (517, 335)
-    assert (len(core), len(clinical)) == (15, 26)
+    assert (sum(core.values()), sum(clinical.values())) == (520, 335)
+    assert (len(core), len(clinical)) == (16, 26)
     assert list(clinical)[:2] == ["w3_boundary_security", "w3_queue_scope"]
     db = core | clinical
     stack = inventory.REPORT_COUNTS["ordinary-stack"]
-    assert (sum(db.values()), sum(stack.values())) == (852, 651)
-    assert (len(db), len(stack)) == (41, 44)
+    assert (sum(db.values()), sum(stack.values())) == (855, 655)
+    assert (len(db), len(stack)) == (42, 46)
     assert db["w3_intake"] == 10
     assert (db["w3_queue_policy"], db["w3_placement_races"]) == (11, 4)
     assert (db["w3_visits"], db["w3_visit_races"], stack["w3_visit_bff"]) == (11, 10, 1)
@@ -612,9 +613,14 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
         core["w4_db_lock_order"],
     ) == (2, 5, 8, 12)
     assert (clinical["w4_push_persistence"], stack["w4_push"]) == (21, 3)
-    assert sum(len(counts) for counts in inventory.REPORT_COUNTS.values()) == 92
     assert (
-        sum(sum(counts.values()) for counts in inventory.REPORT_COUNTS.values()) == 1721
+        core["w4_metrics"],
+        stack["w4_metrics_bff"],
+        stack["w4_metrics_missing_bound"],
+    ) == (3, 3, 1)
+    assert sum(len(counts) for counts in inventory.REPORT_COUNTS.values()) == 95
+    assert (
+        sum(sum(counts.values()) for counts in inventory.REPORT_COUNTS.values()) == 1728
     )
     assert not db.keys() & stack.keys()
     assert not (

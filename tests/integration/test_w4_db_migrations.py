@@ -21,7 +21,8 @@ from test_w3_visits import visit_request
 from test_w4_file_migration import _bootstrap_roles
 from test_w4_file_migration import role_engine as role_engine  # noqa: PLC0414
 
-HEAD = "0082_b24_push"
+HEAD = "0083_b26_metrics"
+PUSH_HEAD = "0082_b24_push"
 ARCHIVE_HEAD = "0081_b05_patient_archive"
 NOTIFICATION_HEAD = "0080_b25_notification_due"
 PREDECESSOR = "0079_b25_worker"
@@ -411,7 +412,7 @@ def _assert_archive_successor(migration, scripts, before, retained):
 
 
 def _assert_push_successor(migration, scripts, before, retained):
-    target = scripts / "versions" / f"{HEAD}.py"
+    target = scripts / "versions" / f"{PUSH_HEAD}.py"
     original = target.read_text(encoding="utf-8")
     marker = "\ndef downgrade() -> None:"
     assert original.count(marker) == 1
@@ -420,14 +421,14 @@ def _assert_push_successor(migration, scripts, before, retained):
         encoding="utf-8",
     )
     with pytest.raises(DBAPIError) as rejected:
-        _upgrade(migration, HEAD, scripts)
+        _upgrade(migration, PUSH_HEAD, scripts)
     assert rejected.value.orig.sqlstate == "22012"
     with migration.connect() as connection:
         assert _snapshot(connection) == before
         assert _retained_rows(connection) == retained
-    _upgrade(migration, HEAD)
+    _upgrade(migration, PUSH_HEAD)
     with migration.connect() as connection:
-        assert _version(connection) == [HEAD]
+        assert _version(connection) == [PUSH_HEAD]
         assert _retained_rows(connection) == retained
         assert connection.scalar(text("SELECT count(*) FROM public.push_attempts")) == 0
         assert (
@@ -465,10 +466,83 @@ def _assert_push_successor(migration, scripts, before, retained):
         assert [
             name for name in old_private if old_private[name] != new_private[name]
         ] == ["route_purpose"]
+    _upgrade(migration, PUSH_HEAD)
+    with migration.connect() as connection:
+        assert _snapshot(connection) == upgraded
+        assert _retained_rows(connection) == retained
+    _assert_metrics_successor(migration, scripts, upgraded, retained)
+
+
+def _assert_metrics_successor(migration, scripts, before, retained):
+    target = scripts / "versions" / f"{HEAD}.py"
+    original = target.read_text(encoding="utf-8")
+    marker = "\ndef downgrade() -> None:"
+    assert original.count(marker) == 1
+    target.write_text(
+        original.replace(marker, '\n    op.execute("SELECT 1 / 0")\n' + marker),
+        encoding="utf-8",
+    )
+    with pytest.raises(DBAPIError) as rejected:
+        _upgrade(migration, HEAD, scripts)
+    assert rejected.value.orig.sqlstate == "22012"
+    with migration.connect() as connection:
+        assert _snapshot(connection) == before
+        assert _retained_rows(connection) == retained
+    _upgrade(migration, HEAD)
+    with migration.connect() as connection:
+        assert _version(connection) == [HEAD]
+        assert _retained_rows(connection) == retained
+        _assert_current_indexes(connection)
+        upgraded = _snapshot(connection)
+        _assert_metrics_catalog(before, upgraded)
     _upgrade(migration, HEAD)
     with migration.connect() as connection:
         assert _snapshot(connection) == upgraded
         assert _retained_rows(connection) == retained
+
+
+def _assert_metrics_catalog(before, after):
+    for index in (1, 2, 3, 5, 8, 10):
+        assert before[index] == after[index]
+    assert before[11:] == after[11:]
+    for index, expected in (
+        (6, {"report_trends_max_days", "report_throughput_max_seconds"}),
+        (
+            9,
+            {
+                "policy_report_trends_max_days_check",
+                "policy_report_throughput_max_seconds_check",
+            },
+        ),
+    ):
+        assert set(before[index]) <= set(after[index])
+        name_index = 1 if index == 6 else 2
+        assert {
+            row[name_index] for row in set(after[index]) - set(before[index])
+        } == expected
+    old_public = {row[0]: row[1:] for row in before[4]}
+    new_public = {row[0]: row[1:] for row in after[4]}
+    assert old_public.keys() <= new_public.keys()
+    assert new_public.keys() - old_public.keys() == {
+        "f01_register_proof_before_b26(bytea,text,bytea,bytea)",
+        "f01_b26_scope()",
+        "b26_bucket(date,text)",
+        "f01_b26_report()",
+    }
+    assert [key for key in old_public if old_public[key] != new_public[key]] == [
+        "f01_register_proof(bytea,text,bytea,bytea)"
+    ]
+    old_private = {row[0]: row[1:] for row in before[7]}
+    new_private = {row[0]: row[1:] for row in after[7]}
+    assert old_private.keys() <= new_private.keys()
+    assert new_private.keys() - old_private.keys() == {
+        "b26_date",
+        "b26_instant",
+        "b26_selectors",
+    }
+    assert [key for key in old_private if old_private[key] != new_private[key]] == [
+        "route_purpose"
+    ]
 
 
 def _assert_archive_catalog(before, after):

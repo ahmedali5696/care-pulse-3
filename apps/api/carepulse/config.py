@@ -163,6 +163,15 @@ def _positive_bounded(
     return value
 
 
+def report_range_limit(purpose: str) -> int:
+    """Only the affected reporting route requires its explicit range policy."""
+    name = {
+        "REPORT_TRENDS_READ": "CP_REPORT_TRENDS_MAX_DAYS",
+        "REPORT_THROUGHPUT_READ": "CP_REPORT_THROUGHPUT_MAX_SECONDS",
+    }[purpose]
+    return _positive_bounded(name)
+
+
 def worker_tick_seconds(config: ServiceConfig) -> int | None:
     if config.db_user != "carepulse_worker":
         raise ConfigError("Invalid worker runtime identity")

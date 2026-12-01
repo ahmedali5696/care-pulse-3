@@ -116,9 +116,9 @@ images = re.findall(r'^\s*(?:FROM|image:)\s+(\S+)', Path('compose.yaml').read_te
 require(images == ['postgres:17.11-bookworm@sha256:858bb5e98eed02eb8cafbcdc007f9a65d1b613972028944a8ec2133ccaf80d27','axllent/mailpit:v1.31.6@sha256:23fe39e81bde596a918000b3135c0f85dc8bb4c9ea6be274b051143f3e300387','clamav/clamav:1.5.4-debian13-slim@sha256:d7ede3cefeaf3b8a72ebcdee849d13f504bbca3f3b3cfade5bc7b6ee06a4f62c'], 'compose.yaml approved image references')
 # Fingerprint whole files so added commands cannot evade line-prefix checks.
 approved_bootstrap_files = {
-    '.github/workflows/foundation.yml': '9302f42caaebad3fd0911d96e0428d8baadb701384f7895afba70122e4deb57f',
+    '.github/workflows/foundation.yml': 'dba55b16ec749bda7b13b13e731b507ee7e79581437b9687d5a312f0054f35d0',
     '.github/workflows/fast-feedback.yml': 'f1b2a9e798fc7e0d5477a61c852e6ee295d00d4bd685cb7f8f52ca802ba972e6',
-    'compose.yaml': '665c010860fdb5b0d4786e336cdaba041baa97208c0c4806f0f88ecb62677770',
+    'compose.yaml': '0fde53865e9c041b52f6061ed5457b84c23be13afb90c87a91aa083258ce54f3',
     'compose.compat.yaml': 'b5db3597e5b57d9cde63858cd66960950a37eca35b546619ee7e5fc962d8ddf2',
     'apps/api/Dockerfile': '1e782f9700542f818118533747af0eaf7645e5da9bc49e92bc0d288225849d38',
     'apps/web/Dockerfile': 'f4c68d5acdb939573661e8d79b1e08c901fa54cf87993464942eedab8f8df93b',
@@ -212,12 +212,17 @@ expected_paths = {
     '/v1/events/stream', '/v1/events/snapshot', '/v1/notifications',
     '/v1/notifications/{notification_id}/read',
     '/v1/push/subscribe', '/v1/push/unsubscribe',
+    '/v1/metrics/dictionary', '/v1/dashboard', '/v1/reports/trends', '/v1/reports/throughput',
 }
 assert set(app.openapi()['paths']) == expected_paths
 assert app.openapi_url is None and len(app.user_middleware) == 1
 boundary = app.user_middleware[0]
 assert boundary.cls is ClosedServiceBoundary
 assert boundary.kwargs['routes'] == {
+    ('GET', '/v1/metrics/dictionary'): 'METRIC_DICTIONARY_READ',
+    ('GET', '/v1/dashboard'): 'DASHBOARD_READ',
+    ('GET', '/v1/reports/trends'): 'REPORT_TRENDS_READ',
+    ('GET', '/v1/reports/throughput'): 'REPORT_THROUGHPUT_READ',
     ('GET', '/v1/events/stream'): 'EVENT_STREAM_READ',
     ('GET', '/v1/events/snapshot'): 'EVENT_SNAPSHOT_READ',
     ('GET', '/v1/notifications'): 'NOTIFICATION_LIST',
@@ -434,6 +439,9 @@ print('PASS approved signed Owner, Receptionist and recovery routes')
             foreach ($suite in @('tests/unit/test_w4_push.py', 'tests/integration/test_w4_push.py', 'tests/integration/test_w4_push_persistence.py')) {
                 if (-not (Test-Path -LiteralPath $suite -PathType Leaf)) { throw "Missing required B-24 verification: $suite" }
             }
+            foreach ($suite in @('tests/integration/test_w4_metrics.py', 'tests/integration/test_w4_metrics_bff.py')) {
+                if (-not (Test-Path -LiteralPath $suite -PathType Leaf)) { throw "Missing required B-26 verification: $suite" }
+            }
             # Linux CI retains the accepted Bash probes; PowerShell checks their exit immediately.
             $integration = @'
 set -euo pipefail
@@ -521,6 +529,7 @@ if [ "$1" = integration-diagnostic ]; then
     w4-db-invariants) focused_target='tests/integration/test_w4_db_invariants.py' ;;
     w4-db-lock-order) focused_target='tests/integration/test_w4_db_lock_order.py' ;;
     w4-push-persistence) focused_target='tests/integration/test_w4_push_persistence.py' ;;
+    w4-metrics) focused_target='tests/integration/test_w4_metrics.py' ;;
     *) echo 'FAIL unapproved PostgreSQL diagnostic selection'; exit 1 ;;
   esac
   printf 'Focused PostgreSQL diagnostic only: %s (SHA %s, project %s)\n' "$focused_target" "$GITHUB_SHA" "$CP_CI_PROJECT"
@@ -583,7 +592,7 @@ cleanup() {
         ordinary-stack) export CP_FOUNDATION_COVERAGE=current-head-stack ;;
         historical) export CP_FOUNDATION_COVERAGE=immutable-0040-selected-nodes-on-isolated-postgres ;;
       esac
-      export CP_FOUNDATION_CANDIDATE_SCHEMA=0082_b24_push
+      export CP_FOUNDATION_CANDIDATE_SCHEMA=0083_b26_metrics
       export CP_FOUNDATION_HISTORICAL_SHA=6cf2973c07f6e0ef2d8040d1eb3c235fd1598df7
       export CP_FOUNDATION_HISTORICAL_SCHEMA=0040_t173_numeric_money
       export CP_FOUNDATION_VERIFIED_TESTS="$foundation_tests" CP_FOUNDATION_LANE="$foundation_lane"
@@ -615,6 +624,8 @@ scan_tracked_source() {
     local code=$?; if [ "$code" -ne 1 ]; then echo 'FAIL tracked-source scan error'; exit 1; fi
   fi
 }
+# Synthetic fixture bounds, not production policy.
+export CP_REPORT_TRENDS_MAX_DAYS=400 CP_REPORT_THROUGHPUT_MAX_SECONDS=34560000
 docker compose --profile mail --profile scan --profile test --profile sender --profile operator config --quiet
 docker compose --profile mail --profile scan --profile test --profile sender --profile operator config --format json > "$private/compose.json"
 chmod 0444 "$private/compose.json"
@@ -696,7 +707,7 @@ seed_identity_policy() {
   export CP_F01_FRESHNESS="$(jq -er 'select(.profile == "synthetic") | .signed_request_freshness_seconds' tests/fixtures/foundation-policy.json)"
   export CP_F01_SKEW="$(jq -er 'select(.profile == "synthetic") | .signed_request_max_skew_seconds' tests/fixtures/foundation-policy.json)"
   export CP_F01_IDLE="$(jq -er 'select(.profile == "synthetic") | .session_idle_minutes' tests/fixtures/foundation-policy.json)"
-  docker compose exec -T -e CP_F01_SYNTHETIC_KEY -e CP_DB_IDENTITY_KEY_ID -e CP_F01_FRESHNESS -e CP_F01_SKEW -e CP_F01_IDLE \
+  docker compose exec -T -e CP_F01_SYNTHETIC_KEY -e CP_DB_IDENTITY_KEY_ID -e CP_F01_FRESHNESS -e CP_F01_SKEW -e CP_F01_IDLE -e CP_REPORT_TRENDS_MAX_DAYS -e CP_REPORT_THROUGHPUT_MAX_SECONDS \
     db psql --no-psqlrc -v VERBOSITY=sqlstate -U carepulse_bootstrap -d carepulse < db/f01-synthetic-bootstrap.sql > "$private/f01-bootstrap.log" 2>&1 || {
       unset CP_F01_SYNTHETIC_KEY CP_F01_FRESHNESS CP_F01_SKEW CP_F01_IDLE
       echo 'FAIL F-01 synthetic identity provisioning'; return 1;
@@ -730,7 +741,7 @@ if [ -n "$focused_target" ]; then
   case "$focused_target" in
     tests/integration/test_w3_cutoff_races.py) worker_fixture_args=(-v "$CP_WORKER_DB_PASSWORD_SOURCE_FILE:/run/secrets/worker_db_password:ro" -v "$CP_OPERATOR_SECRET_FILE:/run/secrets/operator_password:ro") ;;
     tests/integration/test_w3_migration.py) worker_fixture_args=(-v "$CP_DB_PASSWORD_FILE:/run/secrets/postgres_password:ro") ;;
-    tests/integration/test_w4_file_persistence.py|tests/integration/test_w4_file_migration.py|tests/integration/test_w4_file_races.py|tests/integration/test_w4_exports.py|tests/integration/test_w4_export_races.py|tests/integration/test_w4_notifications.py|tests/integration/test_w4_notification_races.py|tests/integration/test_w4_worker_races.py|tests/integration/test_w4_db_security.py|tests/integration/test_w4_db_migrations.py|tests/integration/test_w4_db_invariants.py|tests/integration/test_w4_db_lock_order.py|tests/integration/test_w4_push_persistence.py)
+    tests/integration/test_w4_file_persistence.py|tests/integration/test_w4_file_migration.py|tests/integration/test_w4_file_races.py|tests/integration/test_w4_exports.py|tests/integration/test_w4_export_races.py|tests/integration/test_w4_notifications.py|tests/integration/test_w4_notification_races.py|tests/integration/test_w4_worker_races.py|tests/integration/test_w4_db_security.py|tests/integration/test_w4_db_migrations.py|tests/integration/test_w4_db_invariants.py|tests/integration/test_w4_db_lock_order.py|tests/integration/test_w4_push_persistence.py|tests/integration/test_w4_metrics.py)
       worker_fixture_args=(-v "$CP_DB_PASSWORD_FILE:/run/secrets/postgres_password:ro"
         -v "$CP_AUTH_DB_PASSWORD_SOURCE_FILE:/run/secrets/auth_db_password:ro"
         -v "$CP_OPERATOR_SECRET_FILE:/run/secrets/operator_password:ro"
@@ -1045,7 +1056,7 @@ fi
 upgrade_head
 seed_identity_policy
 if [ "$foundation_full" = true ]; then
-  if ! test "$(docker compose exec -T db psql --no-psqlrc -At -U carepulse_bootstrap -d carepulse -c 'SELECT version_num FROM public.alembic_version')" = 0082_b24_push; then
+  if ! test "$(docker compose exec -T db psql --no-psqlrc -At -U carepulse_bootstrap -d carepulse -c 'SELECT version_num FROM public.alembic_version')" = 0083_b26_metrics; then
     echo 'FAIL ordinary current schema verification'; exit 1
   fi
   echo 'PASS ordinary current schema verification'
@@ -1119,7 +1130,7 @@ if [ "$foundation_db_lane" = true ] || { [ "$foundation_lane" = standard ] && [ 
   if [ "$foundation_db_lane" = true ]; then
     w4_suites="$(python3 -c 'from ops.foundation_inventory import REPORT_COUNTS; import sys; print(" ".join(name for name in REPORT_COUNTS[sys.argv[1]] if name.startswith("w4_")))' "$foundation_lane")"
   else
-    w4_suites='w4_file_persistence w4_file_migration w4_file_races w4_exports w4_export_races w4_notifications w4_notification_races w4_worker_races w4_db_security w4_db_migrations w4_db_invariants w4_db_lock_order w4_push_persistence'
+    w4_suites='w4_file_persistence w4_file_migration w4_file_races w4_exports w4_export_races w4_notifications w4_notification_races w4_worker_races w4_db_security w4_db_migrations w4_db_invariants w4_db_lock_order w4_push_persistence w4_metrics'
   fi
   for suite in $w4_suites; do
     docker compose --profile test run --rm --no-deps "${identity_fixture_args[@]}" \
@@ -1738,6 +1749,39 @@ YAML
     code=$?; if [ "$code" -ne 1 ]; then echo 'FAIL B-24 runtime-log scan error'; exit 1; fi
   fi
   docker compose -f compose.yaml -f "$private/b21-override.yaml" up -d --no-build --no-deps --force-recreate api
+  b21_ready
+  # B-26 uses the actual signed Web/API paths and database snapshot. Exercise
+  # independently missing Web and API bounds without changing DB policy.
+  docker compose --profile test run --rm --no-deps "${b23_fixture_args[@]}" \
+    test python -m pytest -q -ra --tb=short -p no:cacheprovider --junitxml=/tmp/foundation-results/w4_metrics_bff.xml tests/integration/test_w4_metrics_bff.py -k 'not missing_bound' | tee "$private/w4_metrics_bff.log"
+  b21_check_report w4_metrics_bff
+  docker compose logs --no-color web api > "$private/b26-runtime-logs"
+  if grep -aF -f "$private/canaries" "$private/b26-runtime-logs" "$private/w4_metrics_bff.log" "$private/foundation-results/w4_metrics_bff.xml" > /dev/null; then
+    echo 'FAIL synthetic key in B-26 logs/reports'; exit 1
+  else
+    code=$?; if [ "$code" -ne 1 ]; then echo 'FAIL B-26 runtime-log scan error'; exit 1; fi
+  fi
+  cat > "$private/b26-missing-bounds.yaml" <<'YAML'
+services:
+  web:
+    environment:
+      CP_REPORT_TRENDS_MAX_DAYS: ""
+  api:
+    environment:
+      CP_REPORT_THROUGHPUT_MAX_SECONDS: ""
+YAML
+  docker compose -f compose.yaml -f "$private/b21-override.yaml" -f "$private/b26-missing-bounds.yaml" up -d --no-build --no-deps --force-recreate api web
+  b21_ready
+  docker compose --profile test run --rm --no-deps "${b23_fixture_args[@]}" \
+    test python -m pytest -q -ra --tb=short -p no:cacheprovider --junitxml=/tmp/foundation-results/w4_metrics_missing_bound.xml tests/integration/test_w4_metrics_bff.py -k missing_bound | tee "$private/w4_metrics_missing_bound.log"
+  b21_check_report w4_metrics_missing_bound
+  docker compose logs --no-color web api > "$private/b26-missing-runtime-logs"
+  if grep -aF -f "$private/canaries" "$private/b26-missing-runtime-logs" "$private/w4_metrics_missing_bound.log" "$private/foundation-results/w4_metrics_missing_bound.xml" > /dev/null; then
+    echo 'FAIL synthetic key in B-26 missing-bound logs/reports'; exit 1
+  else
+    code=$?; if [ "$code" -ne 1 ]; then echo 'FAIL B-26 missing-bound runtime-log scan error'; exit 1; fi
+  fi
+  docker compose -f compose.yaml -f "$private/b21-override.yaml" up -d --no-build --no-deps --force-recreate api web
   b21_ready
   # Use only the disposable test container as a transport witness. Actual Web
   # still signs each phase and actual API/DB commit; the witness drops replies.

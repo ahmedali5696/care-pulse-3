@@ -974,6 +974,7 @@ def test_fresh_and_failed_following_migration_keep_one_head(
         (scripts / "versions/0080_b25_notification_due.py").unlink()
         (scripts / "versions/0081_b05_patient_archive.py").unlink()
         (scripts / "versions/0082_b24_push.py").unlink()
+        (scripts / "versions/0083_b26_metrics.py").unlink()
         (scripts / "versions/0050_b12_checkin_completeness.py").unlink()
         (scripts / "versions/0049_b12_checkin_provenance.py").unlink()
         (scripts / "versions/0046_f01_audit_integrity.py").unlink()

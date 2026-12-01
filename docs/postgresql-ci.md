@@ -66,6 +66,7 @@ Dispatch **Foundation** on the candidate branch with `postgres_diagnostic` set t
 | `w4-db-invariants` | `test_w4_db_invariants.py` |
 | `w4-db-lock-order` | `test_w4_db_lock_order.py` |
 | `w4-push-persistence` | `test_w4_push_persistence.py` |
+| `w4-metrics` | `test_w4_metrics.py` |
 
 The diagnostic check uses the same pinned PostgreSQL, migrations, disposable Compose project and synthetic secret lifecycle as Foundation. Use a separate dispatch for each independent database. Check the run's SHA and project ID, pytest counts, and volume and secret cleanup. The log reports the failing phase and test location, plus SQLSTATE or expected and observed blocker PIDs when available. For T041 the diagnostic may additionally report an HTTP status and one allowlisted sanitized error code; arbitrary exception text, query text, parameters, test output and parameter IDs are not emitted.
 

@@ -24,7 +24,7 @@ from carepulse.config import (
 from carepulse.db import create_db_engine, transaction
 
 PROBE_DEADLINE_SECONDS = 4
-COMPATIBLE_REVISION = "0082_b24_push"
+COMPATIBLE_REVISION = "0083_b26_metrics"
 router = APIRouter()
 
 

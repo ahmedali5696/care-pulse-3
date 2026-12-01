@@ -37,6 +37,8 @@ services:
       CP_MAIL_ENABLED: ${CP_MAIL_ENABLED:?Set explicit mail enablement}
       CP_SCAN_ENABLED: "false"
       CP_FILE_PHASE_TIMEOUT_SECONDS: ${CP_FILE_PHASE_TIMEOUT_SECONDS:-}
+      CP_REPORT_TRENDS_MAX_DAYS: ${CP_REPORT_TRENDS_MAX_DAYS:-}
+      CP_REPORT_THROUGHPUT_MAX_SECONDS: ${CP_REPORT_THROUGHPUT_MAX_SECONDS:-}
       CP_SMTP_HOST: ${CP_SMTP_HOST:-}
       CP_SMTP_PORT: ${CP_SMTP_PORT:-}
     secrets:
@@ -89,6 +91,8 @@ services:
       CP_FILE_LEASE_SECONDS: ${CP_FILE_LEASE_SECONDS:-}
       CP_FILE_SCAN_TIMEOUT_SECONDS: ${CP_FILE_SCAN_TIMEOUT_SECONDS:-}
       CP_FILE_DISPOSAL_ENABLED: ${CP_FILE_DISPOSAL_ENABLED:-}
+      CP_REPORT_TRENDS_MAX_DAYS: ${CP_REPORT_TRENDS_MAX_DAYS:-}
+      CP_REPORT_THROUGHPUT_MAX_SECONDS: ${CP_REPORT_THROUGHPUT_MAX_SECONDS:-}
     secrets:
       - active_policy
       - api_db_password
@@ -274,6 +278,8 @@ services:
       CP_ENV: ${CP_ENV:?Set an explicit active environment}
       CP_SYNTHETIC_TEST_PROFILE: ${CP_SYNTHETIC_TEST_PROFILE:?Set an explicit synthetic-profile marker}
       CP_POLICY_FILE: /run/secrets/active_policy
+      CP_REPORT_TRENDS_MAX_DAYS: ${CP_REPORT_TRENDS_MAX_DAYS:-}
+      CP_REPORT_THROUGHPUT_MAX_SECONDS: ${CP_REPORT_THROUGHPUT_MAX_SECONDS:-}
     networks:
       - application
       - database
