@@ -407,10 +407,11 @@ def redeem_download(
     ctx: FileRequest, attachment_id: UUID, bearer: str, attempt_id: UUID
 ) -> VerifiedDownload:
     digest = _bearer_digest(bearer)
-    snapshot, plaintext, preparation_error = None, None, None
+    snapshot, plaintext, plaintext_digest, preparation_error = None, None, None, None
     try:
         snapshot = _load_snapshot(ctx, attachment_id, attempt_id, digest)
         plaintext = _authenticate_object(ctx, snapshot)
+        plaintext_digest = _digest(plaintext)
     except ContractError as error:
         preparation_error = error
     with ctx.transaction() as (connection, actor):
@@ -431,7 +432,7 @@ def redeem_download(
         if (
             snapshot != _preflight_snapshot(ctx, attachment, private_object, grant)
             or plaintext is None
-            or _digest(plaintext) != attempt["input_digest"]
+            or plaintext_digest != attempt["input_digest"]
             or len(plaintext) != attachment["byte_length"]
         ):
             raise ContractError(404)

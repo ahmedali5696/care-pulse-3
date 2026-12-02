@@ -2,6 +2,7 @@
 
 import json
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -12,6 +13,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from carepulse.config import Endpoint, FileRuntimeSettings, file_policy_digest
+from carepulse.files import downloads
 from carepulse.files.cleanup import CleanupTarget, cleanup_generation
 from carepulse.files.context import FileRequest
 from carepulse.files.contracts import (
@@ -1398,6 +1400,33 @@ def _lost_commit(clinic, monkeypatch, operation):
             operation()
 
 
+@contextmanager
+def _observe_unlocked_digest(clinic, patient, module, expected_digest):
+    original = module._digest
+    witnessed = []
+
+    def digest_with_lock_probe(content):
+        digest = original(content)
+        if digest == expected_digest:
+            with clinic.migration.connect() as observer:
+                assert (
+                    observer.scalar(
+                        text(
+                            "SELECT id FROM public.patients WHERE organization_id=:t AND id=:p FOR UPDATE NOWAIT"
+                        ),
+                        {"t": clinic.tenant, "p": patient},
+                    )
+                    == patient
+                )
+            witnessed.append(digest)
+        return digest
+
+    with pytest.MonkeyPatch.context() as scoped:
+        scoped.setattr(module, "_digest", digest_with_lock_probe)
+        yield
+    assert witnessed == [expected_digest]
+
+
 def test_stage_publish_and_finalize_lost_ack_reconcile_before_retry(files, monkeypatch):
     clinic, actor, content = files, files.owner, b"synthetic acknowledgment"
     patient = UUID(_new_patient(clinic, actor, "Lost Ack"))
@@ -1506,7 +1535,10 @@ def test_redeem_lost_commit_ack_does_not_return_or_restore_bytes(files, monkeypa
             body={"bearer": bearer, "attempt_id": str(attempt)},
         )
 
-    _lost_commit(clinic, monkeypatch, redeem)
+    with _observe_unlocked_digest(
+        clinic, patient, downloads, prepared["source_digest"]
+    ):
+        _lost_commit(clinic, monkeypatch, redeem)
     status = _phase(
         clinic,
         actor,

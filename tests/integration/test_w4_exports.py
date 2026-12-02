@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from carepulse.config import Endpoint, FileRuntimeSettings
+from carepulse.files import export_downloads
 from carepulse.files.contracts import MAX_CHUNK, InitiateAttachment
 from carepulse.files.downloads import issue_grant
 from carepulse.files.export_contracts import (
@@ -54,6 +55,7 @@ from test_w3_visits import (
 )
 from test_w4_file_races import (
     _finalize,
+    _observe_unlocked_digest,
     _phase,
     _prepare,
     _stage,
@@ -551,9 +553,12 @@ def test_all_staff_full_history_and_independent_verified_handoff(
     contents = {}
     for kind, grant in (("record", record), ("manifest", manifest)):
         attempt = _preflight(clinic, actor, export_id, kind, grant["bearer"])
-        result = _redeem(
-            clinic, actor, export_id, kind, grant["bearer"], attempt["attempt_id"]
-        )
+        with _observe_unlocked_digest(
+            clinic, patient, export_downloads, artifacts[kind.upper()]["content_digest"]
+        ):
+            result = _redeem(
+                clinic, actor, export_id, kind, grant["bearer"], attempt["attempt_id"]
+            )
         contents[kind] = result.content
         assert (
             sha256(result.content).hexdigest()

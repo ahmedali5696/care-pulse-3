@@ -711,3 +711,7 @@ A connected repository Issue search on **2026-11-28** confirmed the nine linked 
 | **Total** | **T001–T078** | **78** |
 
 No checkbox records implementation or acceptance at generation time. Final documentary validation covers task format/IDs/story labels/paths, all nine dependency sets, constrained-field citations, links and preserved inputs; application tests and CI are future separately authorized work.
+
+## Phase 13: Convergence
+
+- [ ] T079 CRITICAL: Keep full-file hashing outside the patient lock when redeeming attachment and export grants in `apps/api/carepulse/files/downloads.py` and `apps/api/carepulse/files/export_downloads.py`. Bind the externally authenticated bytes and digest to the fresh locked object, attempt, and grant. Preserve live authorization, expiry, single-use consumption, atomic audit, and commit-before-disclosure. Verify the lock boundary for attachments and both export artifacts, reuse existing tamper, revocation, and concurrent redemption proofs, and record Full Foundation at the corrected executable SHA per Constitution III, T017, and T029 (contradicts)
