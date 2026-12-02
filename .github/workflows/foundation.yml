@@ -62,6 +62,24 @@ on:
           - w3-migration-replay
           - w3-operation-boundaries
           - w3-boundary-security
+          - w4-file-persistence
+          - w4-file-migration
+          - w4-file-races
+          - w4-exports
+          - w4-export-races
+          - w4-notifications
+          - w4-notification-races
+          - w4-worker-races
+          - w4-db-security
+          - w4-db-migrations
+          - w4-db-invariants
+          - w4-db-lock-order
+          - w4-push-persistence
+          - w4-metrics
+          - w4-backend-interactions
+          - w4-preflight-cleanup
+          - w4-backend-security
+          - w4-staff-acceptance
           - compat-us1
           - compat-us2
           - compat-us3
@@ -167,7 +185,7 @@ jobs:
           PY="$RUNNER_TEMP/foundation-venv/bin/python"
           "$PY" -m pip install "pip @ https://files.pythonhosted.org/packages/3f/06/3e4420302363fbb71be3c7f35ce042f54bfca330e3e66b3a2e3c4cca579f/pip-26.2.2-py3-none-any.whl#sha256=fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70"
           "$PY" -c 'import pip, sys; assert pip.__version__ == "26.2.2"; assert sys.version_info[:3] == (3, 13, 16)'
-          "$PY" -m pip install --require-hashes --only-binary=:all: -r requirements.lock
+          "$PY" -m pip install --require-hashes --only-binary=:all: --find-links=vendor/wheels -r requirements.lock
           echo "$RUNNER_TEMP/foundation-venv/bin" >> "$GITHUB_PATH"
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/node.tar.xz" https://nodejs.org/dist/v24.22.1/node-v24.22.1-linux-x64.tar.xz
           echo "6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6  $RUNNER_TEMP/node.tar.xz" | sha256sum -c -
@@ -262,6 +280,7 @@ jobs:
             echo "CP_DELIVERY_ATTEMPT_TIMEOUT_SECONDS=5"
             echo "CP_DELIVERY_MAX_ATTEMPTS=3"
             echo "CP_DELIVERY_RETRY_SECONDS=2"
+            echo "CP_SENDER_TENANT_BATCH_LIMIT=16"
             echo "CP_SERVICE_KEY_SOURCE_FILE=$RUNNER_TEMP/foundation-ci-private/service-key"
             echo "CP_AUTH_SECRET_SOURCE_FILE=$RUNNER_TEMP/foundation-ci-private/auth-secret"
             echo "CP_FILE_ENCRYPTION_KEY_SOURCE_FILE=$RUNNER_TEMP/foundation-ci-private/file-key"

@@ -367,6 +367,20 @@ def test_f01_populated_0040_cutover_preserves_history_and_rolls_back_each_correc
             "0070_b19_legacy_evidence",
             "0071_b20_staff",
             "0072_b20_worker",
+            "0073_d10_files",
+            "0074_b21_files",
+            "0075_b22_snapshot",
+            "0076_b22_exports",
+            "0077_b23_notifications",
+            "0078_b23_stream",
+            "0079_b25_worker",
+            "0080_b25_notification_due",
+            "0081_b05_patient_archive",
+            "0082_b24_push",
+            "0083_b26_metrics",
+            "0084_b27_worker_integrations",
+            "0085_b27_cleanup_recovery",
+            "0086_b27_preflight_discovery",
         ]
         assert any(row["disposition"] == "ACTIVE" for row in retained["queue_entries"])
         for revision in revisions:
@@ -403,6 +417,16 @@ def test_f01_populated_0040_cutover_preserves_history_and_rolls_back_each_correc
             if target == "0060_b16_visits":
                 retained["visits"] = [
                     row | {"recommendation": None} for row in retained["visits"]
+                ]
+            elif target == "0079_b25_worker":
+                retained["delivery_jobs"] = [
+                    row
+                    | {
+                        "handoff_owner": None,
+                        "handoff_generation": None,
+                        "handoff_fenced_at": None,
+                    }
+                    for row in retained["delivery_jobs"]
                 ]
             with migration.connect() as connection:
                 assert _historic_rows(connection) == retained
@@ -469,6 +493,58 @@ def test_f01_populated_0040_cutover_preserves_history_and_rolls_back_each_correc
                                 )
                                 assert replacements[row[:6]] == expected
                                 comparison.rollback()
+                    b20_constraints = current_constraints
+                elif target == "0073_d10_files":
+                    assert b20_constraints <= current_constraints
+                    d10_constraints = current_constraints
+                elif target == "0074_b21_files":
+                    assert d10_constraints <= current_constraints
+                    b21_constraints = current_constraints
+                elif target == "0075_b22_snapshot":
+                    assert b21_constraints <= current_constraints
+                    b22_snapshot_constraints = current_constraints
+                elif target == "0076_b22_exports":
+                    # B-22 adds exactly one cleanup owner kind; retain every
+                    # other predecessor constraint and the original three kinds.
+                    (cleanup_kind,) = [
+                        row
+                        for row in b22_snapshot_constraints
+                        if (row[1], row[2])
+                        == ("b21_cleanup_claims", "b21_cleanup_claims_owner_kind_check")
+                    ]
+                    assert cleanup_kind[6] == (
+                        "CHECK ((owner_kind = ANY (ARRAY['ATTACHMENT'::text, "
+                        "'EXPORT'::text, 'ATTACHMENT_PREFLIGHT'::text])))"
+                    )
+                    expected_kind = (
+                        "CHECK ((owner_kind = ANY (ARRAY['ATTACHMENT'::text, "
+                        "'EXPORT'::text, 'ATTACHMENT_PREFLIGHT'::text, "
+                        "'EXPORT_PREFLIGHT'::text])))"
+                    )
+                    assert (
+                        b22_snapshot_constraints - {cleanup_kind} <= current_constraints
+                    )
+                    assert cleanup_kind[:6] + (expected_kind,) in current_constraints
+                    b22_constraints = current_constraints
+                elif target == "0077_b23_notifications":
+                    assert b22_constraints <= current_constraints
+                    b23_constraints = current_constraints
+                elif target == "0078_b23_stream":
+                    assert b23_constraints <= current_constraints
+                    b23_stream_constraints = current_constraints
+                elif target == "0079_b25_worker":
+                    assert b23_stream_constraints <= current_constraints
+                    b25_constraints = current_constraints
+                elif target in (
+                    "0080_b25_notification_due",
+                    "0081_b05_patient_archive",
+                    "0082_b24_push",
+                    "0083_b26_metrics",
+                    "0084_b27_worker_integrations",
+                    "0085_b27_cleanup_recovery",
+                    "0086_b27_preflight_discovery",
+                ):
+                    assert b25_constraints <= current_constraints
                 else:
                     assert set(original_constraints) <= current_constraints
                 after = _snapshot(connection)
@@ -488,12 +564,32 @@ def test_f01_populated_0040_cutover_preserves_history_and_rolls_back_each_correc
                     WHERE relnamespace='public'::regnamespace AND relkind='r'
                     ORDER BY relname
                 """)
-            ).all() == [
-                (name, True, True)
-                if name in ("user", "verification")
-                else (name, rls, force)
-                for name, rls, force in original_rls
-            ]
+            ).all() == sorted(
+                [
+                    (name, True, True)
+                    if name in ("user", "verification")
+                    else (name, rls, force)
+                    for name, rls, force in original_rls
+                ]
+                + [
+                    (name, True, True)
+                    for name in (
+                        "attachments",
+                        "patient_exports",
+                        "private_objects",
+                        "export_artifacts",
+                        "download_grants",
+                        "staging_attempts",
+                        "upload_chunks",
+                        "b21_cleanup_claims",
+                        "outbox_deliveries",
+                        "tenant_stream_state",
+                        "recipient_notifications",
+                        "doctor_device_subscriptions",
+                        "push_attempts",
+                    )
+                ]
+            )
             assert (
                 connection.scalar(
                     text("""
@@ -502,7 +598,27 @@ def test_f01_populated_0040_cutover_preserves_history_and_rolls_back_each_correc
                    AND NOT has_table_privilege('carepulse_api','public.clinical_revisions','INSERT')
                    AND NOT has_table_privilege('carepulse_runtime','public.idempotency_receipts','INSERT')
                    AND NOT has_column_privilege('carepulse_api','public.delivery_jobs','claim_owner','SELECT')
+                   AND NOT has_column_privilege('carepulse_api','public.delivery_jobs','handoff_owner','SELECT')
                    AND has_column_privilege('carepulse_sender','public.delivery_jobs','claim_owner','SELECT')
+                   AND has_column_privilege('carepulse_sender','public.delivery_jobs','handoff_owner','SELECT')
+                   AND (SELECT prosecdef AND proowner = 'carepulse_migration'::regrole
+                        FROM pg_proc WHERE oid = 'public.f01_b25_cutoff_selections(uuid,date,integer)'::regprocedure)
+                   AND has_function_privilege('carepulse_worker','public.f01_b25_cutoff_selections(uuid,date,integer)','EXECUTE')
+                   AND NOT EXISTS (
+                       SELECT 1 FROM unnest(ARRAY['public','carepulse_runtime','carepulse_gate',
+                           'carepulse_web','carepulse_api','carepulse_operator','carepulse_sender',
+                           'carepulse_auth','carepulse_identity_owner']) AS role_name
+                       WHERE has_function_privilege(role_name,'public.f01_b25_cutoff_selections(uuid,date,integer)','EXECUTE')
+                   )
+                   AND (SELECT prosecdef AND proowner = 'carepulse_migration'::regrole
+                        FROM pg_proc WHERE oid = 'public.f01_b25_sender_tenants(uuid,integer)'::regprocedure)
+                   AND has_function_privilege('carepulse_sender','public.f01_b25_sender_tenants(uuid,integer)','EXECUTE')
+                   AND NOT EXISTS (
+                       SELECT 1 FROM unnest(ARRAY['public','carepulse_runtime','carepulse_gate',
+                           'carepulse_web','carepulse_api','carepulse_operator','carepulse_worker',
+                           'carepulse_auth','carepulse_identity_owner']) AS role_name
+                       WHERE has_function_privilege(role_name,'public.f01_b25_sender_tenants(uuid,integer)','EXECUTE')
+                   )
                    AND (SELECT prosecdef AND proowner = 'carepulse_migration'::regrole
                         FROM pg_proc WHERE oid = 'public.f01_intake_key_conflict()'::regprocedure)
                    AND has_function_privilege('carepulse_api','public.f01_intake_key_conflict()','EXECUTE')

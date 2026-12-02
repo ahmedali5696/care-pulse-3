@@ -26,7 +26,19 @@ def failure_record(error: Exception) -> str:
             r"[0-9]{4}_[a-z0-9_]+\.py", path.name
         ):
             location = f"{path.name}:{line}"
-    return f"MIGRATION_STARTUP FAIL category={category} sqlstate={state} location={location}"
+    record = f"MIGRATION_STARTUP FAIL category={category} sqlstate={state} location={location}"
+    if state == "42601":
+        diagnostic = getattr(error.orig, "diag", None)
+        # Only validated numeric offsets may leave this process. In particular,
+        # never expose internal_query, message_primary or driver context.
+        positions = []
+        for field in ("statement_position", "internal_position"):
+            position = getattr(diagnostic, field, None)
+            if isinstance(position, str) and re.fullmatch(r"[1-9][0-9]{0,8}", position):
+                positions.append(f"{field}={position}")
+        if positions:
+            record += "\nMIGRATION_STARTUP SYNTAX " + " ".join(positions)
+    return record
 
 
 def main() -> int:

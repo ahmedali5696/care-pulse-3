@@ -114,6 +114,24 @@ def test_request_classifies_full_and_exclusive_modes(env):
         assert json.loads(result["matrix"]) == ["standard"]
 
 
+def test_wave4_ampersand_ref_retains_exact_workflow_identity(env):
+    ref = "refs/heads/feature/wave-4-Supporting-Services-&-Integration-Proof"
+    context = {
+        **env,
+        "GITHUB_REF": ref,
+        "GITHUB_WORKFLOW_REF": f"{env['GITHUB_REPOSITORY']}/.github/workflows/foundation.yml@{ref}",
+    }
+    assert acceptance.github_context(context)["ref"] == ref
+    assert (
+        acceptance.validate_request(context)["workflow"]
+        == context["GITHUB_WORKFLOW_REF"]
+    )
+    with pytest.raises(ValueError):
+        acceptance.github_context(
+            {**context, "GITHUB_WORKFLOW_REF": env["GITHUB_WORKFLOW_REF"]}
+        )
+
+
 @pytest.mark.parametrize(
     "diagnostic",
     [
@@ -145,6 +163,23 @@ def test_request_classifies_full_and_exclusive_modes(env):
         "w3-migration-replay",
         "w3-operation-boundaries",
         "w3-boundary-security",
+        "w4-file-persistence",
+        "w4-file-migration",
+        "w4-file-races",
+        "w4-exports",
+        "w4-export-races",
+        "w4-notifications",
+        "w4-notification-races",
+        "w4-db-security",
+        "w4-db-migrations",
+        "w4-db-invariants",
+        "w4-db-lock-order",
+        "w4-push-persistence",
+        "w4-metrics",
+        "w4-backend-interactions",
+        "w4-preflight-cleanup",
+        "w4-backend-security",
+        "w4-staff-acceptance",
     ],
 )
 def test_wave3_diagnostic_remains_isolated_from_full_acceptance(env, diagnostic):
@@ -517,13 +552,13 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
     core = inventory.REPORT_COUNTS["ordinary-db-core"]
     clinical = inventory.REPORT_COUNTS["ordinary-db-clinical"]
     assert not core.keys() & clinical.keys()
-    assert (sum(core.values()), sum(clinical.values())) == (499, 165)
-    assert (len(core), len(clinical)) == (13, 15)
+    assert (sum(core.values()), sum(clinical.values())) == (520, 373)
+    assert (len(core), len(clinical)) == (16, 30)
     assert list(clinical)[:2] == ["w3_boundary_security", "w3_queue_scope"]
     db = core | clinical
     stack = inventory.REPORT_COUNTS["ordinary-stack"]
-    assert (sum(db.values()), sum(stack.values())) == (664, 612)
-    assert (len(db), len(stack)) == (28, 33)
+    assert (sum(db.values()), sum(stack.values())) == (893, 661)
+    assert (len(db), len(stack)) == (46, 47)
     assert db["w3_intake"] == 10
     assert (db["w3_queue_policy"], db["w3_placement_races"]) == (11, 4)
     assert (db["w3_visits"], db["w3_visit_races"], stack["w3_visit_bff"]) == (11, 10, 1)
@@ -550,9 +585,53 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
         db["w3_boundary_security"],
         stack["web-ingress"],
     ) == (1, 4, 4, 3)
-    assert sum(len(counts) for counts in inventory.REPORT_COUNTS.values()) == 68
+    assert (db["w4_file_persistence"], db["w4_file_migration"]) == (6, 2)
     assert (
-        sum(sum(counts.values()) for counts in inventory.REPORT_COUNTS.values()) == 1494
+        db["w4_file_races"],
+        stack["w4_files_bff"],
+        stack["w4_files_transport_loss"],
+        stack["w4_files_scanner_outage"],
+        stack["w4_files_policy_mismatch"],
+    ) == (31, 8, 1, 1, 1)
+    assert (db["w4_exports"], db["w4_export_races"], stack["w4_exports_bff"]) == (
+        13,
+        49,
+        3,
+    )
+    assert (db["w4_notifications"], db["w4_notification_races"]) == (12, 16)
+    assert (
+        stack["w4_events_bff"],
+        stack["w4_events_backpressure"],
+        stack["w4_events_reset"],
+        stack["secrets"],
+    ) == (4, 7, 1, 41)
+    assert (
+        db["w4_worker_races"],
+        stack["w4_worker_compose"],
+        stack["w4_worker"],
+    ) == (7, 1, 4)
+    assert (
+        core["w4_db_security"],
+        clinical["w4_db_migrations"],
+        clinical["w4_db_invariants"],
+        core["w4_db_lock_order"],
+    ) == (2, 5, 8, 12)
+    assert (clinical["w4_push_persistence"], stack["w4_push"]) == (21, 3)
+    assert (
+        clinical["w4_backend_interactions"],
+        clinical["w4_backend_security"],
+        stack["w4_contracts_bff"],
+        clinical["w4_staff_acceptance"],
+    ) == (15, 6, 6, 7)
+    assert (
+        core["w4_metrics"],
+        stack["w4_metrics_bff"],
+        stack["w4_metrics_missing_bound"],
+    ) == (3, 3, 1)
+    assert clinical["w4_preflight_cleanup"] == 10
+    assert sum(len(counts) for counts in inventory.REPORT_COUNTS.values()) == 100
+    assert (
+        sum(sum(counts.values()) for counts in inventory.REPORT_COUNTS.values()) == 1772
     )
     assert not db.keys() & stack.keys()
     assert not (

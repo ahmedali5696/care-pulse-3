@@ -158,7 +158,14 @@ def test_resolved_compose_topology() -> None:
     assert not services["sender"].get("ports")
     assert not services["operator"].get("ports")
     for name in ("sender", "operator"):
-        assert _volume_targets(services[name]) == {}
+        if name == "operator":
+            assert _volume_targets(services[name]) == {}
+        else:
+            assert _volume_targets(services[name]) == {
+                "/run/carepulse-mail": "mail_socket"
+            }
+            assert not services[name]["volumes"][0].get("read_only", False)
+            assert services[name].get("command") == ["--serve-worker"]
         assert not any(
             forbidden in services[name]["environment"]
             for forbidden in (
@@ -174,6 +181,18 @@ def test_resolved_compose_topology() -> None:
     assert _volume_targets(services["db"])["/var/lib/postgresql/data"] == "db_data"
     for name in ("api", "worker", "test"):
         assert _volume_targets(services[name])["/srv/private-files"] == "private_files"
+    assert _volume_targets(services["worker"]) == {
+        "/srv/private-files": "private_files",
+        "/run/carepulse-mail": "mail_socket",
+    }
+    worker_socket_mount = next(
+        volume
+        for volume in services["worker"]["volumes"]
+        if volume["target"] == "/run/carepulse-mail"
+    )
+    assert worker_socket_mount.get("read_only") is True
+    for name in ("web", "api", "operator", "db", "mail", "scan", "test"):
+        assert "mail_socket" not in _volume_targets(services[name]).values()
     assert "private_files" not in _volume_targets(services["web"]).values()
 
 

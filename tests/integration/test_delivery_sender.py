@@ -18,6 +18,7 @@ from uuid import uuid4
 import pytest
 from carepulse.notifications.delivery_material import encrypt_delivery_token
 from carepulse.notifications.email_sender import (
+    _fence_before_handoff,
     _material_payload,
     _node_call,
     _settings,
@@ -28,6 +29,7 @@ from carepulse.notifications.evidence import (
     claim_delivery_job,
     create_delivery_job,
     finish_delivery_job,
+    reconcile_delivery_handoff,
 )
 from cryptography.hazmat.primitives import serialization
 from sqlalchemy import URL, create_engine, text
@@ -261,23 +263,47 @@ def test_lost_smtp_acknowledgment_preserves_one_job_and_allows_duplicate_mail(
                 text("SELECT set_config('app.organization_id', :tenant, true)"),
                 {"tenant": str(tenant)},
             )
-            payload, remaining = _material_payload(connection, original)
-        assert _node_call(payload, min(settings.timeout_seconds, remaining - 0.5))
-        assert len(_mailbox(recipient)) == 1
+            material = _material_payload(connection, original)
+            assert material is not None
+            payload, _, supports_fence = material
+            assert supports_fence
+        fence_error, remaining = _fence_before_handoff(sender, tenant, original)
+        assert fence_error is None and remaining > 0.5
+        assert (
+            _node_call(payload, min(settings.timeout_seconds, remaining - 0.5))
+            == "SENT"
+        )
+        messages = _mailbox(recipient)
+        assert len(messages) == 1
         assert _job_state(migration, job) == ("CLAIMED", 1, 1, True)
 
-        # A process crash loses the SMTP acknowledgment; only a later explicit
-        # invocation may reclaim. Duplicated email cannot duplicate the proof.
+        # B-25 supersedes the old blind-resend expectation; retain the locked test identity.
         _expire_claim_for_test(migration, job)
-        assert send_one_job(tenant, job, settings) == "SENT"
-        assert _job_state(migration, job) == ("SENT", 2, 2, False)
-        assert len(_mailbox(recipient)) == 2
+        assert send_one_job(tenant, job, settings) == "NOT_DUE"
+        assert send_one_job(tenant, None, settings) == "NOT_DUE"
+        assert _job_state(migration, job) == ("CLAIMED", 1, 1, True)
+        assert _mailbox(recipient) == messages
         with sender.begin() as connection:
             connection.execute(
                 text("SELECT set_config('app.organization_id', :tenant, true)"),
                 {"tenant": str(tenant)},
             )
             assert not finish_delivery_job(connection, original, JobOutcome("SENT"))
+        assert _job_state(migration, job) == ("CLAIMED", 1, 1, True)
+        assert (
+            reconcile_delivery_handoff(
+                sender,
+                tenant,
+                original,
+                "SENT",
+                settings.policy,
+                settings.retry_seconds,
+            )
+            == "SENT"
+        )
+        assert _job_state(migration, job) == ("SENT", 1, 1, False)
+        assert send_one_job(tenant, job, settings) == "NOT_DUE"
+        assert _mailbox(recipient) == messages
     finally:
         sender.dispose()
 

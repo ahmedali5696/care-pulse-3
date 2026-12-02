@@ -4,8 +4,11 @@ import { Pool, type PoolClient, type QueryConfig, type QueryResult, type QueryRe
 import type { loadWebConfig } from "./config.ts";
 import { checkWebPoolCheckout, isCompatEnabled } from "./compat/admission.ts";
 
+// Native SSE and bundled Next routes must share the bounded auth pool.
+// Keep runtime pools separate: compatibility ingress holds its permit while Next runs.
 let database: Pool | undefined;
-let authPool: Pool | undefined;
+const authPoolKey = Symbol.for("carepulse.web.authPool");
+const processPools = globalThis as typeof globalThis & { [authPoolKey]?: Pool };
 const compatCheckActive = new AsyncLocalStorage<boolean>();
 
 function createPool(
@@ -57,5 +60,5 @@ export function runtimeDatabase(config: ReturnType<typeof loadWebConfig>): Pool 
 }
 
 export function authDatabase(config: ReturnType<typeof loadWebConfig>): Pool {
-  return authPool ??= createPool(config.authDatabase, "carepulse_auth");
+  return processPools[authPoolKey] ??= createPool(config.authDatabase, "carepulse_auth");
 }

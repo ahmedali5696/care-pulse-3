@@ -1,5 +1,9 @@
 """Process liveness and deadline-limited foundation dependency readiness."""
 
+import json
+import os
+import socket
+import stat
 import subprocess
 import sys
 
@@ -9,12 +13,42 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from carepulse.compat.admission import is_compat_enabled, probe_compat_readiness
-from carepulse.config import ConfigError, Consumer, load_config
+from carepulse.config import (
+    ConfigError,
+    Consumer,
+    WorkerMailSettings,
+    load_config,
+    validate_worker_readiness_config,
+    worker_mail_settings,
+)
 from carepulse.db import create_db_engine, transaction
 
 PROBE_DEADLINE_SECONDS = 4
-COMPATIBLE_REVISION = "0072_b20_worker"
+COMPATIBLE_REVISION = "0086_b27_preflight_discovery"
 router = APIRouter()
+
+
+def _sender_socket_ready(mail_settings: WorkerMailSettings) -> bool:
+    if not hasattr(socket, "AF_UNIX"):
+        return False
+    try:
+        info = os.lstat(mail_settings.socket_path)
+        if not stat.S_ISSOCK(info.st_mode) or (
+            os.name == "posix" and (info.st_uid != os.geteuid() or info.st_mode & 0o022)
+        ):
+            return False
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        client.settimeout(min(float(mail_settings.timeout_seconds), 1.5))
+        try:
+            client.connect(str(mail_settings.socket_path))
+            client.sendall(b'{"op":"health"}\n')
+            reply = client.recv(128).split(b"\n", 1)[0]
+        finally:
+            client.close()
+        parsed = json.loads(reply.decode("ascii"))
+        return isinstance(parsed, dict) and parsed == {"disposition": "READY"}
+    except (OSError, TimeoutError, UnicodeError, json.JSONDecodeError, ValueError):
+        return False
 
 
 def probe_readiness(consumer: Consumer) -> bool:
@@ -33,7 +67,10 @@ def probe_readiness(consumer: Consumer) -> bool:
 
 
 def _database_ready(consumer: Consumer) -> bool:
-    engine = create_db_engine(load_config(consumer))
+    config = load_config(consumer)
+    if consumer == "worker" and not is_compat_enabled():
+        validate_worker_readiness_config(config)
+    engine = create_db_engine(config)
     try:
         if is_compat_enabled():
             return probe_compat_readiness(engine, consumer)
@@ -42,7 +79,11 @@ def _database_ready(consumer: Consumer) -> bool:
             revisions = connection.scalars(
                 text("SELECT version_num FROM public.alembic_version")
             ).all()
-            return revisions == [COMPATIBLE_REVISION]
+            if revisions != [COMPATIBLE_REVISION]:
+                return False
+        if consumer == "worker" and config.mail_enabled:
+            return _sender_socket_ready(worker_mail_settings(config))
+        return True
     finally:
         engine.dispose()
 

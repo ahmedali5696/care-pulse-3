@@ -51,7 +51,7 @@ services:
       CP_COMPAT_MANIFEST_ID: ${CP_SOURCE_MANIFEST_ID:-source-0040}
       CP_ENV: ${CP_ENV:-test}
       CP_SYNTHETIC_TEST_PROFILE: ${CP_SYNTHETIC_TEST_PROFILE:-true}
-      CP_POLICY_FILE: /run/secrets/active_policy
+      CP_POLICY_FILE: /run/secrets/source_policy
       CP_DB_HOST: db
       CP_DB_PORT: "5432"
       CP_DB_NAME: carepulse
@@ -65,7 +65,7 @@ services:
       CP_MAIL_ENABLED: "false"
       CP_SCAN_ENABLED: "false"
     secrets:
-      - active_policy
+      - source_policy
       - source_runtime_db_password
       - source_service_key
       - source_delivery_public_key
@@ -96,7 +96,7 @@ services:
       CP_COMPAT_MANIFEST_ID: ${CP_SOURCE_MANIFEST_ID:-source-0040}
       CP_ENV: ${CP_ENV:-test}
       CP_SYNTHETIC_TEST_PROFILE: ${CP_SYNTHETIC_TEST_PROFILE:-true}
-      CP_POLICY_FILE: /run/secrets/active_policy
+      CP_POLICY_FILE: /run/secrets/source_policy
       CP_DB_HOST: db
       CP_DB_PORT: "5432"
       CP_DB_NAME: carepulse
@@ -112,7 +112,7 @@ services:
       CP_MAIL_ENABLED: "false"
       CP_SCAN_ENABLED: "false"
     secrets:
-      - active_policy
+      - source_policy
       - source_runtime_db_password
       - source_auth_db_password
       - source_service_key
@@ -143,7 +143,7 @@ services:
       CP_COMPAT_MANIFEST_ID: ${CP_SOURCE_MANIFEST_ID:-source-0040}
       CP_ENV: ${CP_ENV:-test}
       CP_SYNTHETIC_TEST_PROFILE: ${CP_SYNTHETIC_TEST_PROFILE:-true}
-      CP_POLICY_FILE: /run/secrets/active_policy
+      CP_POLICY_FILE: /run/secrets/source_policy
       CP_DB_HOST: db
       CP_DB_PORT: "5432"
       CP_DB_NAME: carepulse
@@ -153,7 +153,7 @@ services:
       CP_MAIL_ENABLED: "false"
       CP_SCAN_ENABLED: "false"
     secrets:
-      - active_policy
+      - source_policy
       - source_runtime_db_password
       - source_file_encryption_key
     command: ["python", "/run/compat-adapters/source-jobs.py", "worker"]
@@ -183,7 +183,7 @@ services:
       CP_COMPAT_MANIFEST_ID: ${CP_SOURCE_MANIFEST_ID:-source-0040}
       CP_ENV: ${CP_ENV:-test}
       CP_SYNTHETIC_TEST_PROFILE: ${CP_SYNTHETIC_TEST_PROFILE:-true}
-      CP_POLICY_FILE: /run/secrets/active_policy
+      CP_POLICY_FILE: /run/secrets/source_policy
       CP_DB_HOST: db
       CP_DB_PORT: "5432"
       CP_DB_NAME: carepulse
@@ -201,7 +201,7 @@ services:
       CP_DELIVERY_PRIVATE_KEY_FILE: /run/secrets/source_delivery_private_key
       CP_DELIVERY_PRIVATE_KEY_FILES: ${CP_SOURCE_DELIVERY_KEY_ID:-synthetic-source-delivery-v1}=/run/secrets/source_delivery_private_key
     secrets:
-      - active_policy
+      - source_policy
       - source_sender_db_password
       - source_delivery_private_key
     entrypoint: ["python", "/run/compat-adapters/source-jobs.py", "sender"]
@@ -485,6 +485,8 @@ secrets:
     file: ${CP_MIGRATION_SECRET_FILE:?Set disposable migration secret file}
   active_policy:
     file: ${CP_ACTIVE_POLICY_SOURCE_FILE:?Set active policy fixture path}
+  source_policy:
+    file: ${CP_SOURCE_POLICY_FILE:?Set immutable source policy fixture path}
   api_db_password:
     file: ${CP_API_DB_PASSWORD_SOURCE_FILE:?Set API DB password file}
   gate_db_password:

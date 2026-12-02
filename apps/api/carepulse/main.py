@@ -18,6 +18,10 @@ from carepulse.appointments.reconciliation_routes import router as reconciliatio
 from carepulse.appointments.routes import router as appointment_router
 from carepulse.config import load_config
 from carepulse.db import create_db_engine, create_gate_engine
+from carepulse.files.export_routes import EXPORT_ROUTE_PATTERNS
+from carepulse.files.export_routes import router as export_router
+from carepulse.files.routes import ATTACHMENT_ROUTE_PATTERNS
+from carepulse.files.routes import router as attachment_router
 from carepulse.health import router as health_router
 from carepulse.identity.boundary import ClosedServiceBoundary
 from carepulse.identity.contracts import (
@@ -27,6 +31,9 @@ from carepulse.identity.contracts import (
 )
 from carepulse.identity.receipts import ReceiptConflict
 from carepulse.identity.staff_routes import router as staff_router
+from carepulse.notifications.push_routes import router as push_router
+from carepulse.notifications.routes import NOTIFICATION_ROUTE_PATTERNS
+from carepulse.notifications.routes import router as notification_router
 from carepulse.patients.routes import router as patient_router
 from carepulse.policies.admission_routes import router as admission_router
 from carepulse.policies.pricing_routes import router as pricing_router
@@ -35,6 +42,7 @@ from carepulse.policies.schedule_routes import router as schedule_router
 from carepulse.policies.slots_routes import router as slots_router
 from carepulse.provisioning.routes import router as provisioning_router
 from carepulse.queue.routes import router as queue_router
+from carepulse.reporting.routes import router as reporting_router
 from carepulse.visits.clinical_contracts import signed_visit_patch_purpose
 from carepulse.visits.routes import router as visit_router
 
@@ -86,6 +94,11 @@ app.include_router(slots_router)
 app.include_router(queue_router)
 app.include_router(admission_router)
 app.include_router(queue_policy_router)
+app.include_router(attachment_router)
+app.include_router(export_router)
+app.include_router(notification_router)
+app.include_router(push_router)
+app.include_router(reporting_router)
 app.add_exception_handler(ContractError, contract_exception_handler)
 app.add_exception_handler(
     RequestValidationError, lambda _request, _error: error_response(422)
@@ -118,6 +131,16 @@ app.add_exception_handler(
 app.add_middleware(
     ClosedServiceBoundary,
     routes={
+        ("GET", "/v1/metrics/dictionary"): "METRIC_DICTIONARY_READ",
+        ("GET", "/v1/dashboard"): "DASHBOARD_READ",
+        ("GET", "/v1/reports/trends"): "REPORT_TRENDS_READ",
+        ("GET", "/v1/reports/throughput"): "REPORT_THROUGHPUT_READ",
+        ("GET", "/v1/events/stream"): "EVENT_STREAM_READ",
+        ("GET", "/v1/events/snapshot"): "EVENT_SNAPSHOT_READ",
+        ("GET", "/v1/notifications"): "NOTIFICATION_LIST",
+        ("POST", "/v1/push/subscribe"): "PUSH_SUBSCRIBE",
+        ("POST", "/v1/push/unsubscribe"): "PUSH_UNSUBSCRIBE",
+        ("POST", "/v1/attachments/initiate"): "ATTACHMENT_INITIATE",
         ("POST", "/v1/provisioning/owner-activate"): "OWNER_ACTIVATION",
         ("GET", "/v1/staff/receptionists"): "STAFF_MANAGEMENT",
         ("POST", "/v1/staff/receptionists"): "STAFF_MANAGEMENT",
@@ -160,6 +183,9 @@ app.add_middleware(
         ): "QUEUE_CONFIRMATION_USABLE",
     },
     route_patterns=(
+        *NOTIFICATION_ROUTE_PATTERNS,
+        *ATTACHMENT_ROUTE_PATTERNS,
+        *EXPORT_ROUTE_PATTERNS,
         (
             "POST",
             compile(

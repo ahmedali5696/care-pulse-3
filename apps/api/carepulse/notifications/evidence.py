@@ -274,20 +274,37 @@ def _has_unknown_compat_attempt(
     )
 
 
+def _supports_handoff_fence(connection: Connection) -> bool:
+    return bool(
+        connection.scalar(
+            text("""
+                SELECT 1 FROM pg_catalog.pg_attribute
+                WHERE attrelid = 'public.delivery_jobs'::regclass
+                  AND attname = 'handoff_generation'
+                  AND NOT attisdropped
+            """)
+        )
+    )
+
+
 def claim_delivery_job(
     connection: Connection, policy: ClaimPolicy, job_id: UUID | None = None
 ) -> ClaimedJob | None:
     """Lock one due job; DB time and the persisted generation decide ownership."""
     if _has_unknown_compat_attempt(connection, job_id):
         return None
+    fence_filter = (
+        "AND handoff_generation IS NULL" if _supports_handoff_fence(connection) else ""
+    )
     job = (
         connection.execute(
-            text("""
+            text(f"""
             SELECT id, organization_id, staff_id, invitation_id, verification_id,
                    recipient, proof_expires_at, state, attempts, claim_generation,
                    lease_expires_at, not_before
             FROM public.delivery_jobs
             WHERE (CAST(:job AS uuid) IS NULL OR id = CAST(:job AS uuid))
+              {fence_filter}
               AND ((state = 'READY' AND not_before <= clock_timestamp())
                    OR (state = 'CLAIMED' AND lease_expires_at <= clock_timestamp()))
             ORDER BY not_before, id
@@ -391,6 +408,88 @@ def get_claimed_delivery_material(connection: Connection, claim: ClaimedJob):
     )
 
 
+def record_delivery_handoff_fence(connection: Connection, claim: ClaimedJob) -> bool:
+    """Atomically record a durable pre-handoff fence for an active owned claim."""
+    job = _locked_valid_claim(connection, claim)
+    if job is None or not _proof_usable(connection, job, _database_time(connection)):
+        return False
+    _set_claim_context(connection, claim)
+    updated = connection.execute(
+        text("""
+            UPDATE public.delivery_jobs
+            SET handoff_owner = :owner,
+                handoff_generation = :generation,
+                handoff_fenced_at = clock_timestamp(),
+                updated_at = clock_timestamp()
+            WHERE id = :job
+              AND state = 'CLAIMED'
+              AND claim_owner = :owner
+              AND claim_generation = :generation
+              AND handoff_generation IS NULL
+              AND lease_expires_at > clock_timestamp()
+        """),
+        {"job": claim.id, "owner": claim.owner, "generation": claim.generation},
+    )
+    return updated.rowcount == 1
+
+
+def confirm_delivery_handoff_fence(
+    connection: Connection, organization_id: UUID, claim: ClaimedJob
+) -> float | None:
+    """Confirm the committed pre-handoff fence before external transport I/O."""
+    row = (
+        connection.execute(
+            text("""
+                SELECT state, claim_owner, claim_generation,
+                       handoff_owner, handoff_generation, handoff_fenced_at,
+                       EXTRACT(EPOCH FROM (lease_expires_at - clock_timestamp())) AS remaining
+                FROM public.delivery_jobs
+                WHERE id = :job AND organization_id = :tenant
+            """),
+            {"job": claim.id, "tenant": organization_id},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if (
+        row is None
+        or row["state"] != "CLAIMED"
+        or row["claim_owner"] != claim.owner
+        or row["claim_generation"] != claim.generation
+        or row["handoff_owner"] != claim.owner
+        or row["handoff_generation"] != claim.generation
+        or row["handoff_fenced_at"] is None
+        or row["remaining"] is None
+        or float(row["remaining"]) <= 0
+    ):
+        return None
+    return float(row["remaining"])
+
+
+def readback_delivery_settlement(
+    connection: Connection, organization_id: UUID, claim: ClaimedJob
+) -> Mapping[str, Any] | None:
+    """Inspect persisted job state using column-scoped sender SELECT grants."""
+    fence_cols = (
+        ", handoff_owner, handoff_generation"
+        if _supports_handoff_fence(connection)
+        else ""
+    )
+    return (
+        connection.execute(
+            text(f"""
+                SELECT state, claim_generation, claim_owner, not_before, attempts
+                       {fence_cols}
+                FROM public.delivery_jobs
+                WHERE id = :job AND organization_id = :tenant
+            """),
+            {"job": claim.id, "tenant": organization_id},
+        )
+        .mappings()
+        .one_or_none()
+    )
+
+
 def finish_delivery_job(
     connection: Connection, claim: ClaimedJob, outcome: JobOutcome
 ) -> bool:
@@ -398,12 +497,18 @@ def finish_delivery_job(
     if _locked_valid_claim(connection, claim) is None:
         return False
     _set_claim_context(connection, claim)
+    clear_fence = (
+        ", handoff_owner = NULL, handoff_generation = NULL, handoff_fenced_at = NULL"
+        if _supports_handoff_fence(connection)
+        else ""
+    )
     updated = connection.execute(
-        text("""
+        text(f"""
             UPDATE public.delivery_jobs SET state = :state, claim_owner = NULL,
                 claimed_at = NULL, lease_expires_at = NULL,
                 not_before = COALESCE(:not_before, not_before),
                 last_outcome = :detail, updated_at = clock_timestamp()
+                {clear_fence}
             WHERE id = :job AND state = 'CLAIMED'
               AND claim_generation = :generation
               AND lease_expires_at > clock_timestamp()
@@ -425,3 +530,124 @@ def finish_delivery_job(
             {"job": claim.id},
         )
     return True
+
+
+def _reconcile_outcome(
+    connection: Connection,
+    transport_status: str,
+    attempts: int,
+    policy: ClaimPolicy,
+    retry_seconds: int,
+) -> JobOutcome:
+    if transport_status == "SENT":
+        return JobOutcome("SENT", detail="SMTP_ACCEPTED")
+    if attempts >= policy.max_attempts:
+        return JobOutcome("FAILED", detail="ATTEMPTS_EXHAUSTED")
+    retry_at = connection.scalar(
+        text("SELECT clock_timestamp() + (:seconds * interval '1 second')"),
+        {"seconds": retry_seconds},
+    )
+    return JobOutcome("READY", not_before=retry_at, detail="RETRY_SCHEDULED")
+
+
+def _apply_handoff_reconciliation(
+    connection: Connection,
+    organization_id: UUID,
+    claim: ClaimedJob,
+    transport_status: str,
+    policy: ClaimPolicy,
+    retry_seconds: int,
+) -> str:
+    connection.execute(
+        text("SELECT set_config('app.organization_id', :tenant, true)"),
+        {"tenant": str(organization_id)},
+    )
+    row = (
+        connection.execute(
+            text("""
+                SELECT state, attempts, claim_owner, claim_generation,
+                       handoff_owner, handoff_generation
+                FROM public.delivery_jobs
+                WHERE id = :job AND claim_generation = :generation
+                FOR UPDATE
+            """),
+            {"job": claim.id, "generation": claim.generation},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if (
+        row is None
+        or row["state"] != "CLAIMED"
+        or claim.owner not in (row["claim_owner"], row["handoff_owner"])
+        or row["handoff_generation"] not in (None, claim.generation)
+    ):
+        return "STALE"
+    outcome = _reconcile_outcome(
+        connection, transport_status, row["attempts"], policy, retry_seconds
+    )
+    _set_claim_context(connection, claim)
+    updated = connection.execute(
+        text("""
+            UPDATE public.delivery_jobs
+            SET state = :state,
+                claim_owner = NULL,
+                claimed_at = NULL,
+                lease_expires_at = NULL,
+                handoff_owner = NULL,
+                handoff_generation = NULL,
+                handoff_fenced_at = NULL,
+                not_before = COALESCE(:not_before, not_before),
+                last_outcome = :detail,
+                updated_at = clock_timestamp()
+            WHERE id = :job
+              AND state = 'CLAIMED'
+              AND claim_generation = :generation
+        """),
+        {
+            "job": claim.id,
+            "state": outcome.state,
+            "not_before": outcome.not_before,
+            "detail": outcome.detail,
+            "generation": claim.generation,
+        },
+    )
+    if updated.rowcount != 1:
+        return "STALE"
+    if outcome.state != "READY":
+        connection.execute(
+            text("DELETE FROM public.protected_delivery_material WHERE job_id = :job"),
+            {"job": claim.id},
+        )
+    return outcome.state
+
+
+def reconcile_delivery_handoff(
+    engine: Engine,
+    organization_id: UUID,
+    claim: ClaimedJob,
+    transport_status: str,
+    policy: ClaimPolicy,
+    retry_seconds: int,
+) -> str:
+    """Reconcile an existing ordinary handoff fence after definitive evidence."""
+    with engine.begin() as observer:
+        observer.execute(
+            text("SELECT set_config('app.organization_id', :tenant, true)"),
+            {"tenant": str(organization_id)},
+        )
+        observed = readback_delivery_settlement(observer, organization_id, claim)
+    if observed is None or observed["claim_generation"] != claim.generation:
+        return "STALE"
+    if (
+        observed["claim_owner"] is None
+        and observed.get("handoff_generation") is None
+        and observed["state"] in ("SENT", "READY", "FAILED")
+    ):
+        return str(observed["state"])
+    if transport_status not in ("SENT", "NOT_SENT"):
+        return "AMBIGUOUS"
+    with engine.begin() as connection:
+        return _apply_handoff_reconciliation(
+            connection, organization_id, claim, transport_status, policy, retry_seconds
+        )

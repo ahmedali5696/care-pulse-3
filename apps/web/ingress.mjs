@@ -1,5 +1,8 @@
 import { createServer } from "node:http";
+import { once } from "node:events";
 import next from "next";
+import { GET as streamEvents } from "./app/api/events/stream/route.ts";
+import { nativeStreamRequest } from "./auth/sse.ts";
 import {
   acquireWebAdmissionPermit,
   isCompatEnabled,
@@ -19,6 +22,54 @@ function denyUnavailable(response) {
     });
   }
   response.end(JSON.stringify({ error: "Service unavailable" }));
+}
+
+async function pipeEventStream(response, body, signal) {
+  const reader = body.getReader();
+  // Unlike pipeTo, this observes source failure even while a native write awaits drain.
+  void reader.closed.catch(() => response.destroy());
+  try {
+    response.flushHeaders();
+    while (!signal.aborted) {
+      const chunk = await reader.read();
+      if (chunk.done) { response.end(); return; }
+      if (signal.aborted) return;
+      if (!response.write(chunk.value)) await once(response, "drain", { signal });
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+async function serveEventStream(request, response) {
+  const abort = new AbortController();
+  const disconnect = () => abort.abort();
+  response.once("close", disconnect);
+  try {
+    const headers = new Headers();
+    for (const name of ["cookie", "last-event-id"]) {
+      const header = request.headers[name];
+      if (header !== undefined) headers.set(name, Array.isArray(header) ? header.join(",") : header);
+    }
+    const url = new URL(request.url, "http://localhost:3000");
+    const eventResponse = await streamEvents(nativeStreamRequest(url, headers, abort.signal));
+    if (abort.signal.aborted) {
+      await eventResponse.body?.cancel().catch(() => {});
+      return;
+    }
+    response.writeHead(eventResponse.status, Object.fromEntries(eventResponse.headers));
+    if (eventResponse.ok && eventResponse.body) {
+      await pipeEventStream(response, eventResponse.body, abort.signal);
+    } else {
+      response.end(Buffer.from(await eventResponse.arrayBuffer()));
+    }
+  } catch {
+    if (response.headersSent || abort.signal.aborted) response.destroy();
+    else denyUnavailable(response);
+  } finally {
+    response.off("close", disconnect);
+  }
 }
 
 createServer(async (request, response) => {
@@ -71,6 +122,11 @@ createServer(async (request, response) => {
   if (permit) {
     response.once("finish", finishPermit);
     response.once("close", finishPermit);
+  }
+
+  if (request.method === "GET" && urlPath === "/api/events/stream") {
+    await serveEventStream(request, response);
+    return;
   }
 
   handle(request, response).catch(() => {

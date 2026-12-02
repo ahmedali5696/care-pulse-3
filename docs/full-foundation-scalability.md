@@ -157,3 +157,98 @@ The candidate saves 21m05s elapsed (56.1%), reduces the longest DB lane by 60.1%
 All seven candidate jobs succeeded. The final [aggregate job #140675039034](https://github.com/ahmedali5696/care-pulse-3/actions/runs/46046839004/job/140675039034) emitted `FOUNDATION_FULL_ACCEPTED sha=c12a87224d794768d60fa3f759e8db9df9377aaf run=46046839004 attempt=1`. Independent read-only retrieval verified all four baseline and five candidate receipt ZIP digests, their exact SHA/run/attempt, PASS/zero-skip/cleanup statuses, all 68 unchanged report identity digests and counts, candidate coverage and schema provenance, and 1,494 total cases. Candidate artifacts: Core 15223870304, Clinical 15222133854, Stack 15222164199, Historical 15222004395, Compatibility 15222878200. The lane-assignment manifest changed from `a259416a804bf447ed39ee4288d62b183874235797349bfae4fa31cdbeaee999` to `badb749f08bcaa4ee16ce8fd594cdc5d13069817b30f2035d59f4877be049ddd`; the report identities did not change.
 
 Both DB lanes independently provision real disposable PostgreSQL at head `0072_b20_worker`, scan evidence and seal only after verified cleanup. Stack, immutable Historical, bounded Compatibility and protected diagnostic modes remain unchanged. No production SQL, migration, security assertion, identity, fixture or timeout changed. The accumulated environment is the demonstrated CI performance problem; the isolation/order correction preserves explicit cross-tenant fixtures and unrestricted probes. No further actionable engineering defect is established within this assignment. Synthetic engineering evidence supports independent acceptance review only, not production performance or cutover approval, merge, release, deployment or Wave 4 authority. No redundant runs were dispatched for closure.
+
+## Wave 4 B-21 measured acceptance (2026-11-29)
+
+The [B-21 owner evidence](../specs/006-wave-4-supporting-services/quickstart.md#b-21-owner-verification-t012-t023---accepted-synthetic-engineering-evidence) records accepted executable `ad6e6fc64b8763c0e3071ed34d92fad59230dfcf`, [Full #46250081483 attempt 1](https://github.com/ahmedali5696/care-pulse-3/actions/runs/46250081483/attempts/1), all seven jobs successful and five independently validated schema-3 receipts. Compare accepted D-10 `fc30db6f4c79027352dd5ee562976cf9dbd312c1`, [#46199133565](https://github.com/ahmedali5696/care-pulse-3/actions/runs/46199133565/attempts/1).
+
+| Metric | D-10 | B-21 |
+| --- | ---: | ---: |
+| Workflow elapsed | 871s | 1107s |
+| Common | 90s | 117s |
+| Core | 757s | 727s |
+| Clinical | 433s | 636s |
+| Stack | 740s | 965s |
+| Historical | 135s | 125s |
+| Compatibility | 316s | 261s |
+| Final gate | 13s | 14s |
+| Aggregate runner-minutes (exact seconds / 60) | 2484/60 | 2845/60 |
+| Mandatory cases / reports | 1502 / 70 | 1544 / 75 |
+
+Critical path shifted from Common -> Core -> gate to Common -> Stack -> gate (1096s job work plus 11s queue/handoff). Clinical adds 31 PostgreSQL cases; Stack adds 11 actual BFF/scanner/private-volume cases across four reports (44.31s suite time). All 70 predecessor counts, identities and lane assignments preserved; zero mandatory failures/skips. The changed coverage, service setup and hosted variability limit causal comparisons. Stack is 239s longer than Core by completion time; earlier Stack suites also took longer. No automatic repartition, new numerical threshold, production optimization or measurement-only run. Per-report actual times, pins, receipt digests and governance limitations remain in the linked owner record. This synthetic engineering evidence does not authorize production file uploads or release.
+
+## Wave 4 B-25 measured acceptance (2026-11-30)
+
+[B-25 owner evidence](../specs/006-wave-4-supporting-services/quickstart.md#b-25-integration-evidence-and-owner-closure-t044-t049---2026-11-30) records exact executable `fe5abea1bc05c92d7d78379fffd15bbc81bd9784`, [Full #46377311835 attempt 1](https://github.com/ahmedali5696/care-pulse-3/actions/runs/46377311835/attempts/1), all seven jobs successful and five independently validated receipts. Compare preceding accepted B-23 #46311157593 attempt 1 at `2119e930df5f5bc89a19fc636713649fa57795de`.
+
+| Metric | B-23 | B-25 |
+| --- | ---: | ---: |
+| Workflow elapsed | 973s | 1122s |
+| Common | 111s | 93s |
+| Core | 748s | 711s |
+| Clinical | 844s | 744s |
+| Stack | 845s | 1004s |
+| Historical | 166s | 180s |
+| Compatibility | 326s | 259s |
+| Final gate | 7s | 13s |
+| Aggregate runner-minutes (exact seconds / 60) | 3047/60 | 3004/60 |
+| Mandatory cases / reports | 1652 / 83 | 1664 / 86 |
+
+Critical path remains Common -> Stack -> gate (1110s job intervals plus 12s queue/handoff/final update). Clinical adds seven real PostgreSQL races (14.46s); Stack adds five real process/mail cases (16.10s + 33.10s). All 83 predecessor counts and identities preserved; zero mandatory failures/skips; ordinary head 0080, historical/compatibility pins unchanged. The failed accumulated diagnostic found 668 active tenants, 443 earlier IDs, one earlier unsettled source and no target delivery attempt. Corrected owner discovery excludes idle tenants without increasing original 25s assertion or batch limit. Final successful runtime proves the existing assertion, not a general throughput guarantee. Observed wall +149s, aggregate job seconds -43; changed coverage, setup/teardown and hosted variability limit attribution. No measurement-only dispatch, new lane, repartition, numerical threshold or production performance claim. Full timings and receipt digests in linked owner record.
+
+## Wave 4 D-12 measured executable verification (2026-11-30)
+
+[D-12 E1 evidence](../specs/006-wave-4-supporting-services/quickstart.md#exact-current-executable-verification-e1-and-residual-disposition), exact executable `352843bcb721c67f4686c83e5e527e9bb556772a`, [Full #46396354862 attempt 1](https://github.com/ahmedali5696/care-pulse-3/actions/runs/46396354862/attempts/1), all seven jobs successful and five independently verified actual ZIP receipts. Compare accepted B-25 E0 above.
+
+| Metric | B-25 | D-12 E1 |
+| --- | ---: | ---: |
+| Workflow elapsed | 1122s | 1084s |
+| Common | 93s | 108s |
+| Core | 711s | 956s |
+| Clinical | 744s | 763s |
+| Stack | 1004s | 898s |
+| Historical | 180s | 169s |
+| Compatibility | 259s | 268s |
+| Final gate | 13s | 10s |
+| Aggregate runner-minutes (exact seconds / 60) | 3004/60 | 3172/60 |
+| Mandatory cases / reports | 1664 / 86 | 1687 / 90 |
+
+Critical path shifts to Common -> Core -> gate (1074s job intervals plus 10s scheduling/handoff). Wall time -38s; aggregate job time +168s. Core adds 14 cases (T051 44.24s, T054 12.33s); Clinical adds nine cases (T052 9.12s, T053 11.21s). All 86 predecessor counts, identities and lane assignments preserved. Existing Core reports also ran longer; coverage, fixture cost and hosted variability prevent causal attribution of the entire +245s Core delta. The failed accumulated T051 scan (290.25s) was replaced by the existing isolated actual-login disposable fixture with unrestricted probes preserved and live context explicitly checked. Corrected B-25 witness IDs avoid a fixture collision without weakening the process proof. The successful run has zero mandatory failures/skips. No new lane, measurement-only dispatch, timeout increase, numerical threshold or production performance claim. T053/T055 remain blocked by the B-05 archive authority discrepancy; these measurements do not close that product gap or authorize future scope.
+
+## Wave 4 B-24 measured executable acceptance (2026-11-30)
+
+[B-24 owner evidence and complete timings](../specs/006-wave-4-supporting-services/quickstart.md#b-24-exact-executable-acceptance-and-owner-closure-t056-t062-2026-11-30), exact executable `42e8301a0d86cb383918a2f702aad901295630d8`, [Full #46428751896 attempt 1](https://github.com/ahmedali5696/care-pulse-3/actions/runs/46428751896/attempts/1); all seven jobs successful, five actual ZIPs independently validated. Compare subsequently accepted [D-12 E2](../specs/006-wave-4-supporting-services/quickstart.md#e2-authorized-patient-lifecycle-correction-and-d-12-closure), not historical E1 above; E2 resolved the archive blocker.
+
+| Metric | D-12 E2 | B-24 |
+| --- | ---: | ---: |
+| Workflow elapsed | 1183s | 1244s |
+| Common | 91s | 88s |
+| Core | 1010s | 897s |
+| Clinical | 813s | 583s |
+| Stack | 1070s | 1140s |
+| Historical | 183s | 188s |
+| Compatibility | 257s | 337s |
+| Final gate | 10s | 6s |
+| Aggregate runner-minutes (exact seconds / 60) | 3434/60 | 3239/60 |
+| Mandatory cases / reports | 1697 / 90 | 1721 / 92 |
+
+Critical path remains Common -> Stack -> gate (1234s job intervals plus 10s scheduling/handoff). Wall +61s, aggregate job time -195s. Clinical adds 21 PostgreSQL cases (21.86s); Stack adds three actual service/controlled-transport cases (11.04s). All 90 predecessor report counts, identities and lane assignments preserved; ordinary head 0082, Historical and bounded Compatibility pins unchanged. Setup, existing report durations and hosted variability differ, so do not attribute entire Stack +70s or aggregate reduction to B-24. Exact existing RLS and auth/mail inventory assertions required adding the two new tables; neither weakened. Zero mandatory failures/skips; no measurement-only dispatch, extra lane, timeout increase, numerical gate or production throughput claim. Full receipt digests and report timings in linked owner record.
+
+## Wave 4 B-26 measured executable acceptance (2026-12-01)
+
+[B-26 owner evidence and all 95 report timings](../specs/006-wave-4-supporting-services/quickstart.md#b-26-exact-executable-acceptance-and-owner-closure-t063-t068-2026-12-01), executable `70ea145f803b5369d5bab5ea5504140c013a248d`, [Full #46641692729 attempt 1](https://github.com/ahmedali5696/care-pulse-3/actions/runs/46641692729/attempts/1). All seven jobs successful, five actual receipt ZIPs independently validated, zero mandatory failures/skips.
+
+| Metric | B-24 | B-26 |
+| --- | ---: | ---: |
+| Workflow elapsed | 1244s | 1175s |
+| Common | 88s | 104s |
+| Core | 897s | 871s |
+| Clinical | 583s | 628s |
+| Stack | 1140s | 1047s |
+| Historical | 188s | 146s |
+| Compatibility | 337s | 252s |
+| Final gate | 6s | 12s |
+| Aggregate runner-minutes (exact seconds / 60) | 3239/60 | 3060/60 |
+| Mandatory cases / reports | 1721 / 92 | 1728 / 95 |
+
+Critical path Common -> Stack -> gate: 1163s job intervals plus 12s scheduling/handoff. Wall -69s; aggregate runner time -179s. Core adds three actual PostgreSQL metric cases (74.51s), Stack adds three actual BFF/signed/concurrency cases (37.70s) and one isolated missing-bound case (7.07s). Assignment follows database vs actual HTTP/service dependency; no repartition, lane addition, mandatory selector removal or timeout increase. All 92 predecessor report identities/counts/assignments preserved; ordinary head 0083_b26_metrics, Historical and Compatibility pins unchanged. Timing variation and changed coverage preclude attributing the elapsed reduction solely to B-26. No new production throughput target or measurement-only run. Successful ordered-race assertions execute against actual PostgreSQL; dynamic witness print literals are unavailable because pytest captures passing stdout, as disclosed in the owner record.

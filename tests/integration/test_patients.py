@@ -15,6 +15,7 @@ import pytest
 from carepulse.identity.contracts import ContractError
 from carepulse.identity.signing import canonical_payload, canonical_query
 from carepulse.main import app
+from carepulse.notifications.evidence import append_sensitive_audit
 from carepulse.patients.contracts import INTAKE_FIELDS, ReadPatient
 from carepulse.patients.lifecycle import (
     lock_patient_for_existing_appointment,
@@ -493,11 +494,13 @@ def test_issue_12_owner_unarchive_restores_guard_and_retains_reference(patient_b
             ]["items"][0]["id"]
             == patient["id"]
         )
-        assert (
-            private_request(clinic, clinic.receptionist, query={"archived": "true"})[0]
-            == 403
+        status, listing = private_request(
+            clinic, clinic.receptionist, query={"archived": "true"}
         )
-        assert private_request(clinic, clinic.receptionist, path)[0] == 404
+        assert status == 200 and listing["data"]["items"][0]["id"] == patient["id"]
+        status, detail = private_request(clinic, clinic.receptionist, path)
+        assert status == 200 and detail["data"]["archived"] is True
+        assert set(detail["data"]) == set(ReadPatient.model_fields)
         assert (
             private_request(
                 clinic,
@@ -508,16 +511,16 @@ def test_issue_12_owner_unarchive_restores_guard_and_retains_reference(patient_b
             )[0]
             == 404
         )
-        for operation in ("archive", "unarchive"):
+        for operation, revision in (("archive", 1), ("unarchive", 0)):
             assert (
                 private_request(
                     clinic,
                     clinic.receptionist,
                     path + "/" + operation,
                     method="POST",
-                    body={"reason": "denied", "expected_lifecycle_revision": 1},
+                    body={"reason": "denied", "expected_lifecycle_revision": revision},
                 )[0]
-                == 403
+                == 409
             )
         assert (
             private_request(
@@ -630,6 +633,240 @@ def test_issue_12_owner_unarchive_restores_guard_and_retains_reference(patient_b
     finally:
         with clinic.migration.begin() as connection:
             connection.execute(text(f"DROP TABLE public.{marker}"))
+
+
+@pytest.mark.parametrize("role", ["receptionist", "manager"])
+def test_signed_receptionist_lifecycle_exact_target_and_live_authority(
+    patient_backend, role
+):
+    from test_pricing import _fresh_receptionist_session, _owner_changes_manager
+
+    clinic = patient_backend
+    actor = clinic.receptionist
+    if role == "manager":
+        _owner_changes_manager(clinic, True, 0)
+        actor = _fresh_receptionist_session(clinic, 1)
+    patient = create_patient(clinic)
+    other = create_patient(clinic)
+    foreign = uuid4()
+    with clinic.migration.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO public.patients (id, organization_id, name_parts, date_of_birth) VALUES (:id, :tenant, ARRAY['Foreign','Family','Patient'], DATE '2000-01-01')"
+            ),
+            {"id": foreign, "tenant": clinic.other},
+        )
+    path = f"/v1/patients/{patient['id']}"
+    body = {"reason": "Synthetic lifecycle", "expected_lifecycle_revision": 0}
+    before = effects(clinic)
+    for operation in ("archive", "unarchive"):
+        for identifier in (foreign, uuid4()):
+            status, denied = private_request(
+                clinic,
+                actor,
+                f"/v1/patients/{identifier}/{operation}",
+                method="POST",
+                body=body,
+            )
+            assert status == 404 and "data" not in denied
+    with signed_test_transaction(
+        clinic,
+        actor,
+        method="POST",
+        path=path + "/archive",
+        purpose="PATIENT_REGISTRY",
+        body=body,
+    ) as (connection, authorized):
+        assert authorized.operational_manager == (role == "manager")
+        for identifier in (other["id"], foreign):
+            assert (
+                connection.execute(
+                    text(
+                        "UPDATE public.patients SET archived=true, lifecycle_revision=lifecycle_revision+1 WHERE id=:id"
+                    ),
+                    {"id": identifier},
+                ).rowcount
+                == 0
+            )
+        with pytest.raises(DBAPIError) as denied, connection.begin_nested():
+            connection.execute(
+                text(
+                    "UPDATE public.patients SET archived=true, lifecycle_revision=lifecycle_revision+1, phone_raw='forged' WHERE id=:id"
+                ),
+                {"id": patient["id"]},
+            )
+        assert denied.value.orig.sqlstate == "42501"
+    assert effects(clinic) == before
+    # A valid transition without matching durable evidence must fail at commit.
+    with (
+        pytest.raises(DBAPIError) as missing_audit,
+        signed_test_transaction(
+            clinic,
+            actor,
+            method="POST",
+            path=path + "/archive",
+            purpose="PATIENT_REGISTRY",
+            body=body,
+        ) as (connection, _),
+    ):
+        assert (
+            connection.execute(
+                text(
+                    "UPDATE public.patients SET archived=true, lifecycle_revision=lifecycle_revision+1 WHERE id=:id"
+                ),
+                {"id": patient["id"]},
+            ).rowcount
+            == 1
+        )
+    assert missing_audit.value.orig.sqlstate == "42501"
+    assert effects(clinic) == before
+    assert private_request(clinic, actor, path)[1]["data"] == patient
+    # Even a correctly signed lifecycle transition cannot fabricate actor or target.
+    with signed_test_transaction(
+        clinic,
+        actor,
+        method="POST",
+        path=path + "/archive",
+        purpose="PATIENT_REGISTRY",
+        body=body,
+    ) as (connection, _):
+        fields = {
+            "organization_id": clinic.tenant,
+            "actor_staff_id": UUID(actor.staff_id),
+            "actor_role": actor.role,
+            "action": "patients.archive",
+            "reason": body["reason"],
+            "correlation_id": str(uuid4()),
+            "before_state": {
+                "patient_id": patient["id"],
+                "archived": False,
+                "lifecycle_revision": 0,
+            },
+            "after_state": {
+                "patient_id": patient["id"],
+                "archived": True,
+                "lifecycle_revision": 1,
+            },
+        }
+        with pytest.raises(DBAPIError) as denied, connection.begin_nested():
+            append_sensitive_audit(connection, fields)
+        assert denied.value.orig.sqlstate == "42501"
+        for forged in (
+            {
+                "actor_staff_id": UUID(clinic.owner.staff_id),
+                "actor_role": "DOCTOR_OWNER",
+            },
+            {"after_state": {**fields["after_state"], "patient_id": other["id"]}},
+            {"after_state": {**fields["after_state"], "lifecycle_revision": 2}},
+        ):
+            with pytest.raises(DBAPIError) as denied, connection.begin_nested():
+                assert (
+                    connection.execute(
+                        text(
+                            "UPDATE public.patients SET archived=true, lifecycle_revision=lifecycle_revision+1 WHERE id=:id"
+                        ),
+                        {"id": patient["id"]},
+                    ).rowcount
+                    == 1
+                )
+                append_sensitive_audit(connection, {**fields, **forged})
+            assert denied.value.orig.sqlstate == "42501"
+    assert effects(clinic) == before
+    assert private_request(clinic, actor, path)[1]["data"] == patient
+    for revision, operation in enumerate(("archive", "unarchive")):
+        body["expected_lifecycle_revision"] = revision
+        status, reply = private_request(
+            clinic, actor, path + "/" + operation, method="POST", body=body
+        )
+        assert status == 200, reply
+        assert reply["data"] == {
+            **patient,
+            "archived": operation == "archive",
+            "lifecycle_revision": revision + 1,
+        }
+        status, denied = private_request(
+            clinic, actor, path + "/" + operation, method="POST", body=body
+        )
+        assert status == 409 and "data" not in denied
+    assert effects(clinic) == (before[0], before[1] + 2, *before[2:])
+    with clinic.migration.begin() as connection:
+        audits = connection.execute(
+            text("""
+            SELECT action, actor_staff_id::text, actor_role, reason,
+                   before_state->>'lifecycle_revision', after_state->>'lifecycle_revision',
+                   before_state->>'archived', after_state->>'archived'
+            FROM public.sensitive_audit WHERE organization_id=:tenant
+              AND after_state->>'patient_id'=:patient AND action IN ('patients.archive','patients.unarchive')
+            ORDER BY action
+        """),
+            {"tenant": clinic.tenant, "patient": patient["id"]},
+        ).all()
+        assert audits == [
+            (
+                "patients.archive",
+                actor.staff_id,
+                "RECEPTIONIST",
+                body["reason"],
+                "0",
+                "1",
+                "false",
+                "true",
+            ),
+            (
+                "patients.unarchive",
+                actor.staff_id,
+                "RECEPTIONIST",
+                body["reason"],
+                "1",
+                "2",
+                "true",
+                "false",
+            ),
+        ]
+        with pytest.raises(DBAPIError), connection.begin_nested():
+            connection.execute(
+                text(
+                    "UPDATE public.sensitive_audit SET reason='forged' WHERE organization_id=:tenant AND action='patients.archive'"
+                ),
+                {"tenant": clinic.tenant},
+            )
+    body["expected_lifecycle_revision"] = 2
+    if role == "manager":
+        _owner_changes_manager(clinic, False, 1)
+        before = effects(clinic)
+        assert (
+            private_request(clinic, actor, path + "/archive", method="POST", body=body)[
+                0
+            ]
+            == 401
+        )
+        assert effects(clinic) == before
+        actor = _fresh_receptionist_session(clinic, 2)
+        status, reply = private_request(
+            clinic, actor, path + "/archive", method="POST", body=body
+        )
+        assert status == 200 and reply["data"]["archived"] is True
+        body["expected_lifecycle_revision"] = 3
+        status, reply = private_request(
+            clinic, actor, path + "/unarchive", method="POST", body=body
+        )
+        assert status == 200 and reply["data"]["archived"] is False
+        _owner_changes_manager(clinic, True, 2)
+        actor = _fresh_receptionist_session(clinic, 3)
+    with clinic.migration.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE public.staff_accounts SET enabled=false, security_revision=security_revision+1 WHERE id=:id"
+            ),
+            {"id": actor.staff_id},
+        )
+    before = effects(clinic)
+    body["expected_lifecycle_revision"] = 4 if role == "manager" else 2
+    status, denied = private_request(
+        clinic, actor, path + "/archive", method="POST", body=body
+    )
+    assert status in (401, 403) and "data" not in denied
+    assert effects(clinic) == before
 
 
 def browser_request(cookie, path="/api/patients", *, method="GET", body=None, key=None):
@@ -836,19 +1073,9 @@ def test_invited_roles_family_intake_archived_visibility_and_foreign_cursor(
             == 422
         )
     assert browser_request(cookie, path + "?include=visits")[0] == 422
-    if role == "receptionist":
-        assert (
-            browser_request(
-                cookie,
-                path + "/archive",
-                method="POST",
-                body={"expected_lifecycle_revision": 0, "reason": "Denied"},
-            )[0]
-            == 403
-        )
     assert (
         browser_request(
-            sessions.owner,
+            cookie,
             path + "/archive",
             method="POST",
             body={"expected_lifecycle_revision": 0, "reason": "Synthetic archive"},
@@ -859,13 +1086,14 @@ def test_invited_roles_family_intake_archived_visibility_and_foreign_cursor(
         patient["id"] for patient in browser_request(cookie)[1]["data"]["items"]
     }
     status, archived_listing = browser_request(cookie, "/api/patients?archived=true")
-    assert status == (200 if role == "owner" else 403)
-    if role == "owner":
-        assert first["data"]["id"] in {
-            patient["id"] for patient in archived_listing["data"]["items"]
-        }
+    assert status == 200
+    assert first["data"]["id"] in {
+        patient["id"] for patient in archived_listing["data"]["items"]
+    }
     expected = 200 if role == "owner" else 404
-    assert browser_request(cookie, path)[0] == expected
+    status, archived_detail = browser_request(cookie, path)
+    assert status == 200 and archived_detail["data"]["archived"] is True
+    assert set(archived_detail["data"]) == set(ReadPatient.model_fields)
     status, archived_edit = browser_request(
         cookie,
         path,
@@ -880,18 +1108,9 @@ def test_invited_roles_family_intake_archived_visibility_and_foreign_cursor(
         )
     else:
         assert browser_request(cookie, method="POST", body=fields, key=key)[0] == 404
-        assert (
-            browser_request(
-                cookie,
-                path + "/unarchive",
-                method="POST",
-                body={"expected_lifecycle_revision": 1, "reason": "Denied"},
-            )[0]
-            == 403
-        )
     assert (
         browser_request(
-            sessions.owner,
+            cookie,
             path + "/unarchive",
             method="POST",
             body={"expected_lifecycle_revision": 1, "reason": "Synthetic unarchive"},

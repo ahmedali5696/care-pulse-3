@@ -10,11 +10,13 @@ from uuid import uuid4
 
 import pytest
 from carepulse.identity.contracts import ContractError
+from carepulse.patients.contracts import ArchivePatient
 from carepulse.patients.lifecycle import (
     lock_patient_for_existing_appointment,
     lock_patient_for_new_appointment,
     lock_patient_lifecycle,
 )
+from carepulse.patients.service import PatientTarget, archive_patient
 from runtime_identity_fixture import signed_test_transaction
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -63,14 +65,10 @@ def patient_storage(boundary_data):
 
 
 @contextmanager
-def _tx(
-    clinic, tenant, *, method="POST", patient_id=None, archive=False, booking=False
-):
+def _tx(clinic, tenant, *, method="POST", patient_id=None, booking=False):
     path = "/v1/appointments" if booking else "/v1/patients"
     if patient_id is not None and not booking:
         path += f"/{patient_id}"
-    if archive:
-        path += "/archive"
     with signed_test_transaction(
         clinic,
         clinic.actors[tenant],
@@ -85,6 +83,21 @@ def _tx(
         key=str(uuid4()) if method != "GET" else "",
     ) as (connection, _):
         yield connection
+
+
+def _archive(clinic, tenant, patient_id):
+    command = ArchivePatient(
+        reason="Synthetic D-03 archive", expected_lifecycle_revision=0
+    )
+    with signed_test_transaction(
+        clinic,
+        clinic.actors[tenant],
+        method="POST",
+        path=f"/v1/patients/{patient_id}/archive",
+        purpose="PATIENT_REGISTRY",
+        body=command.model_dump(mode="json"),
+    ) as (connection, actor):
+        return archive_patient(connection, PatientTarget(actor, patient_id), command)
 
 
 def _create(connection, tenant, *, phone=None, name=None, dob=None):
@@ -414,15 +427,7 @@ def test_archive_revision_immutability_and_existing_id_continuation(patient_stor
     with _tx(clinic, tenant, patient_id=patient_id, booking=True) as connection:
         lifecycle = lock_patient_for_new_appointment(connection, tenant, patient_id)
         assert (lifecycle.archived, lifecycle.revision) == (False, 0)
-    with _tx(clinic, tenant, patient_id=patient_id, archive=True) as connection:
-        connection.execute(
-            text("""
-                UPDATE public.patients
-                SET archived = true, lifecycle_revision = lifecycle_revision + 1
-                WHERE id = :id
-            """),
-            {"id": patient_id},
-        )
+    assert _archive(clinic, tenant, patient_id)["archived"] is True
     with _tx(clinic, tenant, patient_id=patient_id, booking=True) as connection:
         with pytest.raises(ContractError) as blocked:
             lock_patient_for_new_appointment(connection, tenant, patient_id)
@@ -489,15 +494,7 @@ def test_archive_preserves_existing_record_reference(patient_storage):
             {"tenant": tenant, "patient": patient_id},
         )
     try:
-        with _tx(clinic, tenant, patient_id=patient_id, archive=True) as connection:
-            connection.execute(
-                text("""
-                    UPDATE public.patients
-                    SET archived = true, lifecycle_revision = lifecycle_revision + 1
-                    WHERE organization_id = :tenant AND id = :patient
-                """),
-                {"tenant": tenant, "patient": patient_id},
-            )
+        assert _archive(clinic, tenant, patient_id)["archived"] is True
         with _tx(clinic, tenant, patient_id=patient_id, booking=True) as connection:
             assert lock_patient_for_existing_appointment(
                 connection, tenant, patient_id

@@ -9,7 +9,8 @@ import json
 import os
 import re
 import stat
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from hashlib import sha256
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -32,6 +33,9 @@ _POLICY_NUMBERS = (
     "signed_request_freshness_seconds",
     "signed_request_max_skew_seconds",
     "download_grant_expiry_seconds",
+    "sse_poll_interval_ms",
+    "sse_batch_limit",
+    "sse_max_auth_recheck_interval_ms",
 )
 _FILE_POLICY_KEYS = frozenset(
     {
@@ -83,6 +87,9 @@ class SecurityPolicy:
     signed_request_freshness_seconds: int
     signed_request_max_skew_seconds: int
     download_grant_expiry_seconds: int
+    sse_poll_interval_ms: int
+    sse_batch_limit: int
+    sse_max_auth_recheck_interval_ms: int
     file_policy: FilePolicy
 
 
@@ -118,6 +125,269 @@ class ServiceConfig:
     delivery_retry_seconds: int | None = None
     mail_base_url: str | None = None
     gate_db_password: str | None = None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class FileRuntimeSettings:
+    root: Path
+    lease_seconds: int
+    scan_timeout_seconds: int
+    disposal_enabled: bool
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class WorkerNotificationSettings:
+    batch_limit: int
+    lease_seconds: int
+    max_attempts: int
+    retry_seconds: int
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class WorkerCutoffSettings:
+    batch_limit: int
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class WorkerMailSettings:
+    socket_path: Path
+    timeout_seconds: int
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class WorkerCleanupSettings:
+    root: Path
+    lease_seconds: int
+    scan_timeout_seconds: int
+    disposal_enabled: bool
+    batch_limit: int
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class WorkerPushSettings:
+    batch_limit: int
+    lease_seconds: int
+    max_attempts: int
+    retry_seconds: int
+    private_key_pem: bytes
+    subject: str
+    transport_timeout_seconds: int
+    transport_ttl_seconds: int
+    transport_vapid_expiry_seconds: int
+
+
+def _positive_bounded(
+    name: str, *, minimum: int = 1, maximum: int = _MAX_POLICY_INTEGER
+) -> int:
+    value = _positive_seconds(name)
+    if not minimum <= value <= maximum:
+        raise ConfigError(f"Invalid {name}")
+    return value
+
+
+def report_range_limit(purpose: str) -> int:
+    """Only the affected reporting route requires its explicit range policy."""
+    name = {
+        "REPORT_TRENDS_READ": "CP_REPORT_TRENDS_MAX_DAYS",
+        "REPORT_THROUGHPUT_READ": "CP_REPORT_THROUGHPUT_MAX_SECONDS",
+    }[purpose]
+    return _positive_bounded(name)
+
+
+def worker_tick_seconds(config: ServiceConfig) -> int | None:
+    if config.db_user != "carepulse_worker":
+        raise ConfigError("Invalid worker runtime identity")
+    raw = os.environ.get("CP_WORKER_TICK_SECONDS", "")
+    if raw == "":
+        return None
+    return _positive_bounded("CP_WORKER_TICK_SECONDS", maximum=60)
+
+
+def worker_notification_settings(
+    config: ServiceConfig,
+) -> WorkerNotificationSettings:
+    """Explicit bounded notification-scheduling policy required for worker dispatch."""
+    if config.db_user != "carepulse_worker":
+        raise ConfigError("Invalid worker runtime identity")
+    return WorkerNotificationSettings(
+        batch_limit=_positive_bounded(
+            "CP_WORKER_NOTIFICATION_BATCH_LIMIT", maximum=1000
+        ),
+        lease_seconds=_positive_bounded(
+            "CP_WORKER_NOTIFICATION_LEASE_SECONDS", maximum=86_400
+        ),
+        max_attempts=_positive_bounded(
+            "CP_WORKER_NOTIFICATION_MAX_ATTEMPTS", maximum=100
+        ),
+        retry_seconds=_positive_bounded(
+            "CP_WORKER_NOTIFICATION_RETRY_SECONDS", maximum=86_400
+        ),
+    )
+
+
+def worker_cutoff_settings(config: ServiceConfig) -> WorkerCutoffSettings:
+    """Explicit bounded cutoff-discovery policy required for worker selection."""
+    if config.db_user != "carepulse_worker":
+        raise ConfigError("Invalid worker runtime identity")
+    return WorkerCutoffSettings(
+        batch_limit=_positive_bounded("CP_WORKER_CUTOFF_BATCH_LIMIT", maximum=1000)
+    )
+
+
+def worker_mail_settings(config: ServiceConfig) -> WorkerMailSettings:
+    """Private Unix-socket polling settings when worker mail scheduling is enabled."""
+    if config.db_user != "carepulse_worker" or not config.mail_enabled:
+        raise ConfigError("Worker mail scheduling unavailable")
+    socket_path = Path(_required_path("CP_WORKER_MAIL_SOCKET_PATH"))
+    if (
+        not socket_path.is_absolute()
+        or ".." in socket_path.parts
+        or socket_path.is_symlink()
+    ):
+        raise ConfigError("Invalid CP_WORKER_MAIL_SOCKET_PATH")
+    timeout = _positive_bounded("CP_WORKER_MAIL_TIMEOUT_SECONDS", maximum=5)
+    return WorkerMailSettings(socket_path=socket_path, timeout_seconds=timeout)
+
+
+def worker_cleanup_settings(config: ServiceConfig) -> WorkerCleanupSettings:
+    """Explicit bounded abandoned-export disposal policy for worker dispatch.
+
+    Only the narrow cleanup capability is configured here; the B-21 owner
+    handler keeps every eligibility and fencing rule.
+    """
+    if config.db_user != "carepulse_worker":
+        raise ConfigError("Invalid worker runtime identity")
+    root = Path(_required_path("CP_FILE_ROOT"))
+    if not root.is_absolute() or ".." in root.parts:
+        raise ConfigError("Invalid CP_FILE_ROOT")
+    lease_seconds = _positive_bounded("CP_FILE_LEASE_SECONDS", maximum=86_400)
+    scan_timeout_seconds = _positive_bounded(
+        "CP_FILE_SCAN_TIMEOUT_SECONDS", maximum=86_400
+    )
+    if scan_timeout_seconds >= lease_seconds:
+        raise ConfigError("File scan timeout exceeds lease")
+    return WorkerCleanupSettings(
+        root=root,
+        lease_seconds=lease_seconds,
+        scan_timeout_seconds=scan_timeout_seconds,
+        disposal_enabled=_flag("CP_FILE_DISPOSAL_ENABLED"),
+        batch_limit=_positive_bounded("CP_WORKER_CLEANUP_BATCH_LIMIT", maximum=1000),
+    )
+
+
+def worker_push_settings(config: ServiceConfig) -> WorkerPushSettings:
+    """Explicit bounded Doctor-attendance push policy required for dispatch.
+
+    Synthetic transport values only configure the B-24 owner send handler;
+    no production provider value is approved by this configuration.
+    """
+    if config.db_user != "carepulse_worker":
+        raise ConfigError("Invalid worker runtime identity")
+    return WorkerPushSettings(
+        batch_limit=_positive_bounded("CP_WORKER_PUSH_BATCH_LIMIT", maximum=1000),
+        lease_seconds=_positive_bounded("CP_WORKER_PUSH_LEASE_SECONDS", maximum=86_400),
+        max_attempts=_positive_bounded("CP_WORKER_PUSH_MAX_ATTEMPTS", maximum=100),
+        retry_seconds=_positive_bounded("CP_WORKER_PUSH_RETRY_SECONDS", maximum=86_400),
+        private_key_pem=_read_file(
+            "CP_PUSH_VAPID_PRIVATE_KEY_FILE", max_bytes=_MAX_SECRET_BYTES
+        ).encode(),
+        subject=_required("CP_PUSH_VAPID_SUBJECT"),
+        transport_timeout_seconds=_positive_bounded(
+            "CP_PUSH_TRANSPORT_TIMEOUT_SECONDS", maximum=300
+        ),
+        transport_ttl_seconds=_positive_bounded(
+            "CP_PUSH_TTL_SECONDS", maximum=2_147_483_647
+        ),
+        transport_vapid_expiry_seconds=_positive_bounded(
+            "CP_PUSH_VAPID_EXPIRY_SECONDS", maximum=86_400
+        ),
+    )
+
+
+def validate_worker_readiness_config(config: ServiceConfig) -> None:
+    """Reject partial or malformed worker scheduler policy while permitting disabled capabilities."""
+    if config.db_user != "carepulse_worker":
+        raise ConfigError("Invalid worker runtime identity")
+    worker_tick_seconds(config)
+    notification_keys = (
+        "CP_WORKER_NOTIFICATION_BATCH_LIMIT",
+        "CP_WORKER_NOTIFICATION_LEASE_SECONDS",
+        "CP_WORKER_NOTIFICATION_MAX_ATTEMPTS",
+        "CP_WORKER_NOTIFICATION_RETRY_SECONDS",
+    )
+    if any(os.environ.get(key, "") != "" for key in notification_keys):
+        worker_notification_settings(config)
+    if os.environ.get("CP_WORKER_CUTOFF_BATCH_LIMIT", "") != "":
+        worker_cutoff_settings(config)
+    if os.environ.get("CP_WORKER_CLEANUP_BATCH_LIMIT", "") != "":
+        worker_cleanup_settings(config)
+    push_keys = (
+        "CP_WORKER_PUSH_BATCH_LIMIT",
+        "CP_WORKER_PUSH_LEASE_SECONDS",
+        "CP_WORKER_PUSH_MAX_ATTEMPTS",
+        "CP_WORKER_PUSH_RETRY_SECONDS",
+        "CP_PUSH_VAPID_PRIVATE_KEY_FILE",
+        "CP_PUSH_VAPID_SUBJECT",
+        "CP_PUSH_TRANSPORT_TIMEOUT_SECONDS",
+        "CP_PUSH_TTL_SECONDS",
+        "CP_PUSH_VAPID_EXPIRY_SECONDS",
+    )
+    if any(os.environ.get(key, "") != "" for key in push_keys):
+        worker_push_settings(config)
+    if config.mail_enabled:
+        worker_mail_settings(config)
+    elif os.environ.get("CP_WORKER_MAIL_TIMEOUT_SECONDS", "") != "":
+        _positive_bounded("CP_WORKER_MAIL_TIMEOUT_SECONDS", maximum=5)
+
+
+def file_policy_digest(policy: SecurityPolicy) -> str:
+    fields = asdict(policy.file_policy)
+    for name in ("allowed_classes", "allowed_extensions", "allowed_mime_types"):
+        fields[name] = sorted(fields[name])
+    payload = {
+        "profile": "synthetic",
+        "file_policy": fields,
+        "download_grant_expiry_seconds": policy.download_grant_expiry_seconds,
+    }
+    return sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def sse_policy_digest(policy: SecurityPolicy) -> str:
+    payload = {
+        "profile": "synthetic",
+        "sse_poll_interval_ms": policy.sse_poll_interval_ms,
+        "sse_batch_limit": policy.sse_batch_limit,
+        "sse_max_auth_recheck_interval_ms": policy.sse_max_auth_recheck_interval_ms,
+    }
+    return sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def file_runtime_settings(config: ServiceConfig) -> FileRuntimeSettings:
+    """File-only capability; unrelated operations retain their existing config."""
+    from carepulse.files.crypto import parse_keyring
+    from carepulse.files.tables import ATTACHMENT_CLASSES
+
+    policy = config.policy.file_policy
+    if (
+        not ATTACHMENT_CLASSES.intersection(policy.allowed_classes)
+        or not policy.scanner_required
+        or not config.scan_enabled
+        or config.file_encryption_key is None
+    ):
+        raise ConfigError("Medical attachment processing unavailable")
+    parse_keyring(config.file_encryption_key)
+    root = Path(_required_path("CP_FILE_ROOT"))
+    if not root.is_absolute() or ".." in root.parts:
+        raise ConfigError("Invalid CP_FILE_ROOT")
+    lease = _positive_seconds("CP_FILE_LEASE_SECONDS")
+    timeout = _positive_seconds("CP_FILE_SCAN_TIMEOUT_SECONDS")
+    if timeout >= lease:
+        raise ConfigError("File scan timeout exceeds lease")
+    return FileRuntimeSettings(root, lease, timeout, _flag("CP_FILE_DISPOSAL_ENABLED"))
 
 
 def _required(name: str) -> str:

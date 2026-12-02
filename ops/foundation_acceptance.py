@@ -14,7 +14,7 @@ from ops import foundation_inventory as inventory
 HISTORICAL_SHA = "6cf2973c07f6e0ef2d8040d1eb3c235fd1598df7"
 SOURCE_SCHEMA = "0040_t173_numeric_money"
 CANDIDATE_SCHEMA = "0046_f01_audit_integrity"
-ORDINARY_SCHEMA = "0072_b20_worker"
+ORDINARY_SCHEMA = "0086_b27_preflight_discovery"
 RECEIPT_FILE = "foundation-full-receipt.json"
 EXPECTED_COVERAGE = {
     "ordinary-db-core": "current-head-db-core",
@@ -82,6 +82,24 @@ DIAGNOSTICS = {
     "w3-migration-replay",
     "w3-operation-boundaries",
     "w3-boundary-security",
+    "w4-file-persistence",
+    "w4-file-migration",
+    "w4-file-races",
+    "w4-exports",
+    "w4-export-races",
+    "w4-notifications",
+    "w4-notification-races",
+    "w4-worker-races",
+    "w4-db-security",
+    "w4-db-migrations",
+    "w4-db-invariants",
+    "w4-db-lock-order",
+    "w4-push-persistence",
+    "w4-metrics",
+    "w4-backend-interactions",
+    "w4-preflight-cleanup",
+    "w4-backend-security",
+    "w4-staff-acceptance",
     "compat-us1",
     "compat-us2",
     "compat-us3",
@@ -119,7 +137,7 @@ def github_context(env: dict[str, str]) -> dict:
     """Bind every receipt to the actual checked-out workflow run and PR merge."""
     event = _require(env, "GITHUB_EVENT_NAME", r"(push|pull_request|workflow_dispatch)")
     ref = _require(
-        env, "GITHUB_REF", r"refs/(heads/[A-Za-z0-9._/-]+|pull/[1-9][0-9]*/merge)"
+        env, "GITHUB_REF", r"refs/(heads/[A-Za-z0-9._/&-]+|pull/[1-9][0-9]*/merge)"
     )
     sha = _require(env, "GITHUB_SHA", r"[0-9a-f]{40}")
     run_id = _require(env, "GITHUB_RUN_ID", r"[1-9][0-9]*")
@@ -150,8 +168,8 @@ def github_context(env: dict[str, str]) -> dict:
         base = payload.get("base")
         if not isinstance(head, dict) or not isinstance(base, dict):
             raise ValueError("missing pull-request heads")
-        head_ref = _require(env, "GITHUB_HEAD_REF", r"[A-Za-z0-9._/-]+")
-        base_ref = _require(env, "GITHUB_BASE_REF", r"[A-Za-z0-9._/-]+")
+        head_ref = _require(env, "GITHUB_HEAD_REF", r"[A-Za-z0-9._/&-]+")
+        base_ref = _require(env, "GITHUB_BASE_REF", r"[A-Za-z0-9._/&-]+")
         if (
             payload["number"] != int(match.group(1))
             or head.get("ref") != head_ref

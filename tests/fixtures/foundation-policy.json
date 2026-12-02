@@ -12,6 +12,9 @@
   "signed_request_freshness_seconds": 90,
   "signed_request_max_skew_seconds": 15,
   "download_grant_expiry_seconds": 20,
+  "sse_poll_interval_ms": 250,
+  "sse_batch_limit": 16,
+  "sse_max_auth_recheck_interval_ms": 2000,
   "file_policy": {
     "allowed_extensions": [".txt"],
     "allowed_mime_types": ["text/plain"],

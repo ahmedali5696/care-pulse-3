@@ -33,7 +33,7 @@ def visible_patient(connection: Connection, actor: AuthorizedStaff, patient_id: 
         .mappings()
         .one_or_none()
     )
-    if patient is None or (patient["archived"] and actor.role != "DOCTOR_OWNER"):
+    if patient is None:
         raise ContractError(404)
     return patient
 
@@ -59,8 +59,6 @@ def _after(cursor: str | None, secret: str, scope: bytes) -> UUID | None:
 def search_patients(
     connection: Connection, actor: AuthorizedStaff, query: SearchPatients, secret: str
 ) -> dict:
-    if query.archived and actor.role != "DOCTOR_OWNER":
-        raise ContractError(403)
     scope = hashlib.sha256(
         json.dumps(
             [

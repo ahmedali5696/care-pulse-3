@@ -7,12 +7,14 @@ RUN python -m pip install "pip @ https://files.pythonhosted.org/packages/3f/06/3
     && python -c "import pip; assert pip.__version__ == '26.2.2'"
 
 COPY requirements.lock /srv/requirements.lock
-RUN python -m pip install --require-hashes --only-binary=:all: -r /srv/requirements.lock \
-    && python -m pip check
+COPY vendor/wheels/ /srv/vendor/wheels/
+RUN python -m pip install --require-hashes --only-binary=:all: --find-links=/srv/vendor/wheels -r /srv/requirements.lock \
+    && python -m pip check \
+    && python -c "import http_ece, py_vapid, pywebpush"
 
 COPY --chown=65532:65532 apps/api/carepulse/ /srv/apps/api/carepulse/
 COPY --chown=65532:65532 apps/worker/ /srv/apps/worker/
-RUN mkdir -p /srv/private-files && chown 65532:65532 /srv/private-files
+RUN mkdir -p -m 0700 /srv/private-files && chown 65532:65532 /srv/private-files
 
 ENV PYTHONPATH=/srv/apps/api:/srv \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -32,6 +34,9 @@ COPY apps/web/package.json apps/web/package.json
 RUN pnpm install --frozen-lockfile
 
 FROM python-base AS worker
+USER root
+RUN mkdir -p -m 0700 /run/carepulse-mail && chown 65532:65532 /run/carepulse-mail
+USER 65532:65532
 COPY --from=mail-node /usr/local/bin/node /usr/local/bin/node
 COPY --from=mail-node /workspace/node_modules/.pnpm/nodemailer@10.1.7/node_modules/nodemailer /srv/apps/web/mail/node_modules/nodemailer
 COPY --chown=65532:65532 apps/web/mail/config.ts apps/web/mail/transport.ts apps/web/mail/templates.ts apps/web/mail/delivery-material.ts apps/web/mail/send-job.ts /srv/apps/web/mail/
@@ -49,5 +54,10 @@ CMD []
 FROM python-base AS test
 # T009 adds the integration suite; this target keeps the same locked Python image.
 COPY --from=mail-node /usr/local/bin/node /usr/local/bin/node
+USER root
+COPY tests/fixtures/b22-pdf-qa-lock.txt /srv/b22-pdf-qa-lock.txt
+RUN python -m pip install --require-hashes --only-binary=:all: -r /srv/b22-pdf-qa-lock.txt \
+    && python -m pip check
+USER 65532:65532
 COPY --chown=65532:65532 . /srv/
 CMD ["python", "-m", "pytest", "tests/integration"]

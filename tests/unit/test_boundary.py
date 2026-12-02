@@ -143,6 +143,26 @@ def test_streamed_body_stops_at_one_mib(size):
     assert seen == 2
 
 
+@pytest.mark.parametrize("length", [b"1", b"4"])
+def test_attachment_false_content_length_denies_complete_stream(length):
+    from carepulse.identity.boundary import BoundaryDenied
+
+    async def receive():
+        return {"type": "http.request", "body": b"abc", "more_body": False}
+
+    with pytest.raises(BoundaryDenied) as denied:
+        asyncio.run(
+            _read_body(
+                {
+                    "path": "/v1/attachments/id/upload",
+                    "headers": [(b"content-length", length)],
+                },
+                receive,
+            )
+        )
+    assert denied.value.status == 422
+
+
 @pytest.fixture(scope="module")
 def signing_vectors():
     return json.loads(
