@@ -78,14 +78,14 @@ require(root['packageManager'] == 'pnpm@10.34.7', 'packageManager')
 require(root['engines'] == {'node': '24.22.1', 'pnpm': '10.34.7'}, 'runtime pins')
 require(root['private'] is True, 'private workspace')
 web = json.loads(Path('apps/web/package.json').read_text())
-dependencies = {'better-auth':'1.7.12','next':'15.5.28','nodemailer':'10.1.7','pg':'8.23.1','react':'19.3.1','react-dom':'19.3.1'}
-tooling = {'@eslint/eslintrc':'3.3.1','@playwright/test':'1.64.1','@types/node':'24.19.2','@types/pg':'8.23.1','@types/react':'19.3.0','@types/react-dom':'19.3.0','eslint':'9.39.5','eslint-config-next':'15.5.28','typescript':'5.9.3'}
+dependencies = {'better-auth':'1.7.12','lucide-react':'1.86.0','next':'15.5.28','next-intl':'4.16.2','nodemailer':'10.1.7','pg':'8.23.1','react':'19.3.1','react-dom':'19.3.1'}
+tooling = {'@eslint/eslintrc':'3.3.1','@playwright/test':'1.64.1','@tailwindcss/postcss':'4.3.5','@types/node':'24.19.2','@types/pg':'8.23.1','@types/react':'19.3.0','@types/react-dom':'19.3.0','eslint':'9.39.5','eslint-config-next':'15.5.28','postcss':'8.5.34','tailwindcss':'4.3.5','typescript':'5.9.3'}
 require(web['dependencies'] == dependencies and web['devDependencies'] == tooling, 'approved manifest pins')
 require(web['private'] is True, 'private web package')
 npmrc = dict(line.split('=', 1) for line in Path('.npmrc').read_text().splitlines() if line.strip())
 require(npmrc == {'engine-strict':'true','package-manager-strict':'true','package-manager-strict-version':'true','manage-package-manager-versions':'false','strict-peer-dependencies':'true','auto-install-peers':'false'}, 'strict engines/peers')
 require(Path('pnpm-workspace.yaml').read_text().split() == ['packages:', '-', 'apps/web'], 'workspace membership')
-approved_locks = {'pnpm-lock.yaml':'cc80cf7fb9ae5ea3ab0cc671ede25203d06312421687692f826548fde646274b','requirements.lock':'c3ed3796b5b9ab9bb09498ac5649d70651d9e536ab451f35dbeed2dd0e583886'}
+approved_locks = {'pnpm-lock.yaml':'d3a974d0173340e01b6363c691a78590f770de3492f33dc187ad7473911bdc95','requirements.lock':'c3ed3796b5b9ab9bb09498ac5649d70651d9e536ab451f35dbeed2dd0e583886'}
 for filename, approved in approved_locks.items():
     raw = Path(filename).read_bytes()
     canonical = hashlib.sha256(raw.replace(b'\r\n', b'\n')).hexdigest()

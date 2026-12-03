@@ -54,7 +54,7 @@ U-01 owns shared foundation in US1; no duplicate setup tasks. Apply these rules 
 
 **Canonical prerequisites:** B-02/04. **Scope:** W5-FR-001–005. **Trace:** FR-070/071/084–089; BR-031/035/036; AC-13/21/22/40; spec US1; UI U-01. **Independent test:** visible invitation/login/recovery, Arabic/English switch, revocation and keyboard navigation.
 
-- [ ] T001 [US1] Prepare pinned web foundation in `apps/web/package.json`, `pnpm-lock.yaml`, new `apps/web/postcss.config.mjs`, `apps/web/next.config.ts`, `apps/web/i18n/{request.ts,messages/en.json,messages/ar.json}`, `ops/check.ps1`, `tests/unit/test_inputs.py`.
+- [X] T001 [US1] Prepare pinned web foundation in `apps/web/package.json`, `pnpm-lock.yaml`, new `apps/web/postcss.config.mjs`, `apps/web/next.config.ts`, `apps/web/i18n/{request.ts,messages/en.json,messages/ar.json}`, `ops/check.ps1`, `tests/unit/test_inputs.py`.
   - **Prerequisites:** U-01 B-02/04; Common rules, approved plan.
   - [Canonical field/state binding](data-model.md#transient-ui-state).
   - **Implement in order:** preserve Next 15.5.28, React/DOM 19.3.1, TS 5.9.3, Better Auth 1.7.12, Playwright 1.64.1, Node 24.22.1/pnpm 10.34.7. Add reviewed exact Tailwind/plugin 4.3.5, PostCSS 8.5.34, next-intl 4.16.2, lucide-react 1.86.0. Configure PostCSS and request-based next-intl (no locale-prefixed API). Regenerate lock with pinned pnpm; update exact package maps/lock fingerprint in current validator. Install shadcn source only when actual approved screen requires it.
