@@ -26,7 +26,7 @@ Existing `/api/session` is no-store JSON shaped `{data:{id,organization_id,role,
 - Doctor/Owner controls staff/capacity and Doctor-only actions independently of this Receptionist capability.
 - A live Receptionist with true capability sees exactly BR-036 settings; false/missing/invalid capability never enables settings. It grants no extra clinical/file rights.
 - Each protected operation rechecks server authority. Session DTO is navigation context, not an authorization token.
-- Grant/account changes use existing staff/security revision and revocation ordering. Capability-only loss removes settings; ordinary work remains eligible after live reauthorization. Account/clinic loss clears protected content and streams.
+- Grant/revoke uses existing staff/security revision invalidation: pre-change sessions are denied (401), not updated in place. On detected session/account/clinic loss clear protected content and streams. After fresh authentication, the still-enabled Receptionist retains ordinary eligible work and receives the current live capability (true after grant, false after revoke).
 - Extend CurrentActor/live projection and any narrow database read privilege only under reviewed U-01/U-08 implementation. Do not broaden raw staff access or create a role/permission cache.
 
 ## Existing domain entities consumed by screens
