@@ -1,0 +1,23 @@
+.reconciliation { max-inline-size: 56.25rem; line-height: 1.6; overflow-wrap: anywhere; }
+.reconciliation h1 { font-size: 2rem; margin-block-end: 1rem; }
+.reconciliation h2 { font-size: 1.375rem; margin-block: 1.5rem .5rem; }
+.reconciliation p, .reconciliation ul { margin-block: .75rem; }
+.reconciliation ul { list-style: disc; padding-inline-start: 1.5rem; }
+.reconciliation li { margin-block: .5rem; }
+.reconciliation input:not([type="checkbox"]), .reconciliation textarea, .reconciliation button {
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  color: var(--color-ink);
+  min-block-size: 2.75rem;
+  padding: .5rem .75rem;
+  max-inline-size: 100%;
+  margin-block: .25rem;
+}
+.reconciliation input[type="date"] { direction: ltr; }
+.reconciliation input[type="checkbox"] { appearance: auto; accent-color: var(--color-accent); }
+.reconciliation textarea { inline-size: min(100%, 36rem); min-block-size: 6rem; }
+.reconciliation button:not(:disabled) { cursor: pointer; }
+.reconciliation button:not(:disabled):hover { background: var(--color-mist); }
+.reconciliation button:disabled, .reconciliation input:disabled { background: var(--color-mist); color: var(--color-muted); }
+.reconciliation [role="alert"] { color: var(--color-danger); }

@@ -1,0 +1,320 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
+
+const origin = "http://127.0.0.1:3000";
+const repository = resolve(__dirname, "../..");
+const ownerEmail = "wave5-owner@example.invalid";
+const receptionistEmail = "wave5-receptionist@example.invalid";
+const expiredEmail = "wave5-expired@example.invalid";
+const initialPassword = "CarePulse-Synthetic-W5-Only!384920";
+const changedPassword = "CarePulse-Synthetic-W5-Changed!672381";
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const genericInviteFailure = "Unable to activate this invitation. It may be invalid, expired or already used.";
+const recoveryAcknowledgment = "If the account is eligible, a reset link will be sent. Check your inbox.";
+
+function projectName(): string {
+  const project = process.env.CP_CI_PROJECT ?? "";
+  if (process.env.CI !== "true" || !/^carepulse-ci-[0-9]+-[0-9]+$/.test(project) ||
+      process.env.COMPOSE_PROJECT_NAME !== project) throw new Error("U-01 requires disposable Compose CI");
+  return project;
+}
+
+function compose(profile: "test" | "sender", args: string[]): string {
+  try {
+    return execFileSync("docker", ["compose", "-p", projectName(), "--profile", profile, "run", "--rm", "--no-deps", "-T", ...args], {
+      cwd: repository, encoding: "utf8", timeout: 30_000, maxBuffer: 64 * 1024,
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  } catch {
+    throw new Error("Disposable U-01 fixture process failed");
+  }
+}
+
+function fixture(...args: string[]): string {
+  const migration = process.env.CP_MIGRATION_SECRET_FILE;
+  const config = process.env.CP_WAVE5_COMPOSE_CONFIG_PATH;
+  if (!migration || !config) throw new Error("Missing private U-01 fixture inputs");
+  return compose("test", [
+    "-e", "CI=true", "-e", `CP_CI_PROJECT=${projectName()}`,
+    "-e", `COMPOSE_PROJECT_NAME=${projectName()}`,
+    "-e", "CP_COMPOSE_CONFIG_PATH=/tmp/foundation-compose.json",
+    "-v", `${migration}:/run/secrets/migration_password:ro`,
+    "-v", `${config}:/tmp/foundation-compose.json:ro`,
+    "test", "python", "tests/e2e/wave5-us1-fixture.py", ...args,
+  ]);
+}
+
+function clearSourceThrottle() {
+  if (fixture("clear-source") !== "SOURCE_RESET") throw new Error("Synthetic source isolation unavailable");
+}
+
+function deliver(organization: string, recipient: string, kind: "invite" | "reset"): string {
+  if (!uuid.test(organization)) throw new Error("Invalid fixture organization");
+  if (compose("sender", ["sender", "--organization-id", organization]) !== "SENT") {
+    throw new Error("Synthetic delivery not confirmed");
+  }
+  return compose("test", ["test", "python", "tests/e2e/extract_mailpit_invitation.py", "--recipient", recipient, "--kind", kind]);
+}
+
+function privateOwnerLink(): string {
+  const file = process.env.CP_WAVE5_INVITE_LINK_FILE;
+  if (!file || process.env.CP_WAVE5_OWNER_EMAIL !== ownerEmail) throw new Error("Missing U-01 Owner invitation");
+  return readFileSync(file, "utf8").trim();
+}
+
+async function openProof(page: Page, privateLink: string, path: "/auth/invite-accept" | "/auth/reset") {
+  // Navigate only to the clean path; a real delivery fragment is introduced before
+  // hydration, never in Playwright navigation arguments, reports or screenshots.
+  try {
+    const link = new URL(privateLink);
+    if (link.origin !== origin || link.pathname !== path || link.search || !link.hash) throw new Error("Invalid delivery");
+    await page.addInitScript(({ route, fragment }) => {
+      if (location.pathname === route) history.replaceState(history.state, "", route + fragment);
+    }, { route: path, fragment: link.hash });
+    await page.goto(path);
+  } catch {
+    throw new Error("Private synthetic delivery could not be opened");
+  }
+  await expect.poll(() => page.evaluate(() => location.hash === "")).toBe(true);
+}
+
+async function fillCredential(field: Locator, credential: string) {
+  try { await field.fill(credential); }
+  catch { throw new Error("Credential field could not be populated"); }
+}
+
+async function submit(page: Page, button: Locator, route: string, status: number) {
+  const [response] = await Promise.all([
+    page.waitForResponse((reply) => reply.request().method() === "POST" && new URL(reply.url()).pathname === route),
+    button.click(),
+  ]);
+  expect(response.status()).toBe(status);
+}
+
+async function invite(page: Page, name: string, status: 200 | 403) {
+  await page.getByLabel("Full name", { exact: true }).fill(name);
+  await fillCredential(page.getByLabel("Password", { exact: true }), initialPassword);
+  await submit(page, page.getByRole("button", { name: "Activate account" }), "/api/auth/invite-accept", status);
+  await expect(page.getByText(status === 200 ? "Your account is active. You can now sign in." : genericInviteFailure, { exact: true })).toBeVisible();
+}
+
+async function login(page: Page, email: string, credential: string) {
+  await expect(page.getByRole("heading", { name: "Sign in to your clinic" })).toBeVisible();
+  await page.getByLabel("Email address", { exact: true }).fill(email);
+  await fillCredential(page.getByLabel("Password", { exact: true }), credential);
+  await submit(page, page.getByRole("button", { name: "Sign in", exact: true }), "/api/auth/login", 200);
+  await expect(page.getByRole("heading", { name: "Workspace", exact: true })).toBeVisible();
+}
+
+async function readStatus(page: Page, path: string): Promise<number> {
+  return page.evaluate(async (route) => (await fetch(route, { credentials: "same-origin", cache: "no-store" })).status, path);
+}
+
+async function oldCookie(context: BrowserContext): Promise<string> {
+  const cookies = await context.cookies(origin);
+  if (!cookies.some((cookie) => cookie.name.endsWith("session_token"))) throw new Error("Missing authenticated session cookie");
+  return cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join("; ");
+}
+
+async function deniedOldCookie(cookie: string) {
+  const statuses = await Promise.all(["/api/session", "/api/patients"].map(async (path) => {
+    try {
+      return (await fetch(origin + path, { headers: { cookie }, redirect: "manual", cache: "no-store" })).status;
+    } catch { throw new Error("Old-session witness unavailable"); }
+  }));
+  expect(statuses).toEqual([401, 401]);
+}
+
+async function focusAndDeny(page: Page) {
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.bringToFront();
+  await expect(page.getByRole("heading", { name: "Sign in to your clinic" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Workspace", exact: true })).toHaveCount(0);
+}
+
+type Staff = { id: string; revision: number; security_revision: number; operational_manager: boolean };
+type Session = { id: string; organization_id: string; role: "DOCTOR_OWNER" | "RECEPTIONIST"; operational_manager: boolean };
+
+async function currentSession(page: Page): Promise<Session> {
+  const session = await page.evaluate(async () => {
+    const response = await fetch("/api/session", { credentials: "same-origin", cache: "no-store" });
+    return { status: response.status, session: (await response.json()).data };
+  });
+  expect(session.status).toBe(200);
+  return session.session as Session;
+}
+
+async function staffRequest(page: Page, path: string, method: "GET" | "POST" | "PATCH", options: { body?: object; key?: string; status?: number } = {}): Promise<Staff> {
+  const answer = await page.evaluate(async ({ route, verb, body, key }) => {
+    const headers: Record<string, string> = { "X-Requested-With": "XMLHttpRequest" };
+    if (body) headers["Content-Type"] = "application/json";
+    if (key) headers["Idempotency-Key"] = key;
+    const response = await fetch(route, {
+      method: verb, headers, credentials: "same-origin", cache: "no-store",
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    return { status: response.status, staff: (await response.json()).data };
+  }, { route: path, verb: method, body: options.body, key: options.key });
+  expect(answer.status).toBe(options.status ?? 200);
+  if (!answer.staff || !uuid.test(answer.staff.id) || !Number.isSafeInteger(answer.staff.revision) ||
+      !Number.isSafeInteger(answer.staff.security_revision)) throw new Error("Unexpected synthetic staff projection");
+  return answer.staff as Staff;
+}
+
+function revisions(staff: Staff) {
+  return { reason: "Synthetic U-01 acceptance", expected_revision: staff.revision, expected_security_revision: staff.security_revision };
+}
+
+function createReceptionist(owner: Page, email: string) {
+  return staffRequest(owner, "/api/staff/receptionists", "POST", {
+    body: { email, name: "Synthetic U-01 Receptionist", reason: "Synthetic U-01 acceptance" }, key: randomUUID(), status: 201,
+  });
+}
+
+async function ownerInvitation(page: Page, privateLink: string) {
+  await openProof(page, privateLink, "/auth/invite-accept");
+  await expect(page.locator("html")).toHaveAttribute("lang", "ar");
+  await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+  const arabicName = page.getByLabel("الاسم الكامل", { exact: true });
+  await page.getByRole("button", { name: "تفعيل الحساب" }).click();
+  await expect(arabicName).toBeFocused();
+  await expect(arabicName).toHaveAttribute("aria-invalid", "true");
+  await arabicName.fill("مالك عيادة تجريبي");
+  await fillCredential(page.getByLabel("كلمة المرور", { exact: true }), initialPassword);
+  await page.getByRole("button", { name: "English", exact: true }).click();
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
+  await expect(page.locator("html")).toHaveAttribute("dir", "ltr");
+  const name = page.getByLabel("Full name", { exact: true });
+  const password = page.getByLabel("Password", { exact: true });
+  await expect(name).toHaveValue("مالك عيادة تجريبي");
+  expect(await password.evaluate((input, expected) => (input as HTMLInputElement).value === expected, initialPassword)).toBe(true);
+  await name.focus();
+  await page.keyboard.press("Tab");
+  await expect(password).toBeFocused();
+  await submit(page, page.getByRole("button", { name: "Activate account" }), "/api/auth/invite-accept", 200);
+  await expect(page.getByText("Your account is active. You can now sign in.", { exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Back to sign in" }).click();
+}
+
+async function delegation(owner: Page, reception: Page, context: BrowserContext, staffId: string) {
+  const route = `/api/staff/receptionists/${staffId}`;
+  const ordinaryCookie = await oldCookie(context);
+  const current = await staffRequest(owner, route, "GET");
+  const granted = await staffRequest(owner, `${route}/permissions`, "PATCH", { body: { ...revisions(current), operational_manager: true } });
+  expect(granted.operational_manager).toBe(true);
+  await deniedOldCookie(ordinaryCookie);
+  await focusAndDeny(reception);
+  await expect(reception.getByLabel("Service date", { exact: true })).toHaveCount(0);
+  await login(reception, receptionistEmail, initialPassword);
+  await expect(reception.getByText("Receptionist · Operational manager", { exact: true }).first()).toBeVisible();
+  expect((await currentSession(reception)).operational_manager).toBe(true);
+  expect(await readStatus(reception, "/api/patients")).toBe(200);
+  expect(await readStatus(reception, "/api/settings/queue")).toBe(200);
+  const managerCookie = await oldCookie(context);
+  const revoked = await staffRequest(owner, `${route}/permissions`, "PATCH", { body: { ...revisions(granted), operational_manager: false } });
+  expect(revoked.operational_manager).toBe(false);
+  await deniedOldCookie(managerCookie);
+  await focusAndDeny(reception);
+  await login(reception, receptionistEmail, initialPassword);
+  await expect(reception.getByText("Receptionist", { exact: true }).first()).toBeVisible();
+  await expect(reception.getByText("Receptionist · Operational manager", { exact: true })).toHaveCount(0);
+  expect((await currentSession(reception)).operational_manager).toBe(false);
+  expect(await readStatus(reception, "/api/patients")).toBe(200);
+  expect(await readStatus(reception, "/api/settings/queue")).toBe(403);
+  const beforeLogout = await oldCookie(context);
+  await submit(reception, reception.getByRole("button", { name: "Sign out", exact: true }), "/api/auth/logout", 200);
+  await expect(reception.getByRole("heading", { name: "Sign in to your clinic" })).toBeVisible();
+  await deniedOldCookie(beforeLogout);
+}
+
+async function recoveryRequest(page: Page, email: string) {
+  await page.goto("/auth/recovery");
+  await page.getByLabel("Email address", { exact: true }).fill(email);
+  await submit(page, page.getByRole("button", { name: "Request reset link" }), "/api/auth/reset-request", 200);
+  await expect(page.getByText(recoveryAcknowledgment, { exact: true })).toBeVisible();
+}
+
+test("localized authentication preserves intent and enforces live session authority", async ({ browser }) => {
+  test.setTimeout(120_000);
+  projectName();
+  const unsupported = await browser.newContext({ baseURL: origin, locale: "fr-FR" });
+  const ownerContext = await browser.newContext({ baseURL: origin, locale: "ar-EG" });
+  const receptionistContext = await browser.newContext({ baseURL: origin, locale: "en-US" });
+  const noScript = await browser.newContext({ baseURL: origin, locale: "en-US", javaScriptEnabled: false });
+  try {
+    const unhydrated = await noScript.newPage();
+    await unhydrated.goto("/auth/login");
+    await expect(unhydrated.locator("form")).toHaveAttribute("method", "post");
+    await expect(unhydrated.getByLabel("Email address", { exact: true })).toBeDisabled();
+    await expect(unhydrated.getByLabel("Password", { exact: true })).toBeDisabled();
+    await expect(unhydrated.getByRole("button", { name: "Sign in", exact: true })).toBeDisabled();
+    await noScript.close();
+    const publicPage = await unsupported.newPage();
+    await publicPage.goto("/");
+    await expect(publicPage.getByRole("heading", { name: "Sign in to your clinic" })).toBeVisible();
+    await expect(publicPage.locator("html")).toHaveAttribute("lang", "en");
+    await expect(publicPage.locator("html")).toHaveAttribute("dir", "ltr");
+    await publicPage.goto("/reconciliation");
+    await expect(publicPage.getByRole("heading", { name: "Sign in to your clinic" })).toBeVisible();
+    await expect(publicPage.getByLabel("Service date", { exact: true })).toHaveCount(0);
+    const owner = await ownerContext.newPage();
+    const ownerLink = privateOwnerLink();
+    await ownerInvitation(owner, ownerLink);
+    const replay = await receptionistContext.newPage();
+    await openProof(replay, ownerLink, "/auth/invite-accept");
+    await invite(replay, "Synthetic replay", 403);
+    await replay.close();
+    clearSourceThrottle();
+    await login(owner, ownerEmail, initialPassword);
+    const ownerSession = await currentSession(owner);
+    expect(ownerSession.role).toBe("DOCTOR_OWNER");
+    expect(ownerSession.operational_manager).toBe(false);
+
+    await ownerContext.setOffline(true);
+    try {
+      await expect(owner.getByText("Your session could not be verified. Reconnect or try again.", { exact: true })).toBeVisible();
+      await expect(owner.getByRole("heading", { name: "Workspace", exact: true })).toBeHidden();
+    } finally { await ownerContext.setOffline(false); }
+    await expect(owner.getByRole("heading", { name: "Workspace", exact: true })).toBeVisible();
+
+    const expired = await createReceptionist(owner, expiredEmail);
+    const expiredPage = await receptionistContext.newPage();
+    await openProof(expiredPage, fixture("expired-invite", ownerSession.organization_id, ownerSession.id, expired.id, expiredEmail), "/auth/invite-accept");
+    await invite(expiredPage, "Synthetic expired invitation", 403);
+    await expiredPage.close();
+
+    const receptionist = await createReceptionist(owner, receptionistEmail);
+    await staffRequest(owner, `/api/staff/receptionists/${receptionist.id}/invite`, "POST", { body: revisions(receptionist) });
+    const reception = await receptionistContext.newPage();
+    await openProof(reception, deliver(ownerSession.organization_id, receptionistEmail, "invite"), "/auth/invite-accept");
+    await invite(reception, "Synthetic U-01 Receptionist", 200);
+    await reception.getByRole("link", { name: "Back to sign in" }).click();
+    await login(reception, receptionistEmail, initialPassword);
+    expect((await currentSession(reception)).operational_manager).toBe(false);
+    await reception.getByRole("link", { name: "Open day reconciliation" }).click();
+    const serviceDate = reception.getByLabel("Service date", { exact: true });
+    await expect(serviceDate).toBeVisible();
+    await serviceDate.fill("2026-10-23");
+    await expect(serviceDate).toHaveValue("2026-10-23");
+    await delegation(owner, reception, receptionistContext, receptionist.id);
+
+    clearSourceThrottle();
+    const priorOwner = await oldCookie(ownerContext);
+    await recoveryRequest(publicPage, "wave5-missing@example.invalid");
+    await recoveryRequest(publicPage, ownerEmail);
+    const reset = await unsupported.newPage();
+    await openProof(reset, deliver(ownerSession.organization_id, ownerEmail, "reset"), "/auth/reset");
+    await fillCredential(reset.getByLabel("New password", { exact: true }), changedPassword);
+    await submit(reset, reset.getByRole("button", { name: "Reset password", exact: true }), "/api/auth/reset-complete", 200);
+    await expect(reset.getByText("Password reset confirmed. Sign in with your new password.", { exact: true })).toBeVisible();
+    await deniedOldCookie(priorOwner);
+    await focusAndDeny(owner);
+    await login(owner, ownerEmail, changedPassword);
+    expect((await currentSession(owner)).role).toBe("DOCTOR_OWNER");
+  } finally {
+    await Promise.all([unsupported.close(), ownerContext.close(), receptionistContext.close(), noScript.close()]);
+  }
+});

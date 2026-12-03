@@ -1,0 +1,142 @@
+.layout {
+  min-block-size: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 1rem;
+  padding: 1rem clamp(1rem, 5vw, 4rem);
+  background: var(--color-nav);
+  color: var(--color-surface);
+}
+
+.header :global(.locale-switcher) button:focus-visible {
+  outline-color: var(--color-nav);
+  outline-offset: -3px;
+}
+
+.identity {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.identity strong {
+  font-size: 1.25rem;
+}
+
+.identity span {
+  color: var(--color-mist);
+  font-size: 0.875rem;
+}
+
+.main {
+  flex: 1;
+  display: grid;
+  align-content: start;
+  justify-items: center;
+  padding: clamp(2rem, 9vh, 5rem) 1rem 2rem;
+}
+
+.panel {
+  inline-size: min(100%, 30rem);
+  min-inline-size: 0;
+}
+
+.panel h1 {
+  margin: 0 0 0.5rem;
+  font-size: clamp(1.75rem, 3vw, 2.25rem);
+  line-height: 1.3;
+}
+
+.description {
+  margin: 0 0 1.75rem;
+  color: var(--color-muted);
+  line-height: 1.6;
+}
+
+.form {
+  display: grid;
+  gap: 1rem;
+}
+
+.form fieldset {
+  display: grid;
+  gap: 1rem;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-inline-size: 0;
+}
+
+.field {
+  display: grid;
+  gap: 0.375rem;
+  font-weight: 600;
+}
+
+.field input {
+  inline-size: 100%;
+  min-block-size: 2.75rem;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  color: inherit;
+  font: inherit;
+  font-weight: 400;
+}
+
+.field input[aria-invalid="true"] {
+  border-color: var(--color-danger);
+}
+
+.hint {
+  font-size: 0.875rem;
+  font-weight: 400;
+  color: var(--color-muted);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.25rem;
+  margin-block-start: 1.25rem;
+}
+
+.actions a {
+  color: var(--color-accent);
+  padding-block: 0.5rem;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.notice {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.error {
+  border-color: var(--color-danger);
+  color: var(--color-danger);
+}
+
+.success {
+  border-color: var(--color-success);
+  color: var(--color-success);
+}
+
+.srOnly {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

@@ -1,0 +1,117 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: "Noto Sans Arabic";
+  src: url("/fonts/NotoSansArabic.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light;
+  --color-nav: #21405c;
+  --color-accent: #087a77;
+  --color-accent-hover: #075f5d;
+  --color-mist: #dce9ec;
+  --color-ground: #fbfcfd;
+  --color-surface: #ffffff;
+  --color-ink: #152f40;
+  --color-muted: #425e70;
+  --color-border: #cbdbe2;
+  --color-border-strong: #657e8a;
+  --color-danger: #9c2935;
+  --color-success: #236246;
+  --color-warning: #805218;
+  --color-focus: #087a77;
+  --radius-control: .375rem;
+  --radius-panel: .5rem;
+  --space-work: clamp(1rem, 3vw, 2.5rem);
+}
+
+@layer base {
+  body {
+    margin: 0;
+    background: var(--color-ground);
+    color: var(--color-ink);
+    font-family: "Noto Sans Arabic", "Segoe UI", Tahoma, Arial, sans-serif;
+    font-size: 1rem;
+    line-height: 1.6;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+  }
+  h1, h2, h3 { font-weight: 650; line-height: 1.3; }
+  button, input, textarea, select { font: inherit; }
+  input, textarea { caret-color: var(--color-accent); }
+  ::selection { color: var(--color-ink); background: var(--color-mist); }
+  :focus-visible { outline: 3px solid var(--color-focus); outline-offset: 3px; }
+  button:disabled { cursor: not-allowed; }
+  a { text-underline-offset: .2em; }
+}
+
+.locale-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: .125rem;
+  padding: .1875rem;
+  color: var(--color-ink);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-control);
+}
+.locale-switcher button {
+  padding: .25rem .625rem;
+  min-block-size: 2.25rem;
+  border-radius: calc(var(--radius-control) - .125rem);
+  font-size: .875rem;
+  cursor: pointer;
+}
+.locale-switcher button[aria-pressed="true"] {
+  background: var(--color-mist);
+  color: var(--color-ink);
+  font-weight: 700;
+  box-shadow: inset 0 0 0 1px var(--color-border-strong);
+}
+.locale-switcher button:disabled { cursor: wait; }
+
+.button-primary, .button-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .5rem;
+  min-block-size: 2.75rem;
+  padding: .625rem 1rem;
+  border-radius: var(--radius-control);
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+.button-primary {
+  background: var(--color-accent);
+  color: var(--color-surface);
+  border: 1px solid transparent;
+}
+.button-primary:hover:not(:disabled) { background: var(--color-accent-hover); }
+.button-secondary {
+  border: 1px solid var(--color-border-strong);
+  color: var(--color-ink);
+  background: var(--color-surface);
+}
+.button-secondary:hover:not(:disabled) { background: var(--color-mist); }
+.button-primary:disabled, .button-secondary:disabled {
+  color: var(--color-muted);
+  background: var(--color-mist);
+  border-color: var(--color-border);
+  cursor: not-allowed;
+}
+.status-message {
+  padding: .75rem 1rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+}
+.status-message[role="alert"], .form-error { color: var(--color-danger); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; }
+}

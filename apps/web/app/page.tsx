@@ -1,9 +1,9 @@
+import ClinicLayout from "./(clinic)/layout";
+import { ClinicWorkspace } from "../components/clinic-shell";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+
 export default function HomePage() {
-  return (
-    <main>
-      <h1>CarePulse</h1>
-      <p>Application foundation is running.</p>
-      <p><a href="/reconciliation">Day reconciliation</a></p>
-    </main>
-  );
+  return <ClinicLayout><ClinicWorkspace /></ClinicLayout>;
 }

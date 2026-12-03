@@ -1,0 +1,100 @@
+.shell {
+  display: grid;
+  grid-template-columns: 16.25rem minmax(0, 1fr);
+  min-block-size: 100dvh;
+}
+.shell[hidden] { display: none; }
+.rail {
+  display: flex;
+  flex-direction: column;
+  gap: 2rem;
+  padding: 2rem 1.5rem 1.5rem;
+  color: var(--color-surface);
+  background: var(--color-nav);
+}
+.brand {
+  display: inline-block;
+  width: fit-content;
+  font-size: 1.75rem;
+  font-weight: 700;
+  letter-spacing: -.03em;
+  text-decoration: none;
+}
+.nav { display: grid; gap: .375rem; }
+.navLabel { color: var(--color-mist); font-size: .875rem; font-weight: 650; padding-inline: .75rem; margin-block-end: .375rem; }
+.navLink, .logout {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  padding: .75rem;
+  min-block-size: 2.75rem;
+  border-radius: var(--radius-control);
+  text-decoration: none;
+}
+.navLink svg, .logout svg { flex: 0 0 auto; }
+.navLink:hover, .navLink.active { background: var(--color-mist); color: var(--color-nav); }
+.navLink.active { font-weight: 700; box-shadow: inset 0 0 0 2px var(--color-accent); }
+.rail :focus-visible { outline-color: var(--color-surface); }
+.railFooter { margin-block-start: auto; border-block-start: 1px solid var(--color-border-strong); padding-block-start: 1.25rem; }
+.role { display: block; padding-inline: .75rem; margin-block-end: .75rem; font-size: .9375rem; }
+.logout { border: 1px solid var(--color-mist); width: 100%; cursor: pointer; }
+.logout:hover { background: var(--color-mist); color: var(--color-nav); }
+.mainColumn { min-inline-size: 0; }
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem 1.5rem;
+  min-block-size: 5.125rem;
+  padding: .75rem var(--space-work);
+  border-block-end: 1px solid var(--color-border);
+}
+.location { display: flex; flex-wrap: wrap; gap: .625rem; align-items: center; font-weight: 650; }
+.headerTools { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; }
+.headerRole { font-size: .9375rem; font-weight: 600; }
+.content { padding: clamp(1.5rem, 4vw, 3.25rem) var(--space-work); }
+.workspace { max-inline-size: 68rem; }
+.marker { display: inline-block; background: var(--color-mist); color: var(--color-nav); border-radius: var(--radius-control); padding: .25rem .625rem; font-size: .875rem; font-weight: 650; }
+.workspace h1 { font-size: clamp(2rem, 3vw, 2.625rem); letter-spacing: -.025em; margin-block: 0 .5rem; }
+.intro { color: var(--color-muted); margin-block: 0 2.5rem; font-size: 1.0625rem; }
+.workspace h2 { font-size: 1.375rem; margin-block-end: 1rem; }
+.operationRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1.5rem;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-panel);
+  padding: 1.75rem;
+}
+.operationCopy h3 { font-size: 1.5rem; margin-block-end: .5rem; }
+.operationCopy p { color: var(--color-muted); max-inline-size: 50ch; }
+.action { flex: 0 0 auto; }
+:global([dir="rtl"]) .action svg { transform: scaleX(-1); }
+.permission { margin-block-start: 2rem; border-block-start: 1px solid var(--color-border); padding-block-start: 1.25rem; }
+.permission h2 { font-size: 1rem; margin-block-end: .5rem; }
+.permission p { color: var(--color-muted); max-inline-size: 65ch; }
+.skipLink { position: absolute; inset-block-start: .5rem; inset-inline-start: .5rem; z-index: 10; padding: .75rem; background: var(--color-surface); color: var(--color-ink); border-radius: var(--radius-control); transform: translateY(-150%); }
+.skipLink:focus { transform: none; }
+.status { margin: 3rem auto; max-inline-size: 36rem; padding: 1.5rem; }
+.status h1 { font-size: 1.375rem; margin-block-end: 1rem; }
+.statusExit { margin-inline-start: .75rem; }
+@media (max-width: 900px) {
+  .shell { grid-template-columns: 13rem minmax(0, 1fr); }
+  .rail { padding-inline: 1rem; }
+  .operationRow { align-items: flex-start; flex-direction: column; }
+}
+@media (max-width: 640px) {
+  .shell { grid-template-columns: minmax(0, 1fr); }
+  .rail { gap: 1rem; padding: 1rem; }
+  .nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .navLabel { grid-column: 1 / -1; }
+  .railFooter { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-block-start: 0; padding-block-start: .75rem; }
+  .role { padding: 0; margin: 0; }
+  .logout { width: auto; flex: 0 0 auto; }
+  .headerRole { display: none; }
+  .operationRow { padding: 1.25rem; }
+  .action { width: 100%; }
+}

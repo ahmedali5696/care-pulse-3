@@ -557,8 +557,9 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
     assert list(clinical)[:2] == ["w3_boundary_security", "w3_queue_scope"]
     db = core | clinical
     stack = inventory.REPORT_COUNTS["ordinary-stack"]
-    assert (sum(db.values()), sum(stack.values())) == (893, 661)
-    assert (len(db), len(stack)) == (46, 47)
+    assert (sum(db.values()), sum(stack.values())) == (893, 662)
+    assert (len(db), len(stack)) == (46, 48)
+    assert (stack["owner-invite"], stack["wave5-us1"]) == (1, 1)
     assert db["w3_intake"] == 10
     assert (db["w3_queue_policy"], db["w3_placement_races"]) == (11, 4)
     assert (db["w3_visits"], db["w3_visit_races"], stack["w3_visit_bff"]) == (11, 10, 1)
@@ -629,9 +630,9 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
         stack["w4_metrics_missing_bound"],
     ) == (3, 3, 1)
     assert clinical["w4_preflight_cleanup"] == 10
-    assert sum(len(counts) for counts in inventory.REPORT_COUNTS.values()) == 100
+    assert sum(len(counts) for counts in inventory.REPORT_COUNTS.values()) == 101
     assert (
-        sum(sum(counts.values()) for counts in inventory.REPORT_COUNTS.values()) == 1772
+        sum(sum(counts.values()) for counts in inventory.REPORT_COUNTS.values()) == 1773
     )
     assert not db.keys() & stack.keys()
     assert not (
