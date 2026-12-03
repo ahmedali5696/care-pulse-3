@@ -62,7 +62,7 @@ U-01 owns shared foundation in US1; no duplicate setup tasks. Apply these rules 
   - **Focused completion evidence:** Run `pnpm install --frozen-lockfile`, `pwsh -NoProfile -File .\ops\check.ps1 inputs`, then `pwsh -NoProfile -File .\ops\check.ps1 web`. Record exit codes, exact resolved versions and lock digest; no browser/clinical feature is claimed by T001.
   - **Acceptance/proof/stop:** frozen install, inputs, peer resolution, typecheck/lint/build pass; record exact versions/digest. Failed compatibility blocks U-01; no silent substitutions, bulk components, extra framework or middleware auth. Source: research R02/R03, plan Technical Context.
 
-- [ ] T002 [US1] Implement reviewed live session capability in `apps/web/auth/session.ts`, `apps/web/auth/http.ts`, `apps/web/app/api/session/route.ts`, `apps/web/auth/postgres-adapter.integration.test.ts` (narrow successor migration only if assigned).
+- [X] T002 [US1] Implement reviewed live session capability in `apps/web/auth/session.ts`, `apps/web/auth/http.ts`, `apps/web/app/api/session/route.ts`, `apps/web/auth/postgres-adapter.integration.test.ts` (narrow successor migration only if assigned).
   - **Prerequisites:** U-01 B-02/04; T001; projection review/assignment in register.
   - [Canonical field/state binding](data-model.md#identity-and-patient-fields).
   - **Constrained fields:** [Session.data.id](data-model.md#session-and-capability-view--u-01u-08), [Session.data.organization_id](data-model.md#session-and-capability-view--u-01u-08), [Session.data.role](data-model.md#session-and-capability-view--u-01u-08), [Session.data.revision](data-model.md#session-and-capability-view--u-01u-08), [Session.data.operational_manager](data-model.md#session-and-capability-view--u-01u-08).
