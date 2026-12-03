@@ -57,6 +57,7 @@ export async function sessionResponse(request: Request): Promise<Response> {
     id: actor.staffId, organization_id: actor.organizationId,
     role: actor.role,
     revision: actor.staffRevision,
+    operational_manager: actor.operationalManager === true,
   });
 }
 

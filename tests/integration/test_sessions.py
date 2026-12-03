@@ -213,6 +213,7 @@ def test_verified_login_session_and_logout_revoke_native_row(owner):
         "organization_id": str(owner.clinic),
         "role": "DOCTOR_OWNER",
         "revision": 0,
+        "operational_manager": False,
     }
     with _database() as connection:
         assert _session_token(connection, owner.user) is not None
@@ -280,6 +281,7 @@ def test_legacy_bulk_true_is_absent_from_receptionist_login_and_session(owner):
         "organization_id": str(owner.clinic),
         "role": "RECEPTIONIST",
         "revision": 0,
+        "operational_manager": False,
     }
 
 
@@ -480,6 +482,7 @@ def test_two_valid_signins_share_bounded_web_pool_without_leaking_tenant(owner):
             "organization_id": str(actor.clinic),
             "role": "DOCTOR_OWNER",
             "revision": 0,
+            "operational_manager": False,
         }
     with _database(bootstrap=True) as connection:
         for actor in (owner, other):

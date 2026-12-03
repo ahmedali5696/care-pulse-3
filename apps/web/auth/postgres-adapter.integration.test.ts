@@ -224,8 +224,12 @@ test("Stage-1 native adapter parity with real PostgreSQL, RLS and leased transac
           "SELECT pg_backend_pid() AS pid, current_setting('app.organization_id',true) AS tenant");
         assert.equal(active.rows[0].pid, pid);
         assert.equal(active.rows[0].tenant, clinic);
-        const visible = await client.query("SELECT id FROM public.staff_accounts WHERE organization_id=$1", [clinic]);
+        const visible = await client.query<{ organization_id: string; role: string; operational_manager: boolean }>(
+          "SELECT id, organization_id, role, operational_manager FROM public.staff_accounts");
         assert.ok((visible.rowCount ?? 0) > 0);
+        assert.ok(visible.rows.every((staff) => staff.organization_id === clinic &&
+          typeof staff.operational_manager === "boolean"));
+        assert.ok(visible.rows.some((staff) => staff.role === "DOCTOR_OWNER" && !staff.operational_manager));
         await singleAdapter.transaction(async (transaction) => {
           await transaction.create({ model: "verification", data: {
             identifier: `${identifier}-rollback`, value: randomUUID(),
@@ -249,7 +253,7 @@ test("Stage-1 native adapter parity with real PostgreSQL, RLS and leased transac
           "SELECT pg_backend_pid() AS pid, NULLIF(current_setting('app.organization_id',true),'') AS tenant");
         assert.equal(clean.rows[0].pid, pid);
         assert.equal(clean.rows[0].tenant, null);
-        assert.equal((await after.query("SELECT id FROM public.staff_accounts WHERE organization_id=$1", [clinic])).rowCount, 0);
+        assert.equal((await after.query("SELECT id, operational_manager FROM public.staff_accounts")).rowCount, 0);
       } finally { after.release(); }
       assert.equal(await withAuthTransaction(single, clinic, () => singleAdapter.count({
         model: "verification", where: eq("identifier", `${identifier}-rollback`),
@@ -259,7 +263,7 @@ test("Stage-1 native adapter parity with real PostgreSQL, RLS and leased transac
         await withAuthTransaction(single, unavailable, async () => {
           const held = leased[0];
           assert.ok(held);
-          assert.equal((await held.query("SELECT id FROM public.staff_accounts WHERE organization_id=$1", [clinic])).rowCount, 0);
+          assert.equal((await held.query("SELECT id, operational_manager FROM public.staff_accounts")).rowCount, 0);
         });
       }
       await assert.rejects(withAuthTransaction(single, clinic, async () => {

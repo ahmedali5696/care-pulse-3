@@ -11,6 +11,7 @@ type Authority = {
   staffId: string;
   organizationId: string;
   role: "DOCTOR_OWNER" | "RECEPTIONIST";
+  operationalManager: boolean;
   securityRevision: number;
   staffRevision: number;
 };
@@ -58,7 +59,7 @@ async function inTenant<T>(tenant: string, action: (client: PoolClient) => Promi
 const liveStaff = `
   SELECT s.id AS "staffId", s.organization_id AS "organizationId",
          s.auth_user_id AS "userId", s.role, s.security_revision::integer AS "securityRevision",
-         s.revision::integer AS "staffRevision"
+         s.revision::integer AS "staffRevision", s.operational_manager AS "operationalManager"
     FROM public.staff_accounts s
     JOIN public.organizations o ON o.id = s.organization_id
     JOIN public."user" u ON u.id = s.auth_user_id
