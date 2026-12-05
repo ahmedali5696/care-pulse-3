@@ -57,6 +57,7 @@
 }
 .field > label, .field > span, .page legend { font-weight: 650; }
 .page fieldset { min-inline-size: 0; }
+.page input[type="radio"] { accent-color: var(--color-accent); }
 .page input:not([type="radio"]):not([type="checkbox"]),
 .page select,
 .page textarea {
