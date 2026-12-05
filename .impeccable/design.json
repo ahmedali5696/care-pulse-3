@@ -1,0 +1,386 @@
+{
+  "schemaVersion": 2,
+  "title": "Design System: CarePulse — Civic Wayfinding",
+  "extensions": {
+    "colorMeta": {
+      "nav": {
+        "role": "primary",
+        "displayName": "Civic blue",
+        "canonical": "#21405c",
+        "tonalRamp": [
+          "oklch(15% 0.0230 247.6)",
+          "oklch(26% 0.0398 247.6)",
+          "oklch(37% 0.0566 247.6)",
+          "oklch(48% 0.0612 247.6)",
+          "oklch(59% 0.0612 247.6)",
+          "oklch(70% 0.0612 247.6)",
+          "oklch(82% 0.0441 247.6)",
+          "oklch(95% 0.0122 247.6)"
+        ]
+      },
+      "accent": {
+        "role": "primary",
+        "displayName": "Interaction teal",
+        "canonical": "#087a77",
+        "tonalRamp": [
+          "oklch(15% 0.0257 191.7)",
+          "oklch(26% 0.0445 191.7)",
+          "oklch(37% 0.0633 191.7)",
+          "oklch(48% 0.0798 191.7)",
+          "oklch(59% 0.0885 191.7)",
+          "oklch(70% 0.0885 191.7)",
+          "oklch(82% 0.0637 191.7)",
+          "oklch(95% 0.0177 191.7)"
+        ]
+      },
+      "accent-hover": {
+        "role": "primary",
+        "displayName": "Deep teal",
+        "canonical": "#075f5d",
+        "tonalRamp": [
+          "oklch(15% 0.0249 192.3)",
+          "oklch(26% 0.0431 192.3)",
+          "oklch(37% 0.0613 192.3)",
+          "oklch(48% 0.0734 192.3)",
+          "oklch(59% 0.0734 192.3)",
+          "oklch(70% 0.0734 192.3)",
+          "oklch(82% 0.0529 192.3)",
+          "oklch(95% 0.0147 192.3)"
+        ]
+      },
+      "mist": {
+        "role": "secondary",
+        "displayName": "Mist blue",
+        "canonical": "#dce9ec",
+        "tonalRamp": [
+          "oklch(15% 0.0054 213.1)",
+          "oklch(26% 0.0094 213.1)",
+          "oklch(37% 0.0134 213.1)",
+          "oklch(48% 0.0145 213.1)",
+          "oklch(59% 0.0145 213.1)",
+          "oklch(70% 0.0145 213.1)",
+          "oklch(82% 0.0104 213.1)",
+          "oklch(95% 0.0029 213.1)"
+        ]
+      },
+      "ground": {
+        "role": "neutral",
+        "displayName": "Work ground",
+        "canonical": "#fbfcfd",
+        "tonalRamp": [
+          "oklch(15% 0.0006 247.8)",
+          "oklch(26% 0.0011 247.8)",
+          "oklch(37% 0.0016 247.8)",
+          "oklch(48% 0.0017 247.8)",
+          "oklch(59% 0.0017 247.8)",
+          "oklch(70% 0.0017 247.8)",
+          "oklch(82% 0.0012 247.8)",
+          "oklch(95% 0.0003 247.8)"
+        ]
+      },
+      "surface": {
+        "role": "neutral",
+        "displayName": "Opaque white",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "oklch(15% 0.0000 89.9)",
+          "oklch(26% 0.0000 89.9)",
+          "oklch(37% 0.0000 89.9)",
+          "oklch(48% 0.0000 89.9)",
+          "oklch(59% 0.0000 89.9)",
+          "oklch(70% 0.0000 89.9)",
+          "oklch(82% 0.0000 89.9)",
+          "oklch(95% 0.0000 89.9)"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Dark ink",
+        "canonical": "#152f40",
+        "tonalRamp": [
+          "oklch(15% 0.0167 239.4)",
+          "oklch(26% 0.0290 239.4)",
+          "oklch(37% 0.0413 239.4)",
+          "oklch(48% 0.0446 239.4)",
+          "oklch(59% 0.0446 239.4)",
+          "oklch(70% 0.0446 239.4)",
+          "oklch(82% 0.0321 239.4)",
+          "oklch(95% 0.0089 239.4)"
+        ]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Muted blue-gray",
+        "canonical": "#425e70",
+        "tonalRamp": [
+          "oklch(15% 0.0166 237.2)",
+          "oklch(26% 0.0288 237.2)",
+          "oklch(37% 0.0410 237.2)",
+          "oklch(48% 0.0443 237.2)",
+          "oklch(59% 0.0443 237.2)",
+          "oklch(70% 0.0443 237.2)",
+          "oklch(82% 0.0319 237.2)",
+          "oklch(95% 0.0089 237.2)"
+        ]
+      },
+      "border": {
+        "role": "neutral",
+        "displayName": "Quiet boundary",
+        "canonical": "#cbdbe2",
+        "tonalRamp": [
+          "oklch(15% 0.0074 225.7)",
+          "oklch(26% 0.0128 225.7)",
+          "oklch(37% 0.0183 225.7)",
+          "oklch(48% 0.0198 225.7)",
+          "oklch(59% 0.0198 225.7)",
+          "oklch(70% 0.0198 225.7)",
+          "oklch(82% 0.0142 225.7)",
+          "oklch(95% 0.0040 225.7)"
+        ]
+      },
+      "border-strong": {
+        "role": "neutral",
+        "displayName": "Strong boundary",
+        "canonical": "#657e8a",
+        "tonalRamp": [
+          "oklch(15% 0.0129 228.7)",
+          "oklch(26% 0.0223 228.7)",
+          "oklch(37% 0.0317 228.7)",
+          "oklch(48% 0.0343 228.7)",
+          "oklch(59% 0.0343 228.7)",
+          "oklch(70% 0.0343 228.7)",
+          "oklch(82% 0.0247 228.7)",
+          "oklch(95% 0.0069 228.7)"
+        ]
+      },
+      "danger": {
+        "role": "tertiary",
+        "displayName": "Danger",
+        "canonical": "#9c2935",
+        "tonalRamp": [
+          "oklch(15% 0.0563 19.7)",
+          "oklch(26% 0.0976 19.7)",
+          "oklch(37% 0.1390 19.7)",
+          "oklch(48% 0.1502 19.7)",
+          "oklch(59% 0.1502 19.7)",
+          "oklch(70% 0.1502 19.7)",
+          "oklch(82% 0.0976 19.7)",
+          "oklch(95% 0.0245 19.7)"
+        ]
+      },
+      "success": {
+        "role": "tertiary",
+        "displayName": "Confirmed success",
+        "canonical": "#236246",
+        "tonalRamp": [
+          "oklch(15% 0.0299 161.2)",
+          "oklch(26% 0.0518 161.2)",
+          "oklch(37% 0.0738 161.2)",
+          "oklch(48% 0.0798 161.2)",
+          "oklch(59% 0.0798 161.2)",
+          "oklch(70% 0.0798 161.2)",
+          "oklch(82% 0.0574 161.2)",
+          "oklch(95% 0.0160 161.2)"
+        ]
+      },
+      "focus": {
+        "role": "primary",
+        "displayName": "Focus teal",
+        "canonical": "#087a77",
+        "tonalRamp": [
+          "oklch(15% 0.0257 191.7)",
+          "oklch(26% 0.0445 191.7)",
+          "oklch(37% 0.0633 191.7)",
+          "oklch(48% 0.0798 191.7)",
+          "oklch(59% 0.0885 191.7)",
+          "oklch(70% 0.0885 191.7)",
+          "oklch(82% 0.0637 191.7)",
+          "oklch(95% 0.0177 191.7)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "headline": {
+        "displayName": "Workspace headline",
+        "purpose": "Current task title. Workspace headline tracking is -.025em in LTR and normal in RTL; the shared headline token omits direction-dependent tracking."
+      },
+      "auth-headline": {
+        "displayName": "Authentication headline",
+        "purpose": "Entry form title."
+      },
+      "title": {
+        "displayName": "Section title",
+        "purpose": "Group headings."
+      },
+      "operation-title": {
+        "displayName": "Operation title",
+        "purpose": "Task row heading."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Operational copy and controls."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Current-location and navigation labels."
+      },
+      "action": {
+        "displayName": "Action",
+        "purpose": "Shared button and authentication field label weight."
+      },
+      "notice": {
+        "displayName": "Authentication notice",
+        "purpose": "Error and confirmed result copy."
+      }
+    },
+    "shadows": [
+      {
+        "name": "navigation-selection",
+        "value": "inset 0 0 0 2px var(--color-accent)",
+        "purpose": "Current page boundary, not elevation."
+      },
+      {
+        "name": "locale-selection",
+        "value": "inset 0 0 0 1px var(--color-border-strong)",
+        "purpose": "Selected language boundary, not elevation."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "tablet",
+        "value": "900px"
+      },
+      {
+        "name": "mobile",
+        "value": "640px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Primary action with explicit disabled treatment.",
+      "html": "<button class=\"ds-primary\" type=\"button\">Sign in</button>",
+      "css": ":host{font-family:\"Noto Sans Arabic\", \"Segoe UI\", Tahoma, Arial, sans-serif;font-size:1rem;line-height:1.6;color:var(--color-ink, #152f40)}.ds-primary{display:inline-flex;align-items:center;justify-content:center;gap:.5rem;min-block-size:2.75rem;padding:.625rem 1rem;border-radius:var(--radius-control, .375rem);font:inherit;font-weight:600;text-decoration:none;cursor:pointer;background:var(--color-accent, #087a77);color:var(--color-surface, #ffffff);border:1px solid transparent}.ds-primary:hover:not(:disabled){background:var(--color-accent-hover, #075f5d)}.ds-primary:focus-visible{outline:3px solid var(--color-focus, #087a77);outline-offset:3px}.ds-primary:disabled{color:var(--color-muted, #425e70);background:var(--color-mist, #dce9ec);border-color:var(--color-border, #cbdbe2);cursor:not-allowed}"
+    },
+    {
+      "name": "Secondary button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Secondary action used in session feedback.",
+      "html": "<button class=\"ds-secondary\" type=\"button\">Sign out</button>",
+      "css": ":host{font-family:\"Noto Sans Arabic\", \"Segoe UI\", Tahoma, Arial, sans-serif;font-size:1rem;line-height:1.6;color:var(--color-ink, #152f40)}.ds-secondary{display:inline-flex;align-items:center;justify-content:center;gap:.5rem;min-block-size:2.75rem;padding:.625rem 1rem;border-radius:var(--radius-control, .375rem);font:inherit;font-weight:600;text-decoration:none;cursor:pointer;border:1px solid var(--color-border-strong, #657e8a);color:var(--color-ink, #152f40);background:var(--color-surface, #ffffff)}.ds-secondary:hover:not(:disabled){background:var(--color-mist, #dce9ec)}.ds-secondary:focus-visible{outline:3px solid var(--color-focus, #087a77);outline-offset:3px}.ds-secondary:disabled{color:var(--color-muted, #425e70);background:var(--color-mist, #dce9ec);border-color:var(--color-border, #cbdbe2);cursor:not-allowed}"
+    },
+    {
+      "name": "Authentication field",
+      "kind": "input",
+      "refersTo": "auth-field",
+      "description": "Native labeled field with invalid and associated error treatment.",
+      "html": "<div class=\"ds-field\"><label for=\"ds-email\">Email address</label><input id=\"ds-email\" name=\"email\" type=\"email\" dir=\"ltr\" required aria-invalid=\"true\" aria-describedby=\"ds-error\"></div><p id=\"ds-error\" class=\"ds-field-error\" role=\"alert\" tabindex=\"-1\">Check the entered values and correct any invalid fields.</p>",
+      "css": ":host{font-family:\"Noto Sans Arabic\", \"Segoe UI\", Tahoma, Arial, sans-serif;font-size:1rem;line-height:1.6;color:var(--color-ink, #152f40)}.ds-field{display:grid;gap:.375rem;font-weight:600;color:var(--color-ink, #152f40)}.ds-field input{box-sizing:border-box;inline-size:100%;min-block-size:2.75rem;padding:.625rem .75rem;border:1px solid var(--color-border-strong, #657e8a);border-radius:var(--radius-control, .375rem);background:var(--color-surface, #ffffff);color:inherit;font:inherit;font-weight:400;caret-color:var(--color-accent, #087a77)}.ds-field input[aria-invalid=true]{border-color:var(--color-danger, #9c2935)}.ds-field input:focus-visible{outline:3px solid var(--color-focus, #087a77);outline-offset:3px}.ds-field-error{margin:0;padding:.75rem 1rem;border:1px solid var(--color-danger, #9c2935);border-radius:var(--radius-control, .375rem);background:var(--color-surface, #ffffff);color:var(--color-danger, #9c2935);font-weight:400;line-height:1.5}.ds-field-error:focus-visible{outline:3px solid var(--color-focus, #087a77);outline-offset:3px}"
+    },
+    {
+      "name": "Rail navigation",
+      "kind": "nav",
+      "refersTo": "rail-navigation",
+      "description": "Labeled actual destinations and current-page marker.",
+      "html": "<nav class=\"ds-nav\" aria-label=\"Clinic navigation\"><div class=\"ds-nav-label\">Workspace</div><a href=\"/\" class=\"ds-nav-link\" aria-current=\"page\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect width=\"7\" height=\"7\" x=\"3\" y=\"3\" rx=\"1\"></rect><rect width=\"7\" height=\"7\" x=\"14\" y=\"3\" rx=\"1\"></rect><rect width=\"7\" height=\"7\" x=\"14\" y=\"14\" rx=\"1\"></rect><rect width=\"7\" height=\"7\" x=\"3\" y=\"14\" rx=\"1\"></rect></svg>Workspace</a><a href=\"/reconciliation\" class=\"ds-nav-link\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 2v3\"></path><path d=\"M16 2v3\"></path><rect x=\"3\" y=\"3\" width=\"18\" height=\"18\" rx=\"2\"></rect><path d=\"M3 9h18\"></path><path d=\"m9 15 2 2 4-4\"></path></svg>Day reconciliation</a></nav>",
+      "css": ":host{font-family:\"Noto Sans Arabic\", \"Segoe UI\", Tahoma, Arial, sans-serif;font-size:1rem;line-height:1.6;color:var(--color-ink, #152f40)}.ds-nav{display:grid;gap:.375rem;background:var(--color-nav, #21405c);color:var(--color-surface, #ffffff);padding:2rem 1.5rem 1.5rem}.ds-nav-label{color:var(--color-mist, #dce9ec);font-size:.875rem;font-weight:650;padding-inline:.75rem;margin-block-end:.375rem}.ds-nav-link{display:flex;align-items:center;gap:.75rem;padding:.75rem;min-block-size:2.75rem;border-radius:var(--radius-control, .375rem);text-decoration:none;color:inherit}.ds-nav-link svg{flex:0 0 auto}.ds-nav-link:hover,.ds-nav-link[aria-current=page]{background:var(--color-mist, #dce9ec);color:var(--color-nav, #21405c)}.ds-nav-link[aria-current=page]{font-weight:700;box-shadow:inset 0 0 0 2px var(--color-accent, #087a77)}.ds-nav-link:focus-visible{outline:3px solid var(--color-focus, #087a77);outline-offset:3px;outline-color:var(--color-surface, #ffffff)}@media(max-width:900px){.ds-nav{padding-inline:1rem}}@media(max-width:640px){.ds-nav{grid-template-columns:repeat(2,minmax(0,1fr));padding:1rem}.ds-nav-label{grid-column:1/-1}}"
+    },
+    {
+      "name": "Locale switcher",
+      "kind": "custom",
+      "refersTo": "locale-switcher",
+      "description": "Explicit selected locale and pending-disabled controls in the protected header.",
+      "html": "<div class=\"ds-locale\" role=\"group\" aria-label=\"Language\" aria-busy=\"false\"><button type=\"button\" lang=\"en\" aria-pressed=\"true\">English</button><button type=\"button\" lang=\"ar\" aria-pressed=\"false\">العربية</button></div>",
+      "css": ":host{font-family:\"Noto Sans Arabic\", \"Segoe UI\", Tahoma, Arial, sans-serif;font-size:1rem;line-height:1.6;color:var(--color-ink, #152f40)}.ds-locale{display:inline-flex;align-items:center;gap:.125rem;padding:.1875rem;color:var(--color-ink, #152f40);background:var(--color-surface, #ffffff);border:1px solid var(--color-border-strong, #657e8a);border-radius:var(--radius-control, .375rem)}.ds-locale button{padding:.25rem .625rem;min-block-size:2.25rem;border:0;background:transparent;color:inherit;border-radius:calc(var(--radius-control, .375rem) - .125rem);font:inherit;font-size:.875rem;cursor:pointer}.ds-locale button[aria-pressed=true]{background:var(--color-mist, #dce9ec);color:var(--color-ink, #152f40);font-weight:700;box-shadow:inset 0 0 0 1px var(--color-border-strong, #657e8a)}.ds-locale button:disabled{cursor:wait}.ds-locale button:focus-visible{outline:3px solid var(--color-focus, #087a77);outline-offset:3px}"
+    },
+    {
+      "name": "Current-location marker",
+      "kind": "custom",
+      "refersTo": "location-marker",
+      "description": "Mist-blue location label paired with the current destination.",
+      "html": "<div class=\"ds-location\"><span class=\"ds-marker\">Current location</span> Workspace</div>",
+      "css": ":host{font-family:\"Noto Sans Arabic\", \"Segoe UI\", Tahoma, Arial, sans-serif;font-size:1rem;line-height:1.6;color:var(--color-ink, #152f40)}.ds-location{display:flex;flex-wrap:wrap;gap:.625rem;align-items:center;font-weight:650;color:var(--color-ink, #152f40)}.ds-marker{display:inline-block;background:var(--color-mist, #dce9ec);color:var(--color-nav, #21405c);border-radius:var(--radius-control, .375rem);padding:.25rem .625rem;font-size:.875rem;font-weight:650}"
+    },
+    {
+      "name": "Operation row",
+      "kind": "card",
+      "refersTo": "operation-row",
+      "description": "Existing reconciliation task row with responsive action.",
+      "html": "<div class=\"ds-row\"><div class=\"ds-copy\"><h3>Day reconciliation</h3><p>Review the service day and reconcile open appointments.</p></div><a href=\"/reconciliation\" class=\"ds-row-action\">Open day reconciliation <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"19\" height=\"19\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M5 12h14\"></path><path d=\"m12 5 7 7-7 7\"></path></svg></a></div>",
+      "css": ":host{font-family:\"Noto Sans Arabic\", \"Segoe UI\", Tahoma, Arial, sans-serif;font-size:1rem;line-height:1.6;color:var(--color-ink, #152f40)}.ds-row{display:flex;justify-content:space-between;align-items:center;gap:1.5rem;background:var(--color-surface, #ffffff);color:var(--color-ink, #152f40);border:1px solid var(--color-border-strong, #657e8a);border-radius:var(--radius-panel, .5rem);padding:1.75rem}.ds-copy h3{font-size:1.5rem;font-weight:650;line-height:1.3;margin:0 0 .5rem}.ds-copy p{color:var(--color-muted, #425e70);max-inline-size:50ch;margin:0}.ds-row-action{display:inline-flex;align-items:center;justify-content:center;gap:.5rem;min-block-size:2.75rem;padding:.625rem 1rem;border-radius:var(--radius-control, .375rem);font:inherit;font-weight:600;text-decoration:none;cursor:pointer;background:var(--color-accent, #087a77);color:var(--color-surface, #ffffff);border:1px solid transparent;flex:0 0 auto}.ds-row-action:hover{background:var(--color-accent-hover, #075f5d)}.ds-row-action:focus-visible{outline:3px solid var(--color-focus, #087a77);outline-offset:3px}.ds-row:dir(rtl) .ds-row-action svg{transform:scaleX(-1)}@media(max-width:900px){.ds-row{align-items:flex-start;flex-direction:column}}@media(max-width:640px){.ds-row{padding:1.25rem}.ds-row-action{box-sizing:border-box;width:100%}}"
+    },
+    {
+      "name": "Rail sign-out",
+      "kind": "button",
+      "refersTo": "rail-sign-out",
+      "description": "Outlined sign-out action on the civic-blue rail.",
+      "html": "<div class=\"ds-exit\"><button type=\"button\" class=\"ds-logout\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m16 17 5-5-5-5\"></path><path d=\"M21 12H9\"></path><path d=\"M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4\"></path></svg>Sign out</button></div>",
+      "css": ":host{font-family:\"Noto Sans Arabic\", \"Segoe UI\", Tahoma, Arial, sans-serif;font-size:1rem;line-height:1.6;color:var(--color-ink, #152f40)}.ds-exit{background:var(--color-nav, #21405c);color:var(--color-surface, #ffffff);padding:1.25rem}.ds-logout{display:flex;align-items:center;gap:.75rem;padding:.75rem;min-block-size:2.75rem;border-radius:var(--radius-control, .375rem);text-decoration:none;border:1px solid var(--color-mist, #dce9ec);width:100%;cursor:pointer;background:transparent;color:inherit;font:inherit}.ds-logout svg{flex:0 0 auto}.ds-logout:hover{background:var(--color-mist, #dce9ec);color:var(--color-nav, #21405c)}.ds-logout:focus-visible{outline:3px solid var(--color-focus, #087a77);outline-offset:3px;outline-color:var(--color-surface, #ffffff)}"
+    },
+    {
+      "name": "Authentication error notice",
+      "kind": "custom",
+      "refersTo": "auth-error",
+      "description": "Sanitized failure with semantic border, explicit alert and focus.",
+      "html": "<p class=\"ds-error\" role=\"alert\" tabindex=\"-1\">Unable to activate this invitation. It may be invalid, expired or already used.</p>",
+      "css": ":host{font-family:\"Noto Sans Arabic\", \"Segoe UI\", Tahoma, Arial, sans-serif;font-size:1rem;line-height:1.6;color:var(--color-ink, #152f40)}.ds-error{margin:0;padding:.75rem 1rem;border:1px solid var(--color-danger, #9c2935);border-radius:var(--radius-control, .375rem);background:var(--color-surface, #ffffff);color:var(--color-danger, #9c2935);line-height:1.5}.ds-error:focus-visible{outline:3px solid var(--color-focus, #087a77);outline-offset:3px}"
+    },
+    {
+      "name": "Authentication success notice",
+      "kind": "custom",
+      "refersTo": "auth-success",
+      "description": "Confirmed server success, announced as status.",
+      "html": "<p class=\"ds-success\" role=\"status\" tabindex=\"-1\">Your account is active. You can now sign in.</p>",
+      "css": ":host{font-family:\"Noto Sans Arabic\", \"Segoe UI\", Tahoma, Arial, sans-serif;font-size:1rem;line-height:1.6;color:var(--color-ink, #152f40)}.ds-success{margin:0;padding:.75rem 1rem;border:1px solid var(--color-success, #236246);border-radius:var(--radius-control, .375rem);background:var(--color-surface, #ffffff);color:var(--color-success, #236246);line-height:1.5}.ds-success:focus-visible{outline:3px solid var(--color-focus, #087a77);outline-offset:3px}"
+    }
+  ],
+  "narrative": {
+    "northStar": "Civic Wayfinding",
+    "overview": "CarePulse takes its visual character from bilingual Egyptian public-service wayfinding: familiar controls, a distinct civic-blue navigation region, a light work field and restrained teal interaction emphasis. It is a matte, orderly workspace for repeated clinic operations in ordinary indoor lighting. Staff can identify location, role and the current permitted task before interpreting detail; the interface uses familiar web conventions and no literal transport or clinical decoration.\n\nWorkspace-first and balanced operational density were confirmed with the Product Owner on 2026-12-03 through the native direction workshop, selecting Civic Wayfinding (Impeccable's Pick). This first built-world refresh records the actual shared U-01 design rather than the sketch swatches. Motion is restrained and state-driven; no decorative photography or motion is required to understand the interface.",
+    "keyCharacteristics": [
+      "Distinct civic-blue navigation, light work field and quiet mist-blue orientation labels.",
+      "Bilingual humanist typography, logical reading order and clear labeled controls.",
+      "Restrained interaction color, explicit textual state, modest corners and flat opaque surfaces."
+    ],
+    "rules": [
+      {
+        "name": "The Orientation Rule",
+        "body": "Keep current location, role and available work identifiable through labels and localized selection structure; use familiar controls.",
+        "section": "overview"
+      },
+      {
+        "name": "The Semantic Separation Rule",
+        "body": "Interaction emphasis, appointment status, clinical priority and service value are independent meanings. Preserve textual labels and meaningful structure; never use urgency styling to imply payment, diagnosis or global precedence between independent queue lanes. Color does not grant authorization. Verify applicable WCAG 2.2 AA contrast on actual text, non-text, focus and state pairings.",
+        "section": "colors"
+      },
+      {
+        "name": "The Two-Direction Rule",
+        "body": "Mirror logical layout and directional affordances in Arabic without reversing authored identifiers or their meaning. Use locale-aware formatting and direction isolation, and preserve authored values as stored.",
+        "section": "layout"
+      },
+      {
+        "name": "The Flat-by-Default Rule",
+        "body": "Use matte opaque fields, consistent boundaries and tonal grouping. Reserve elevation for an actual layering need; do not mistake the selection inset rings for decorative shadows.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do use familiar labeled controls, explicit permission-aware navigation, visible and unobscured focus, associated errors, focus restoration and accessible dialog names and actions.",
+      "Do distinguish loading, empty, ready, pending, confirmed, recoverable failure, unauthorized/disabled, stale/conflict and reconnecting states where applicable; preserve legitimate inputs and announce significant asynchronous outcomes.",
+      "Do use readable labels and structural cues alongside color; check long Arabic and English content and mixed-direction values.",
+      "Do preserve role and location context, localized formatting and server-confirmed state."
+    ],
+    "donts": [
+      "Don't introduce ornamental elevation, decorative clinical or transport imagery, speculative dashboard metrics or unimplemented destinations.",
+      "Don't force Latin tracking or uppercase styling onto Arabic; use the actual self-hosted bilingual typeface.",
+      "Don't turn interaction accent into urgency, payment, diagnosis or authorization meaning.",
+      "Don't add motion, images or new components without a functional need; respect reduced motion.",
+      "Don't substitute UI visibility for server authorization or persist protected data in browser storage or visual evidence."
+    ]
+  },
+  "generatedAt": "2026-12-05T16:57:48Z"
+}

@@ -507,3 +507,193 @@ The only newly authorized resource was carepulse-u01-private-review-vq6qxpqxgjpc
 In-guest scoped cleanup completed exit 0: mail/web/api/db containers, application/database networks, private_files/db_data/mail_socket volumes and synthetic secret directory removed; script reported PASS scoped private review project and secret cleanup. Explicit Codespace deletion returned success and empty inventory at 14:23:31.0663591 UTC, approximately 50m16s from budget start, before both deadlines. Independent exact resource GET returned HTTP 404 (expected exit 1) and list returned [] (exit 0) at 14:23:53.7079880 UTC. Guard completion marker written only after verification at 14:24:14.2963655 UTC; guard exited. Remaining loopback listener was the verified exact resource SSH forward; stopped only that process. At 14:24:32.5260984 UTC, port 3000 listener count zero and guard/tunnel processes absent. No charge amount inferred, no billing settings or paid overages changed, no additional provisioning. All timestamps UTC except explicitly labelled Cairo.
 
 **T001/T002 remain accepted; T003 remains unchecked; U-01 remains open.** No T004/U-02, Issue mutation, merge, deployment, release or production-readiness claim. This is an evidence-only checkpoint, not closure.
+
+### 2026-12-05 — native WSL2 rendered acceptance checkpoint (U-01/T003)
+
+The PO authorized review-only native synthetic state reset and refresh of the accepted executable, without Codespaces, U-02 or unrelated work. Windows HEAD at entry was `c4eda71d0cef4d429088a7e1b5dc9d0697eebd7c`; executable `1c7df5f82905da930806ba0c5921740e16fb7a7c` is unchanged (empty diff for apps, db, tests, lock, workflows and acceptance controllers). Reuse the corrected Full #47522722631 attempt 1 evidence above: seven successful jobs, 1,773 mandatory cases / 101 reports, zero mandatory skips, all five verified receipt digests, inventory, cleanup and timings. Do not describe current documentation/tooling HEAD as a separately Full-tested executable. No new hosted dispatch or Compose claim.
+
+**Native profile and privacy.** The dedicated Debian WSL2 profile in `ops/local-dev/README.md` already contained the accepted executable. `local-dev.ps1 verify <exact SHA>` passed before and after review; the source/build manifests were verified, so no redundant rebuild or revision change was needed. Reset, initialize and start passed on the dedicated synthetic state. Native Impeccable shot could not connect on reserved Windows port 3000; used the documented isolated Windows Chromium mapping (original origin 127.0.0.1:3000, private loopback transport 13000), existing local Playwright and temporary ignored capture drivers derived from the verified smoke flow. No mock session, fabricated response, changed origin policy, remote environment or clinical mutation. Network-latency states held actual local requests then continued them. Proofs were delivered only via dedicated local synthetic Mailpit; no proof/password values were emitted to logs, screenshots or checked-in files. The visible masked fields in four pending screenshots contain only disposable synthetic input, not plaintext. One incidental unselected surface-scope concept-seed roll caused by CLI help invocation was removed from ignored seed storage; the original decision, seed and contract were preserved.
+
+**Rendered evidence.** Private, ignored `.impeccable/review/u01-native-20261205/` contains 141 primary PNGs and 14 supplemental PNGs. Exact first viewport sizes 1440x900, 1024x768, 390x844, 1366x768 (current Windows display), and 1310x633 (previous actual review viewport) for ready login, recovery ready/acknowledged, invite/reset valid/missing, Owner Workspace, reconciliation ready/loaded. Representative 1440x900/390x844 for both ordinary and delegated Receptionist, validation/focus, confirmation, used-proof and unavailable states. No extension overlay; screenshots top-aligned, font ready, no document horizontal overflow and measured primary actions in the viewport. Loaded reconciliation may scroll vertically on small/short screens; no U-09 domain behavior change. Actual prior 1366x595 capture remains historical, not newly claimed. The inspection-index sheets are only review navigation aids, not original evidence.
+
+| Private file relative to capture directory | SHA-256 |
+| --- | --- |
+| manifest.json (141 unique original PNGs) | 6e6d7a5d8f8cde3832a49575a099e1753bd4f85190c21aacc492fab8301b8091 |
+| observations.json | feb4d65114eefb43bb5753d8ea6bbff75e1d0b787d014b246fb19d7599211b43 |
+| supplement/manifest.json (14 unique original PNGs) | fa65280634573deef853a5ef3b3e80bafe12aee198e91275cc886b6e5bfbff90 |
+| supplement/observations.json | b0a45aa2622c45caa8644beaa4a052bb62161bc99970dfb6dba0c3bda751fef0 |
+
+All 155 originals independently decoded by System.Drawing; file pixels, byte sizes and SHA-256 matched their manifest entries. Actual EN/AR validated invite and reset, fresh Owner activation and confirmation, actual login and Workspace, ordinary Receptionist and live Manager grant/revoke (old protected views cleared), reconciliation loaded synthetic date 2026-12-04 with empty appointments, generic recovery pending/acknowledgment, actual reset confirmation/new password login/signout, actual session loss/reconnect, session GET 401 after logout, keyboard Tab/focus and skip link Enter to main, and consumed-proof rejection (invitation 403; reset 409). Supplemental direct invalid-field focus for both languages, EN/AR real pending invitation with disabled controls, AR recovery pending and EN checking/signing-out desktop/mobile captured; fresh Arabic invitation submission returned HTTP 200 and confirmed activation. EN pending is the real submitted consumed-proof request, with known noncredential input masked; a later temporary driver did not confirm its final response, while separate actual used-proof requests already established 403/409. Earlier driver failures were capture/locale/routing timing/checkpoint failures; no product correction or extra hosted run was inferred. The fresh AR capture used actual browser language negotiation instead of a failed immediate locale-switch click. AR checking/sign-out pending driver did not complete; representative EN checking/sign-out, bilingual unavailable and live locale/authority evidence remain. Prior accepted CI and native smoke supply actual expiry and reset old-session/password denial; no fresh expiry-specific image, separate BFCache occurrence, or comprehensive assistive-technology certification claimed.
+
+**Original direction provenance.** Independent read-only reviewer verified original grounded Civic Wayfinding pick (native selection code-led; no catalogId/board/hero/comp for this pick). Direction JSON SHA-256 10d2564f74055768683eb39cc8e0e75db3c01a5c78da331a476b24e5a4bbfa94, selected original HTML sketch 631419dd8c0a05c03ead68a4f354b1346e877479f1fd264ace1260b9e1c0e356, native brief c16517c412d233faf9fa4d6eaf5a3c6e200ce417fa6bf15a2223727ab0555807. Catalog-only QUALITY BAR and raster comp are not applicable to the grounded pick; no alternative challenger board was substituted. Original HTML critique reference and native contract remain authoritative. Prior detector [] applies to the unchanged Web source; no unnecessary detector rerun. Independent COS reviewer and documenter acted under the installed Impeccable contracts because this host does not expose the named native agent launcher.
+
+**Built-token documenter.** The independent documenter refreshed the first approved seeded world under the explicit native first-build refresh exception, wrote root DESIGN.md (canonical YAML and eight sections, 13 real colors, eight type roles, 16 component variants) and .impeccable/design.json (schemaVersion 2, ten self-contained component snippets and matching narrative). Verified YAML/JSON/schema/refs, source colors/radii and snippet fallback/class prefixes, narrative parity and local links; no fabricated catalog world or seededFrom. Noto Sans Arabic local font, actual 900/640px reflow, selection rings, full borders and flat surfaces recorded. Negative Workspace heading tracking inherited by Arabic and sketch leading-edge versus actual all-edge border/selection ring are explicit discrepancies, not silently canonized. Sidecar snippets are source-derived and not separately live-panel rendered. DESIGN.md SHA-256 082a320d92fe9060aaca2184f8bde8943cbe29d19ef9814f43dd4742adaed6da; sidecar 1bfbf7ceb1b594c9d827baf965a4fdedbaf606bb174cdd4f0c80603da049c4ef.
+
+**Teardown.** Dedicated browser contexts closed. After final native source verification, scoped reset removed only marked synthetic local state and stopped dedicated units/network; host listener count for 13000/8025 was zero and Windows PostgreSQL service postgresql-x64-18 remained Running. No new Codespace, billing change, local Docker, real data or production state touched. Reopen reviewed build by initialize/start then node ops/local-dev/browser-open.mjs per README. The toolchain and accepted verified checkout remain installed.
+
+**Trace and scope:** U-01 T001-T003 / W5-FR-001-005, FR-070/071/084-089, BR-031/035/036, AC-13/21/22/40. Prior nine-issue register (#2/#4/#5/#13/#18/#24/#25/#26/#28, last verified 2026-12-02) and SECURITY-POLICY-NUMERICS, OPEN-OPS-01/02/03, OPEN-FILES-01 remain separate from synthetic engineering acceptance; no fresh Issue status or closure claimed. Historical opt-in B-04 guard remains unchanged and separately limited. No U-02/T004, Issue mutation, merge, release or production readiness.
+
+**Finish disposition pending final independent report; T003 remains unchecked at this checkpoint.**
+
+### 2026-12-05 — T003 final material correction and native verdict
+
+The independent full Impeccable review of the 155-image predecessor packet returned **fix**, with capture validity, persistence, composition, authority-limited navigation, semantic states and bilingual responsiveness reviewed. Its sole material finding was Arabic Workspace headings inheriting Latin negative tracking contrary to the approved direction. It accepted the mist fill, full teal inset selection ring and neutral task-row border as the code-led adaptation of the sketch's leading edge; no exact raster-comp claim or new creative approval was inferred. The incumbent reconciliation domain controls and future destinations remain owned by U-09 and later Masters. No additional material issue or separate expiry-image requirement was identified; actual expiry functional evidence is retained.
+
+The scoped correction is executable `2832714cad8b20ca05de23a893b8b2771ef6e7b3` (commit `fix(web): preserve Arabic workspace heading tracking`): one declaration in `apps/web/components/clinic-shell.module.css`, `:global([dir="rtl"]) .workspace h1 { letter-spacing: normal; }`. The only product/test/lock/workflow/controller difference versus `1c7df5f82905da930806ba0c5921740e16fb7a7c` is that CSS declaration. No authorization, contract, database, dependency, test inventory or clinical behavior changes.
+
+Pinned local Node 24.22.1 and pnpm 10.34.7: frozen install, `ops/check.ps1 inputs`, `ops/check.ps1 web` (typecheck, 11/11 mandatory TAP cases zero skips, lint and production Next build) and diff checks all passed. The existing ignored-build-scripts warning and Git CRLF advisory remain; no dependency build approval or policy change. Final Full #47544606875 attempt 1 dispatched against the corrected executable; preceding accepted Full #47522722631 is comparison and historical functional evidence, not final exact-SHA acceptance.
+
+Dedicated WSL2 profile refreshed the exact corrected commit from a clean frozen installation/build and source/output manifests; verify, initialize and start passed. The actual mapped Windows Chromium review activated a fresh synthetic Owner, signed in and verified current session/organization, captured Workspace EN/AR across all five viewports, and logged out (session GET 401). `.impeccable/review/u01-native-20261205/rtl-fix/manifest.json` SHA-256 `5511af14c081f8389edc71613777331e41fd4f01388d02fc325f43994556cc47`; ten original PNGs decoded and independently matched file bytes, dimensions and hashes. Actual computed Arabic heading letter-spacing is normal at 1440x900, 1024x768, 390x844, 1366x768 and 1310x633; English retains -.025em (computed -0.8px to -1.05px). All ten are clean top-aligned views with loaded font, no horizontal overflow and primary action within viewport. The original 155 images remain attributed to the predecessor SHA; only affected Workspace views were recaptured on the corrected executable. Unchanged source and the one-rule scope justify reusing the prior state captures.
+
+The same independent finish reviewer opened all ten corrected originals and returned **RESOLVED** for the sole scored material fix, **remaining: clear**, **disposition: ship**. This is the required fix-verdict scope, following the prior complete review, not a new whole-surface audit or integration acceptance. No new design hunt, detector repetition or waiver.
+
+The independent documenter refreshed the built DESIGN.md and .impeccable/design.json again against the corrected source. Both preserve the approved grounded Civic Wayfinding direction and actual token system, document LTR -.025em / RTL normal, retain the reviewer-accepted full border/ring adaptation as observed, and do not introduce a uniform tracking token or invented catalog world. YAML/JSON, canonical section order, references, snippet fallback classes, source values, narrative parity and links validated. Final native capture verification above closes the earlier pending-capture note; the built document provenance sentence was updated to reflect the observed corrected captures. DESIGN.md SHA-256 `c048bd78ebfa8b9c66f51ad6bcf68145fe274366d4d92d8a6769f5818963525a`; sidecar `9a380bfea05507aa5123cda974e2f7ae611c3b483687d4b0399006390b8ff94a`.
+
+After actual browser closure, final native source verify passed and scoped reset removed only dedicated synthetic state; both loopback listener counts zero (13000/8025), Windows PostgreSQL 18 service remains Running. Corrected verified checkout/toolchain retained for future authorized use. No new cloud resource, real data or production action. Read-only GitHub REST recheck on 2026-12-05 confirms exactly the same nine open issues #2/#4/#5/#13/#18/#24/#25/#26/#28; the initial GraphQL issue-list request timed out and the REST result established current status. No issue mutated. Retain historical opt-in B-04 limitation and separate production gates as recorded.
+
+**Native finish/documentation/cleanup gates satisfied. Final exact-SHA Full Foundation acceptance remains pending; T003 remains unchecked.**
+
+### 2026-12-05 — final U-01 exact-SHA Full Foundation acceptance
+
+Run [47544606875 attempt 1](https://github.com/ahmedali5696/care-pulse-3/actions/runs/47544606875/attempts/1), workflow_dispatch on feature/wave-5-frontend-and-e2e, SHA `2832714cad8b20ca05de23a893b8b2771ef6e7b3`. All seven jobs completed success. Hosted marker `FOUNDATION_FULL_ACCEPTED sha=2832714cad8b20ca05de23a893b8b2771ef6e7b3 run=47544606875 attempt=1` at 2026-12-05T17:14:41.1501199Z, job 145756732328. Independent raw ZIP validation and local aggregate passed (exit 0).
+
+1,773 mandatory cases / 101 reports, zero failures/skips. Manifest `5ad2dd481c7821a4b2a003439c32edbeb2b99da4a4dad0e1737608314c0e14b5`; all five receipts schema 3 and verified scoped teardown. Ordinary schema 0086_b27_preflight_discovery, Historical immutable source 6cf2973c07f6e0ef2d8040d1eb3c235fd1598df7 / 0040_t173_numeric_money, Compatibility same 0040 source to 0046_f01_audit_integrity. Exact report count/identity/coverage/context validated by the checked-out existing inventory and aggregate. Hosted gate logged digest-mismatch:error and all five expected and downloaded digests matched the independent ZIP digests below.
+
+| Lane | Cases/reports | Artifact | Bytes | SHA-256 |
+|---|---:|---:|---:|---|
+| ordinary-db-core | 520/16 | 15943825896 | 1477 | `f35649eab69a92a3dd783ca6a0c0ed0e34b7b3015de7dd35b67847c2bc6a8a5f` |
+| ordinary-db-clinical | 373/30 | 15943966268 | 2166 | `f9b8d794ba38a4c1d3854637c7503cbfdb7729dd39f7af62d0e388b2ca186d45` |
+| ordinary-stack | 662/48 | 15943294599 | 2730 | `1dae3f230c67c9ff788fe8fc04470a1a73de2f941e0d8ca3086a5b78adf36677` |
+| historical | 163/1 | 15942943357 | 734 | `f815903faa90a789dd577d8b0d7c47a9b146fc501553b636c3e93fd406ebd50f` |
+| compat | 55/6 | 15943182785 | 1018 | `0dac5f64d1c0cb2bd2b2f5d05690bd726d6a20a3ae0b4a6e8e71ee59038319f3` |
+
+#### Hosted job timings
+
+Run 2026-12-05T16:53:17Z to 2026-12-05T17:14:43Z: 1286s (21m26s), +2s vs previous #47522722631. Aggregate wall seconds 3808 vs 3602 (+206s), unrounded runner-minutes 3808/60 vs 3602/60. Critical path Common -> Clinical -> Aggregate (3s handoffs each). Report sums are measured summary durations, not continuous wall-clock time. No invented threshold or performance attribution.
+
+| Job | Job ID | UTC start | UTC end | Wall s | Prior wall s | Delta s | Report sum s | Prior sum s |
+|---|---:|---|---|---:|---:|---:|---:|---:|
+| inputs-and-build | 145750299394 | 16:53:22 | 16:55:06 | 104 | 109 | -5 | 32.88 | 40.35 |
+| ordinary-db-core | 145750823591 | 16:55:09 | 17:12:45 | 1056 | 846 | +210 | 964.11 | 759.94 |
+| ordinary-db-clinical | 145750823581 | 16:55:09 | 17:14:34 | 1165 | 1156 | +9 | 1044.6 | 1042.78 |
+| ordinary-stack | 145750823535 | 16:55:09 | 17:11:43 | 994 | 1037 | -43 | 605.659639091 | 634.859112609 |
+| historical | 145750823556 | 16:55:09 | 16:57:47 | 158 | 197 | -39 | 63.42 | 99.65 |
+| compat | 145750823549 | 16:55:09 | 17:00:34 | 325 | 249 | +76 | 167.118141928 | 133.173561818 |
+| acceptance | 145756732328 | 17:14:37 | 17:14:43 | 6 | 8 | -2 | - | - |
+
+Common runner ubuntu-24.04 image 20261129.29.1; 1251 Python tests in 32.88s; 11 Web TAP tests (4+7) with zero failures/skips; 0.414514141s and 0.544013308s; production build 6.6s.
+Actual Stack owner-invite 1/1 3.3s and wave5-us1 1/1 9.1s; U-01 controller PASS at 2026-12-05T17:10:32.2989248Z; Stack seal at 2026-12-05T17:11:41.5416165Z.
+
+#### All 101 mandatory report timings
+
+Actual same-attempt completed job logs, quiet pytest summaries matched by reviewed sequential controller order and exact report counts; TAP duration_ms / 1000, browser elapsed seconds. Receipt validation supplies strict case identities. Prior durations from quickstart #47522722631. Intentional deselections are not mandatory skips.
+
+| Lane | Report | Cases | Seconds | Prior s | Delta s |
+|---|---|---:|---:|---:|---:|
+| ordinary-db-core | `f01` | 68 | 121.5 | 87.09 | +34.41 |
+| ordinary-db-core | `d08` | 322 | 90.56 | 65.16 | +25.4 |
+| ordinary-db-core | `w3_receipt_boundary` | 4 | 16.3 | 11.85 | +4.45 |
+| ordinary-db-core | `w3_checkin` | 8 | 114.49 | 85.15 | +29.34 |
+| ordinary-db-core | `w3_checkin_races` | 12 | 37.22 | 27.72 | +9.5 |
+| ordinary-db-core | `w3_intake` | 10 | 41.55 | 31 | +10.55 |
+| ordinary-db-core | `w3_intake_races` | 15 | 29.38 | 21.95 | +7.43 |
+| ordinary-db-core | `w3_admission_controls` | 2 | 5.95 | 4.39 | +1.56 |
+| ordinary-db-core | `w3_admission_confirmations` | 8 | 79.7 | 74.79 | +4.91 |
+| ordinary-db-core | `w3_admission` | 19 | 67.42 | 50.53 | +16.89 |
+| ordinary-db-core | `w3_admission_races` | 20 | 176.4 | 162.56 | +13.84 |
+| ordinary-db-core | `w3_queue_policy` | 11 | 19.88 | 15.45 | +4.43 |
+| ordinary-db-core | `w3_placement_races` | 4 | 13 | 9.61 | +3.39 |
+| ordinary-db-core | `w4_db_security` | 2 | 44.53 | 31.72 | +12.81 |
+| ordinary-db-core | `w4_db_lock_order` | 12 | 11.6 | 8.61 | +2.99 |
+| ordinary-db-core | `w4_metrics` | 3 | 94.63 | 72.36 | +22.27 |
+| ordinary-db-clinical | `w3_boundary_security` | 4 | 72.31 | 72.02 | +0.29 |
+| ordinary-db-clinical | `w3_queue_scope` | 3 | 27.54 | 27.73 | -0.19 |
+| ordinary-db-clinical | `w3_visits` | 11 | 24.17 | 24.05 | +0.12 |
+| ordinary-db-clinical | `w3_visit_races` | 10 | 28.86 | 29.34 | -0.48 |
+| ordinary-db-clinical | `w3_cancel_replace` | 6 | 16.27 | 16.74 | -0.47 |
+| ordinary-db-clinical | `w3_cancel_replace_races` | 14 | 32.35 | 32.94 | -0.59 |
+| ordinary-db-clinical | `w3_reschedule` | 17 | 37.23 | 37.46 | -0.23 |
+| ordinary-db-clinical | `w3_reschedule_races` | 30 | 72.09 | 71.56 | +0.53 |
+| ordinary-db-clinical | `w3_bulk` | 20 | 59.66 | 58.96 | +0.7 |
+| ordinary-db-clinical | `w3_bulk_races` | 21 | 78.74 | 78.17 | +0.57 |
+| ordinary-db-clinical | `w3_reconciliation` | 8 | 11.22 | 10.88 | +0.34 |
+| ordinary-db-clinical | `w3_day_review` | 6 | 9.41 | 9.12 | +0.29 |
+| ordinary-db-clinical | `w3_cutoff_races` | 10 | 10.84 | 10.47 | +0.37 |
+| ordinary-db-clinical | `w3_migration` | 1 | 5.04 | 4.84 | +0.2 |
+| ordinary-db-clinical | `w3_operation_boundaries` | 4 | 24.85 | 24.56 | +0.29 |
+| ordinary-db-clinical | `w4_preflight_cleanup` | 10 | 71.57 | 70.62 | +0.95 |
+| ordinary-db-clinical | `w4_backend_interactions` | 15 | 73.22 | 70.79 | +2.43 |
+| ordinary-db-clinical | `w4_backend_security` | 6 | 7.49 | 7.15 | +0.34 |
+| ordinary-db-clinical | `w4_staff_acceptance` | 7 | 18.5 | 17.78 | +0.72 |
+| ordinary-db-clinical | `w4_file_persistence` | 6 | 10.51 | 10.01 | +0.5 |
+| ordinary-db-clinical | `w4_file_migration` | 2 | 10.78 | 10.33 | +0.45 |
+| ordinary-db-clinical | `w4_file_races` | 31 | 43.44 | 43.26 | +0.18 |
+| ordinary-db-clinical | `w4_exports` | 13 | 63.26 | 63.69 | -0.43 |
+| ordinary-db-clinical | `w4_export_races` | 49 | 92.34 | 92.67 | -0.33 |
+| ordinary-db-clinical | `w4_notifications` | 12 | 22.94 | 23.77 | -0.83 |
+| ordinary-db-clinical | `w4_notification_races` | 16 | 27.39 | 28.44 | -1.05 |
+| ordinary-db-clinical | `w4_worker_races` | 7 | 16.83 | 17.26 | -0.43 |
+| ordinary-db-clinical | `w4_db_migrations` | 5 | 14.13 | 14.71 | -0.58 |
+| ordinary-db-clinical | `w4_db_invariants` | 8 | 22.43 | 22.99 | -0.56 |
+| ordinary-db-clinical | `w4_push_persistence` | 21 | 39.19 | 40.47 | -1.28 |
+| ordinary-stack | `d06` | 19 | 2.79 | 3.03 | -0.24 |
+| ordinary-stack | `b06` | 61 | 9.76 | 10.75 | -0.99 |
+| ordinary-stack | `b07` | 71 | 21.22 | 22.35 | -1.13 |
+| ordinary-stack | `b08` | 34 | 10.16 | 10.94 | -0.78 |
+| ordinary-stack | `b09` | 77 | 67.61 | 72.77 | -5.16 |
+| ordinary-stack | `b10` | 143 | 141 | 145.7 | -4.7 |
+| ordinary-stack | `d11` | 4 | 2.9 | 3 | -0.1 |
+| ordinary-stack | `b05-backend` | 35 | 26.37 | 27.25 | -0.88 |
+| ordinary-stack | `topology-seed` | 3 | 0.13 | 0.13 | 0 |
+| ordinary-stack | `topology-verify` | 3 | 0.66 | 0.69 | -0.03 |
+| ordinary-stack | `secrets` | 41 | 28.56 | 29.99 | -1.43 |
+| ordinary-stack | `health-1` | 3 | 5.86 | 5.97 | -0.11 |
+| ordinary-stack | `health-2` | 1 | 0.64 | 0.63 | +0.01 |
+| ordinary-stack | `health-3` | 1 | 0.63 | 0.64 | -0.01 |
+| ordinary-stack | `health-4` | 1 | 0.63 | 0.63 | 0 |
+| ordinary-stack | `health-5` | 1 | 0.67 | 0.73 | -0.06 |
+| ordinary-stack | `health-6` | 1 | 0.77 | 0.88 | -0.11 |
+| ordinary-stack | `health-7` | 1 | 0.65 | 1.15 | -0.5 |
+| ordinary-stack | `auth-mail` | 19 | 0.23 | 0.28 | -0.05 |
+| ordinary-stack | `sessions` | 43 | 34.02 | 34.28 | -0.26 |
+| ordinary-stack | `b05-invited` | 2 | 6.38 | 7.04 | -0.66 |
+| ordinary-stack | `w3_bff` | 4 | 12.4 | 13.65 | -1.25 |
+| ordinary-stack | `w3_visit_bff` | 1 | 3.81 | 4.26 | -0.45 |
+| ordinary-stack | `w3_cancel_replace_bff` | 1 | 3.98 | 4.25 | -0.27 |
+| ordinary-stack | `w3_reschedule_bff` | 1 | 3.91 | 4.45 | -0.54 |
+| ordinary-stack | `w3_reconciliation_bff` | 3 | 5.17 | 5.73 | -0.56 |
+| ordinary-stack | `w4_files_bff` | 8 | 21.93 | 24.52 | -2.59 |
+| ordinary-stack | `w4_exports_bff` | 3 | 14.15 | 15.15 | -1 |
+| ordinary-stack | `w4_contracts_bff` | 6 | 7.76 | 8.12 | -0.36 |
+| ordinary-stack | `w4_events_bff` | 4 | 7.97 | 8.41 | -0.44 |
+| ordinary-stack | `w4_events_backpressure` | 7 | 24.43 | 25.42 | -0.99 |
+| ordinary-stack | `w4_events_reset` | 1 | 4.07 | 4.41 | -0.34 |
+| ordinary-stack | `w4_push` | 3 | 7.83 | 8.51 | -0.68 |
+| ordinary-stack | `w4_metrics_bff` | 3 | 33.93 | 35.83 | -1.9 |
+| ordinary-stack | `w4_metrics_missing_bound` | 1 | 6.39 | 6.67 | -0.28 |
+| ordinary-stack | `w4_files_transport_loss` | 1 | 4.26 | 4.47 | -0.21 |
+| ordinary-stack | `w4_files_scanner_outage` | 1 | 3.02 | 3.29 | -0.27 |
+| ordinary-stack | `w4_files_policy_mismatch` | 1 | 2.52 | 2.72 | -0.2 |
+| ordinary-stack | `web-ingress` | 3 | 0.319830877 | 0.343221653 | -0.023390776 |
+| ordinary-stack | `sender` | 4 | 2.2 | 2.37 | -0.17 |
+| ordinary-stack | `recovery` | 27 | 13.81 | 14.98 | -1.17 |
+| ordinary-stack | `owner-invite` | 1 | 3.3 | 3.2 | +0.1 |
+| ordinary-stack | `web-adapter` | 6 | 0.319808214 | 0.275890956 | +0.043917258 |
+| ordinary-stack | `wave5-us1` | 1 | 9.1 | 10.1 | -1 |
+| ordinary-stack | `sender-mail-down` | 1 | 0.63 | 0.68 | -0.05 |
+| ordinary-stack | `health-8` | 1 | 0.63 | 0.68 | -0.05 |
+| ordinary-stack | `w4_worker_compose` | 1 | 12.87 | 18.94 | -6.07 |
+| ordinary-stack | `w4_worker` | 4 | 33.31 | 24.6 | +8.71 |
+| historical | `historical` | 163 | 63.42 | 99.65 | -36.23 |
+| compat | `compat-us1` | 25 | 9.84 | 7.19 | +2.65 |
+| compat | `compat-us1-web` | 9 | 0.140054525 | 0.123118201 | +0.016936324 |
+| compat | `compat-us1-source-web` | 2 | 0.058087403 | 0.050443617 | +0.007643786 |
+| compat | `compat-us1-source-web-runtime` | 1 | 1.1 | 0.67 | +0.43 |
+| compat | `compat-us2` | 8 | 13.98 | 10.76 | +3.22 |
+| compat | `compat-us3` | 10 | 142 | 114.38 | +27.62 |
+
+Sanitized ignored evidence only. No raw CI logs saved, tracked writes, workflow dispatch or rerun by this worker. This is exact-SHA synthetic Full Foundation engineering acceptance, not a native visual review or production-readiness claim.
+
+Prime separately fetched and validated all five current-attempt raw ZIPs using the existing exact-checkout receipt and inventory validators in a disposable temporary directory; exit 0, identical artifact IDs/digests, exact seven successful jobs and local aggregate PASS. Foreground workflow watch exit 0. Both verifications used only attempt 1. The source/build pins and report identities remain unchanged from the preceding accepted run; no mixed attempts or profiling-only dispatch. Runner image stated above is observed for Common; no identical-image assertion for all lanes.
+
+**Master U-01 engineering closure:** T001/T002 accepted evidence retained. T003 IMPLEMENTED, TESTED, INTEGRATION VERIFIED at exact executable 2832714cad8b20ca05de23a893b8b2771ef6e7b3; native full review plus sole material fix RESOLVED / ship; final built DESIGN.md and .impeccable/design.json validated; scoped synthetic teardown verified. All Common Master closure gates satisfied. Mark T003 [X]. Existing nine Issues (#2/#4/#5/#13/#18/#24/#25/#26/#28) and production policy gates remain separate; no new production readiness, release, adoption, merge, deployment, Issue closure or U-02/T004 authorization. Final documentation-only commit does not claim its own Full execution; executable SHA remains 2832714. Existing B-04 opt-in historical limitation remains disclosed.
