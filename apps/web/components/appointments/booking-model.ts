@@ -172,6 +172,7 @@ function matchingInterval(receipt: BookingReceipt, body: BookingBody) {
   }
   return receipt.booking_mode === "EXACT_TIME" && !!receipt.starts_at && !!receipt.ends_at &&
     !!body.starts_at && !!body.ends_at &&
+    /T.*(?:Z|[+-]\d{2}:\d{2})$/.test(receipt.starts_at) && /T.*(?:Z|[+-]\d{2}:\d{2})$/.test(receipt.ends_at) &&
     Date.parse(receipt.starts_at) === Date.parse(body.starts_at) &&
     Date.parse(receipt.ends_at) === Date.parse(body.ends_at);
 }

@@ -74,8 +74,8 @@ export function ServiceSnapshot({ receipt }: { receipt: BookingReceipt }) {
       <div><dt>{history("date")}</dt><dd>{formatCairoDate(receipt.service_date, locale)}</dd></div>
       <div><dt>{history("bookingMode")}</dt><dd>{history(receipt.booking_mode === "OPEN" ? "values.OPEN" : "values.EXACT_TIME")}</dd></div>
       {receipt.starts_at && receipt.ends_at && <>
-        <div><dt>{history("starts")}</dt><dd>{formatCairoInstant(receipt.starts_at, locale)}</dd></div>
-        <div><dt>{history("ends")}</dt><dd>{formatCairoInstant(receipt.ends_at, locale)}</dd></div>
+        <div><dt>{history("starts")}</dt><dd>{formatCairoInstant(new Date(receipt.starts_at).toISOString(), locale)}</dd></div>
+        <div><dt>{history("ends")}</dt><dd>{formatCairoInstant(new Date(receipt.ends_at).toISOString(), locale)}</dd></div>
       </>}
       <div><dt>{t("service")}</dt><dd>{t(receipt.service_type === "FOLLOW_UP" ? "followUp" : "newExamination")}</dd></div>
       <div><dt>{t("base")}</dt><dd className={styles.numeric}>{formatEGP(receipt.base_egp, locale)}</dd></div>
