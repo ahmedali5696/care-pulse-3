@@ -115,7 +115,7 @@ U-01 owns shared foundation in US1; no duplicate setup tasks. Apply these rules 
 
 **Canonical prerequisites:** U-01/02, B-07–10. **Scope:** W5-FR-009–013/021. **Trace:** FR-009–015a/052–055/067; BR-002a–c/024/025/032; AC-06/07/14/23/27/28/32. **Independent test:** Open/exact booking, day0/7/8, frozen EGP/conflict recovery.
 
-- [ ] T006 [US3] Build calendar and server slot selection in `apps/web/app/(clinic)/appointments/page.tsx`, `apps/web/components/appointments/calendar.tsx`, consuming `apps/web/app/api/appointments/[[...path]]/route.ts`, `apps/web/app/api/slots/route.ts`.
+- [X] T006 [US3] Build calendar and server slot selection in `apps/web/app/(clinic)/appointments/page.tsx`, `apps/web/components/appointments/calendar.tsx`, consuming `apps/web/app/api/appointments/[[...path]]/route.ts`, `apps/web/app/api/slots/route.ts`.
   - **Prerequisites:** U-03 U-01/02, B-07–10; Common rules.
   - [Canonical field/state binding](data-model.md#appointment-booking-and-individual-change-fields).
   - **Constrained fields:** [AppointmentQuery.patient_id](data-model.md#appointment-booking-and-individual-change-fields), [AppointmentQuery.service_date](data-model.md#appointment-booking-and-individual-change-fields), [AppointmentQuery.status](data-model.md#appointment-booking-and-individual-change-fields), [AppointmentQuery.lane](data-model.md#appointment-booking-and-individual-change-fields), [AppointmentQuery.limit](data-model.md#appointment-booking-and-individual-change-fields), [AppointmentQuery.cursor](data-model.md#appointment-booking-and-individual-change-fields).
@@ -126,7 +126,7 @@ U-01 owns shared foundation in US1; no duplicate setup tasks. Apply these rules 
   - **Focused completion evidence:** In `tests/e2e/wave5-us3.spec.ts`, select an Open date and an Exact-Time server slot; assert Open selection has no invented clock and changing date invalidates stale slot. T006 owns selection/rendering only; T007 owns actual POST payload/receipt and no Visit/queue proof. Verify hidden/unavailable candidates and conflict refresh against B-07/08; do not recreate SQL capacity sweep in browser.
   - **Acceptance/proof/stop:** Open no interval; exact server candidates and break/holiday/conflict behavior, adjacent endpoints per server; T007 owns no Visit/queue at booking. Source: [Canonical patient and operational appointment read models](data-model.md#canonical-patient-and-operational-appointment-read-models), [Appointment booking and individual change fields](data-model.md#appointment-booking-and-individual-change-fields); `appointments/booking_contracts.py:AppointmentQuery`, `policies/slots_routes.py`, `policies/slots_service.py` slot projection; Wave 2 B-07/08/09; UI U-03. No client slot engine.
 
-- [ ] T007 [US3] Implement ordinary/Follow-up booking, price and NEW-date exception in `apps/web/components/appointments/{booking-form.tsx,service-price.tsx,followup-source.tsx}`, existing appointment/settings/Visit adapters.
+- [X] T007 [US3] Implement ordinary/Follow-up booking, price and NEW-date exception in `apps/web/components/appointments/{booking-form.tsx,service-price.tsx,followup-source.tsx}`, existing appointment/settings/Visit adapters.
   - **Prerequisites:** U-03 U-01/02, B-07–10; T006.
   - [Canonical field/state binding](data-model.md#appointment-booking-and-individual-change-fields).
   - **Constrained fields:** [Appointment.followup_qualification](data-model.md#canonical-patient-and-operational-appointment-read-models).

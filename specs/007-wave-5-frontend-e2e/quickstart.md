@@ -876,3 +876,176 @@ The coverage change is one new Stack browser case; timings are observed rather t
 All five receipts use schema 3. Hosted aggregation enforced `digest-mismatch: error`; all expected/downloaded digests matched the independently verified raw ZIPs. Existing verifier `.tools/u02-full/verify_full.py 47558340544 be496b3d6f87711b0c8c59552c0751ee0abc2298 2 .tools/u02-acceptance-47558340544-2` exited 0 with assertions enabled. Retained evidence includes exact job metadata, receipt ZIPs and sanitized timing/identity JSON; no raw logs persisted. All applicable existing pins and frozen dependencies are unchanged (CPython 3.13.16, Node 24.22.1, pnpm 10.34.7, Playwright 1.64.1, Next 15.5.28, PostgreSQL 17.11 CI image, Docker CE/CLI 29.9.2, containerd.io 2.4.2-3, Buildx 0.38.1, Compose 5.6.1; existing pinned workflow/bootstrap and container definitions remain authoritative). Hosted Common 1251/1251 Python and 11/11 TAP passed with zero skips. U-02 browser passed in 13.5s; no earlier cancelled or failed attempt contributes to acceptance. Stack wall time grew 50s and its suite sum grew approximately 28.21s with the added browser case; Clinical remains the critical path. No lane reassignment or performance causality inferred.
 
 **Master U-02 engineering closure:** T004/T005 IMPLEMENTED, TESTED, INTEGRATION VERIFIED at exact executable `be496b3d6f87711b0c8c59552c0751ee0abc2298`, Full #47558340544 attempt 2. Native actual functional verification, independent finish correction verdict RESOLVED / ship, unchanged approved design system, synthetic teardown, strict same-attempt receipt/inventory verification and predecessor timing comparison complete. Mark T004/T005 [X]. Scope stops at U-02; T006 and all later tasks untouched. Retain nine open Issues and the production/independent acceptance boundaries in [Open Issues and closure boundaries](#open-issues-and-closure-boundaries), including historical opt-in B-04 limitation, SECURITY-POLICY-NUMERICS, OPEN-OPS-01/02/03 and OPEN-FILES-01. No newly unresolved U-02 engineering blocker identified; no Issue mutation, real-patient use, production readiness, merge, release or deployment claimed. The authorized final documentation-only commit records acceptance of the preceding executable; it does not claim a separate Full run at the documentation commit.
+
+## Master U-03 — Calendar and booking
+
+### 2026-12-05 — T006/T007 implementation and actual native verification
+
+**Authorized scope:** PO approved U-03 T006/T007 only, the [scoped Civic Wayfinding surface brief](../../apps/web/.impeccable/surfaces/app-clinic-appointments-page-tsx.md) and desktop composition, explicitly distinguishing the server-authoritative price quote before submission from the frozen price snapshot after successful booking. Authorized feature-branch commits/push and exact-SHA Full Foundation. Started from clean accepted U-02 closure `8d129891cd316a45110bd627a2c82cb282970a17`, U-02 executable `be496b3d6f87711b0c8c59552c0751ee0abc2298`, Full #47558340544 attempt 2. Both specification checklists 55/55; U-01/U-02 and B-07–10 prerequisites accepted. Trace: W5-FR-009–013/021, FR-009–015a/052–055/067, BR-002a–c/024/025/032, AC-06/07/14/23/27/28/32. No U-04 or later work.
+
+**Implementation:** `63f99849fdddd0dbbfe4be18c3d0564246f672e4` adds protected appointments page, calendar/availability, patient chooser using shared U-02 identity component (patient directory reuses it), booking form/model, follow-up source, price/snapshot display, scoped stylesheet, shell route and en/ar catalogs. T006 uses canonical appointment query date/status/lane/patient/cursor and explicit active stable-ID patient selection; Open day has no invented interval; exact slot is a server-provided candidate with availability, origin and revisions. Changes invalidate choices, 409 refreshes and requires explicit reselection. List projection supplies patient ID rather than name: display ID with permitted patient-record shortcut; no speculative join or contract change. T007 uses Completed New Examination and actual qualification/Visit IDs and revisions, explicit New Examination fallback and discount reaffirmation, role-aware exact NEW-date exception request (Doctor reason required; Receptionist optional; restrictions remain authoritative). The qualification projection cannot distinguish consumed from out-of-window in all cases, so exception is explicitly a request, never locally granted. Server computes all price/eligibility; canonical decimal inputs and reasoned discount, free only under authoritative rules; exact key/body/revisions, fresh quote before submit, verified Booked receipt and refetched frozen terms after success. Unknown outcome reconciles current authorized record before identical-key/body replay, no speculative duplicate. No Visit/queue at booking, no payment, no confirmed-claim extension or local slot/price engine. BFF/API/schema/pins/lock unchanged.
+
+**Owner proof reuse:** B-06 pricing `test_both_roles_get_reason_free_quotes_with_correct_base`, `test_quote_confirm_persist_and_read_preserves_full_percentage_and_service`, `test_existing_snapshot_remains_byte_identical_after_price_and_followup_edits`; B-07 schedule `test_mode_duration_and_manual_slot_changes_are_review_only_for_confirmed_time`, `test_weekly_manual_slots_inherit_except_explicit_date_replacements`; B-08 signed slots/races including noncanonical dates, foreign denial, capacity and overlap; B-09 `test_signed_numeric_max_quote_booking_snapshot_and_receipt`, `test_price_policy_and_booking_freeze_only_confirmed_revision` and booking races; B-10 `test_completed_source_books_preferential_on_day_zero_and_day_seven`, `test_expired_source_requires_acknowledged_new_examination`, `test_doctor_deadline_new_date_exception_preserves_actor_authority`, `test_signed_new_date_rejects_missing_reason_unneeded_or_restricted_exception`, `test_signed_doctor_new_date_unicode_blank_reason_denies_without_booking_effects`, `test_current_nonseven_day_followup_window_rebooks_released_claim`, `test_released_claim_requalifies_at_current_price`, `test_confirmed_claim_is_frozen_after_price_policy_and_decision_changes`, `test_consumed_source_cannot_book_second_preferential_followup`, `test_acknowledged_ordinary_fallback_reaffirms_discretionary_discount`, `test_preferential_lost_response_recovered_by_original_key` and release/consume/publication races. The exact mandatory `b06/b07/b08/b09/b10` report identities are preserved from accepted U-02; reuse owner proofs for policy, role-specific reason/denial/atomicity, day-window and race permutations instead of replicating them in the browser. See [Wave 2 owning evidence](../003-wave-2-booking-scheduling/quickstart.md).
+
+**Focused proof and inventory:** `5cb79eb54626cead00507109e128a68b63dd220f` adds `tests/e2e/wave5-us3.spec.ts` one cohesive live case `calendar booking confirms server slots, frozen terms and explicit follow-up fallback after conflicts`, scoped read-only `assert-booked-only` witness in `tests/e2e/wave5-us1-fixture.py`, Playwright config/package selector, existing Stack controller registration, exact inventory and acceptance unit assertions. Native flow actually checked signed Owner and Receptionist invitations/login, distinct synthetic same-phone patients, completed sources, day0/7/8, Open request omits both endpoints, exact request preserves server endpoints and revisions, date invalidation, breaks/holiday/occupied candidate, price/slot/Doctor-source conflicts return 409, zero appointment on each failed intent, fresh explicit reselection/quote, Doctor opt-out prevents exception, affirmative fallback with 25% discount, refetched Booked snapshots (100/100, 40/40, 120/90 EGP), unchanged snapshots after standard price 150 EGP, and DB witness Booked/0 Visits/0 queue entries. Native supplemental NEW-date controls check Receptionist optional reason and Doctor blank reason blocks confirmation; actual exception submission/audit/restriction and release permutations are inherited B-10 proof, not a second browser assertion. New expected inventory 1775 cases/103 reports, Stack 664/50; new identity `d9e8459db25b021fc2219de5cba17470904ed5eb87dcf55c3c4c407b491e4d3c`; manifest `6ff52fa50341f532d5d4e385ae2129562bd0b340968afb989f8aa37ec48efc00`. All 102 prior identities/counts preserved, no lanes/other coverage removed, no workflow split. Actual collection four distinct mandatory cases: owner-invite, wave5-us1, wave5-us2, wave5-us3.
+
+**Correction and local verification:** Two incomplete native captures at predecessor `63f9984` failed at confirmed Exact-Time receipt display despite HTTP 201, matching refetch and actual stored Booked/40 EGP receipt; diagnosed shared formatter's UTC-only string guard versus valid `+02:00` PostgreSQL/BFF receipt. `dddd19b30456b00d70a97580f05c8aa8f4170e48` normalizes only confirmed display instants to ISO UTC for existing Cairo formatter, verifies explicit offset and instant equivalence in receipt binding; original request, quote, price and backend receipt unchanged. Also corrects one detector advisory H3 size to existing 1rem; no primary detector findings. Initial default Windows Node 24.18 differed from required 24.22.1; corrected PATH to pinned tools, then frozen install, `ops/check.ps1 inputs`, web typecheck/lint/build, 11/11 mandatory TAP zero skips passed; corrected executable web rerun passed. CPython 3.13.16/pnpm 10.34.7, Playwright 1.64.1, Next 15.5.28. Targeted Ruff check/format (one format correction) passed; focused acceptance unit 132 passed/1 pre-existing Windows symlink-permission skip (not a hosted mandatory skip). `git diff --check` clean. No mock responses, no local Docker.
+
+**Native exact executable:** WSL2 private Debian profile refresh/verify/initialize/start on `dddd19b30456b00d70a97580f05c8aa8f4170e48`, ignored `.tools/u03-native-review.mjs` exit 0 `PASS U03_NATIVE_REVIEW captures=148`. 148 actual PNG originals, 16 state families × both languages, 13 primary states across 1440×900, 1366×768, 1310×633, 1024×768, 390×844 and 3 secondary states (holiday, occupied-slot, restricted-source) across 1440×900, 1024×768, 390×844. Actual keyboard Shift+Tab/Tab restored confirm and visible focus inside viewport all 30 quote captures. Manifest `.impeccable/review/u03-native-dddd19b30456/manifest.json`, SHA256 `0587f35ab129a9c04840434eb9531d67b647c720e686c537497292b7d0ce1b3f`, all 148 decoded and size/hash matched, lang/dir/font-ready/no horizontal overflow, 32 contact sheets. Section-scrolled quote/slot/snapshot captures intentionally show actual states, not all first-fold. Prior incomplete capture sets diagnostic only. Actual both-role logout; scoped reset removed `/var/lib/carepulse-local`, Windows listeners 13000/8025 absent, no real PHI/proofs/credentials captured, no cloud provisioning. DESIGN.md SHA256 `c048bd78ebfa8b9c66f51ad6bcf68145fe274366d4d92d8a6769f5818963525a`, sidecar `9a380bfea05507aa5123cda974e2f7ae611c3b483687d4b0399006390b8ff94a`; both and globals.css unchanged, scoped brief SHA256 `eadd2be40141a368c1473a904eb38411659758c989f3df18021d9789e99e1a21`. No shipping raster or new durable token. Independent review disposition and hosted acceptance are recorded below.
+
+**Exact hosted candidate:** [Full Foundation #47571434712 attempt 1](https://github.com/ahmedali5696/care-pulse-3/actions/runs/47571434712/attempts/1), exact `dddd19b30456b00d70a97580f05c8aa8f4170e48`, remote branch SHA verified, workflow_dispatch full, B-04/T133 opt-ins false. Existing nine open Issues #2/#4/#5/#13/#18/#24/#25/#26/#28 independently listed 2026-12-05. Final acceptance verified below.
+
+**Independent review and supplemental evidence:** Fresh independent finish reviewer (worker-3, using shipped reviewer role) initially returned `recapture` because chooser candidates and booked rows fall below fold in some shorter/narrow viewports; lower exact/fallback receipt actions needed supplementary mobile captures. Not a product defect. Original 148 retained. At exact unchanged executable, `.tools/u03-native-recapture.mjs` produced 16 complete chooser-candidate originals (two distinct candidates × EN/AR × 1366×768, 1310×633, 1024×768, 390×844), and four booked-calendar row originals (EN/AR × 1310×633, 390×844). All 20 actual files decoded and verified SHA/dimensions/font/lang/dir/no overflow/full anchor rectangle. Partial manifest `.impeccable/review/u03-recapture-dddd19b30456/manifest.json` SHA256 `6097aec0f914deab2a6446849e8424e80954e5b3311b211b5ca1d7c717504a0d`; harness stopped later at receipt scroll geometry, no product defect or claim of full run from partial manifest. Earlier capture-only attempt failed due browser evaluate argument serialization (corrected ignored harness, no source change). Separate `.tools/u03-native-recapture-lower.mjs` whole actual native functional rerun passed, four lower mobile exact/fallback receipt originals (EN/AR), manifest complete=true `.impeccable/review/u03-recapture-lower-dddd19b30456/manifest.json` SHA256 `9f530022d5047e924a08ed224d59e44d9c3680b2ca30dd94f4e6114320b29ffe`. All four actual files decoded and verified, action rect top 755.x bottom 803.x at 844. Total 172 valid actual originals across three manifests; first fold and scrolled states intentionally distinct. Final synthetic reset removed state/listeners again. The original independent reviewer (worker-3) subsequently returned final **SHIP** at 2026-12-05 21:46 UTC for this exact candidate: inspected all 32 contact sheets, representative readable originals and all 24 supplemental PNGs; all requested recaptures resolved, no material visual blockers or fixes. Patient identity/selection, quote/frozen snapshot, focus, restriction and conflict states verified. Minor repeated Discount heading/field label is a nonblocking observation. The review report was recovered from that reviewer's prior conversation after the session handoff; a second worker cross-checked both supplemental manifests without claiming a second visual verdict. Prime independently rechecked all three manifest SHA-256 hashes. No change to candidate or design tokens.
+
+### 2026-12-06 — final U-03 exact-SHA Full Foundation acceptance
+
+Run [47571434712 attempt 1](https://github.com/ahmedali5696/care-pulse-3/actions/runs/47571434712/attempts/1), workflow_dispatch on feature/wave-5-frontend-and-e2e, exact SHA `dddd19b30456b00d70a97580f05c8aa8f4170e48`. All seven jobs succeeded; hosted `FOUNDATION_FULL_ACCEPTED sha=dddd19b30456b00d70a97580f05c8aa8f4170e48 run=47571434712 attempt=1` at 2026-12-05T21:49:11.0457294Z, job 145840862696. Independently verified raw ZIP sizes/digests, strict schema-3 receipt contents, current attempt/repository/workflow/ref/SHA and aggregate with the existing validator; all 102 predecessor identities and counts preserved, new mandatory Stack browser case only.
+
+| Lane | Cases / reports | Artifact ID / bytes | Raw ZIP SHA-256 | Schema |
+| --- | ---: | --- | --- | --- |
+| ordinary-db-core | 520 / 16 | 15953979099 / 1477 | `13248e661f9215227959a94e2ba846fbb5ff36c8f2e035d7a7b62fa22ea5353f` | 0086_b27_preflight_discovery |
+| ordinary-db-clinical | 373 / 30 | 15954828090 / 2165 | `daeabeedac1e870a56c5444de15a2d028de6091cf32aa04c54bbd4be35705a7c` | 0086_b27_preflight_discovery |
+| ordinary-stack | 664 / 50 | 15955470544 / 2818 | `28d84727b1f90e78d96714e173f304333fe71d84af35358d6f50e739e9e7954f` | 0086_b27_preflight_discovery |
+| historical | 163 / 1 | 15953994906 / 732 | `2a7e509b766c7eca1d04df8be35406813affb861c3631db20940ef4ddaf3f433` | 0040_t173_numeric_money |
+| compat | 55 / 6 | 15954592796 / 1017 | `00ed8f2876ebf04e643b921322bfb36f5b314b85482baa04d6c182b2a3afbad1` | 0040 → 0046_f01_audit_integrity |
+
+All five receipts PASS execution/tests, zero mandatory skips and verified-scoped-teardown. Historical immutable source `6cf2973c07f6e0ef2d8040d1eb3c235fd1598df7`, 0040_t173_numeric_money; Compatibility same source through 0046_f01_audit_integrity. Ordinary head 0086_b27_preflight_discovery. Inventory manifest `6ff52fa50341f532d5d4e385ae2129562bd0b340968afb989f8aa37ec48efc00`. New U-03 case identity `d9e8459db25b021fc2219de5cba17470904ed5eb87dcf55c3c4c407b491e4d3c`. Independently executed `.venv-wave0/Scripts/python.exe .tools/u03-full/verify_full.py 47571434712 dddd19b30456b00d70a97580f05c8aa8f4170e48 1 .tools/u03-acceptance-47571434712-1` (exit 0, assertions enabled); ignored output retains all five raw ZIPs, validated receipts, exact job metadata and sanitized timings. Hosted Common 1251/1251 Python and 11/11 TAP passed; U-03 browser 1/1 in 16.8s. No mixed attempts.
+
+#### Workflow and suite timings (UTC)
+
+| Job | ID | Start → finish (2026-12-05 UTC) | U-03 seconds | U-02 seconds | Δ seconds |
+| --- | ---: | --- | ---: | ---: | ---: |
+| inputs-and-build | 145834971749 | 21:29:13 → 21:31:28 | 135 | 102 | +33 |
+| Full Foundation historical | 145835671486 | 21:31:32 → 21:34:08 | 156 | 155 | +1 |
+| Full Foundation ordinary-stack | 145835671501 | 21:31:31 → 21:49:00 | 1049 | 1044 | +5 |
+| Full Foundation ordinary-db-core | 145835671518 | 21:31:31 → 21:44:35 | 784 | 899 | -115 |
+| Full Foundation compat | 145835671524 | 21:31:31 → 21:35:51 | 260 | 325 | -65 |
+| Full Foundation ordinary-db-clinical | 145835671560 | 21:31:31 → 21:46:15 | 884 | 1117 | -233 |
+| Full Foundation acceptance | 145840862696 | 21:49:03 → 21:49:12 | 9 | 15 | -6 |
+
+Full elapsed 1202s (20:02), previous 1246s (20:46), delta -44s. Aggregate runner time 3277s / 60 = 54.61666666666667 minutes vs 3657s / 60 = 60.95 minutes (unrounded seconds, delta -380s). Critical path Common → ordinary-stack → gate: 1193s job sum, handoffs 3s/3s, initial scheduling 3s. Predecessor critical path was Common → ordinary-db-clinical → gate. Stack wall +5s, suite sum +16.145181779s with one added browser case; Clinical wall -233s. Observations are not causal attribution. Common runner image ubuntu-24.04 version 20261129.29.1 in both; no equality assumption for other lane images. Existing CPython 3.13.16, Node 24.22.1, pnpm 10.34.7, Playwright 1.64.1, Next 15.5.28, PostgreSQL 17.11, Docker CE/CLI 29.9.2, containerd.io 2.4.2-3, Buildx 0.38.1, Compose 5.6.1 pins and frozen dependencies unchanged. No new lane, measurement-only dispatch or automatic repartition.
+
+| Common check | Current seconds | U-02 seconds |
+| --- | ---: | ---: |
+| Python (1251 cases) | 47.12 | 34.64 |
+| TAP (4 cases) | 0.600793021 | 0.38167426 |
+| TAP (7 cases) | 0.469300278 | 0.388502261 |
+| Production web build | 11.1 | 7.3 |
+
+| Lane | Sum of report seconds | U-02 sum |
+| --- | ---: | ---: |
+| ordinary-db-core | 690.460000000 | 799.000000000 |
+| ordinary-db-clinical | 776.560000000 | 1000.100000000 |
+| ordinary-stack | 650.014681251 | 633.869499472 |
+| historical | 62.090000000 | 63.780000000 |
+| compat | 141.788406692 | 171.506497034 |
+
+Per-report elapsed below uses actual pytest, TAP and Playwright summaries; seconds rounded for display only.
+
+| Lane | Report | Cases | Current seconds | U-02 seconds | Δ seconds |
+| --- | --- | ---: | ---: | ---: | ---: |
+| ordinary-db-core | `f01` | 68 | 77.86 | 93.06 | -15.2 |
+| ordinary-db-core | `d08` | 322 | 58.8 | 73.13 | -14.33 |
+| ordinary-db-core | `w3_receipt_boundary` | 4 | 10.37 | 12.35 | -1.98 |
+| ordinary-db-core | `w3_checkin` | 8 | 69.02 | 90.62 | -21.6 |
+| ordinary-db-core | `w3_checkin_races` | 12 | 24.84 | 29.94 | -5.1 |
+| ordinary-db-core | `w3_intake` | 10 | 25.67 | 32 | -6.33 |
+| ordinary-db-core | `w3_intake_races` | 15 | 18.97 | 24.01 | -5.04 |
+| ordinary-db-core | `w3_admission_controls` | 2 | 3.83 | 4.62 | -0.79 |
+| ordinary-db-core | `w3_admission_confirmations` | 8 | 73.35 | 75.42 | -2.07 |
+| ordinary-db-core | `w3_admission` | 19 | 41.97 | 52.02 | -10.05 |
+| ordinary-db-core | `w3_admission_races` | 20 | 158.46 | 164.57 | -6.11 |
+| ordinary-db-core | `w3_queue_policy` | 11 | 13.28 | 16.25 | -2.97 |
+| ordinary-db-core | `w3_placement_races` | 4 | 9.29 | 10.3 | -1.01 |
+| ordinary-db-core | `w4_db_security` | 2 | 29.32 | 35.11 | -5.79 |
+| ordinary-db-core | `w4_db_lock_order` | 12 | 8.72 | 9.81 | -1.09 |
+| ordinary-db-core | `w4_metrics` | 3 | 66.71 | 75.79 | -9.08 |
+| ordinary-db-clinical | `w3_boundary_security` | 4 | 52.47 | 68.34 | -15.87 |
+| ordinary-db-clinical | `w3_queue_scope` | 3 | 19.84 | 25.99 | -6.15 |
+| ordinary-db-clinical | `w3_visits` | 11 | 17.27 | 22.55 | -5.28 |
+| ordinary-db-clinical | `w3_visit_races` | 10 | 21.19 | 26.74 | -5.55 |
+| ordinary-db-clinical | `w3_cancel_replace` | 6 | 14.46 | 15.55 | -1.09 |
+| ordinary-db-clinical | `w3_cancel_replace_races` | 14 | 23.59 | 30.5 | -6.91 |
+| ordinary-db-clinical | `w3_reschedule` | 17 | 26.91 | 35.38 | -8.47 |
+| ordinary-db-clinical | `w3_reschedule_races` | 30 | 51.41 | 67.83 | -16.42 |
+| ordinary-db-clinical | `w3_bulk` | 20 | 41.95 | 55.53 | -13.58 |
+| ordinary-db-clinical | `w3_bulk_races` | 21 | 57.72 | 75.42 | -17.7 |
+| ordinary-db-clinical | `w3_reconciliation` | 8 | 7.74 | 10.61 | -2.87 |
+| ordinary-db-clinical | `w3_day_review` | 6 | 6.47 | 8.73 | -2.26 |
+| ordinary-db-clinical | `w3_cutoff_races` | 10 | 7.52 | 10.13 | -2.61 |
+| ordinary-db-clinical | `w3_migration` | 1 | 3.32 | 4.52 | -1.2 |
+| ordinary-db-clinical | `w3_operation_boundaries` | 4 | 18 | 23.6 | -5.6 |
+| ordinary-db-clinical | `w4_preflight_cleanup` | 10 | 63.47 | 69.88 | -6.41 |
+| ordinary-db-clinical | `w4_backend_interactions` | 15 | 57.84 | 70.53 | -12.69 |
+| ordinary-db-clinical | `w4_backend_security` | 6 | 4.8 | 7.11 | -2.31 |
+| ordinary-db-clinical | `w4_staff_acceptance` | 7 | 12.87 | 17.79 | -4.92 |
+| ordinary-db-clinical | `w4_file_persistence` | 6 | 6.68 | 10.08 | -3.4 |
+| ordinary-db-clinical | `w4_file_migration` | 2 | 7.02 | 10.43 | -3.41 |
+| ordinary-db-clinical | `w4_file_races` | 31 | 33.21 | 42.5 | -9.29 |
+| ordinary-db-clinical | `w4_exports` | 13 | 44.99 | 60.84 | -15.85 |
+| ordinary-db-clinical | `w4_export_races` | 49 | 73.39 | 89.4 | -16.01 |
+| ordinary-db-clinical | `w4_notifications` | 12 | 16.13 | 22.3 | -6.17 |
+| ordinary-db-clinical | `w4_notification_races` | 16 | 19.68 | 26.76 | -7.08 |
+| ordinary-db-clinical | `w4_worker_races` | 7 | 13.52 | 16.64 | -3.12 |
+| ordinary-db-clinical | `w4_db_migrations` | 5 | 9.24 | 13.81 | -4.57 |
+| ordinary-db-clinical | `w4_db_invariants` | 8 | 15.82 | 21.93 | -6.11 |
+| ordinary-db-clinical | `w4_push_persistence` | 21 | 28.04 | 38.68 | -10.64 |
+| ordinary-stack | `web-ingress` | 3 | 0.298697573 | 0.332098766 | -0.033401193 |
+| ordinary-stack | `owner-invite` | 1 | 2.6 | 2.4 | 0.2 |
+| ordinary-stack | `web-adapter` | 6 | 0.305983678 | 0.277400706 | 0.028582972 |
+| ordinary-stack | `wave5-us1` | 1 | 9.8 | 9.6 | 0.2 |
+| ordinary-stack | `wave5-us2` | 1 | 14.1 | 13.5 | 0.6 |
+| ordinary-stack | `wave5-us3` | 1 | 16.8 | — | — |
+| ordinary-stack | `d06` | 19 | 3.01 | 2.94 | 0.07 |
+| ordinary-stack | `b06` | 61 | 10.53 | 10.33 | 0.2 |
+| ordinary-stack | `b07` | 71 | 22.06 | 21.54 | 0.52 |
+| ordinary-stack | `b08` | 34 | 10.78 | 10.64 | 0.14 |
+| ordinary-stack | `b09` | 77 | 71.68 | 70.69 | 0.99 |
+| ordinary-stack | `b10` | 143 | 141.97 | 144.53 | -2.56 |
+| ordinary-stack | `d11` | 4 | 2.8 | 2.89 | -0.09 |
+| ordinary-stack | `b05-backend` | 35 | 26.56 | 27.04 | -0.48 |
+| ordinary-stack | `topology-seed` | 3 | 0.13 | 0.13 | 0 |
+| ordinary-stack | `topology-verify` | 3 | 0.66 | 0.66 | 0 |
+| ordinary-stack | `secrets` | 41 | 29.23 | 29.09 | 0.14 |
+| ordinary-stack | `health-1` | 3 | 5.94 | 5.88 | 0.06 |
+| ordinary-stack | `health-2` | 1 | 0.63 | 0.63 | 0 |
+| ordinary-stack | `health-3` | 1 | 0.63 | 0.69 | -0.06 |
+| ordinary-stack | `health-4` | 1 | 0.63 | 0.63 | 0 |
+| ordinary-stack | `health-5` | 1 | 0.83 | 0.86 | -0.03 |
+| ordinary-stack | `health-6` | 1 | 0.68 | 0.72 | -0.04 |
+| ordinary-stack | `health-7` | 1 | 1.14 | 1.15 | -0.01 |
+| ordinary-stack | `auth-mail` | 19 | 0.24 | 0.24 | 0 |
+| ordinary-stack | `sessions` | 43 | 34.91 | 34.57 | 0.34 |
+| ordinary-stack | `b05-invited` | 2 | 6.74 | 6.77 | -0.03 |
+| ordinary-stack | `w3_bff` | 4 | 12.94 | 13.34 | -0.4 |
+| ordinary-stack | `w3_visit_bff` | 1 | 4.02 | 4.12 | -0.1 |
+| ordinary-stack | `w3_cancel_replace_bff` | 1 | 4.01 | 4.15 | -0.14 |
+| ordinary-stack | `w3_reschedule_bff` | 1 | 4.08 | 4.1 | -0.02 |
+| ordinary-stack | `w3_reconciliation_bff` | 3 | 5.47 | 5.47 | 0 |
+| ordinary-stack | `w4_files_bff` | 8 | 23.43 | 23.31 | 0.12 |
+| ordinary-stack | `w4_exports_bff` | 3 | 14.51 | 14.9 | -0.39 |
+| ordinary-stack | `w4_contracts_bff` | 6 | 7.97 | 8.17 | -0.2 |
+| ordinary-stack | `w4_events_bff` | 4 | 8.19 | 8.45 | -0.26 |
+| ordinary-stack | `w4_events_backpressure` | 7 | 25.06 | 25.52 | -0.46 |
+| ordinary-stack | `w4_events_reset` | 1 | 4.31 | 4.45 | -0.14 |
+| ordinary-stack | `w4_push` | 3 | 8.31 | 8.57 | -0.26 |
+| ordinary-stack | `w4_metrics_bff` | 3 | 35.12 | 36.64 | -1.52 |
+| ordinary-stack | `w4_metrics_missing_bound` | 1 | 6.58 | 6.74 | -0.16 |
+| ordinary-stack | `w4_files_transport_loss` | 1 | 4.54 | 4.54 | 0 |
+| ordinary-stack | `w4_files_scanner_outage` | 1 | 3.21 | 3.11 | 0.1 |
+| ordinary-stack | `w4_files_policy_mismatch` | 1 | 2.71 | 2.72 | -0.01 |
+| ordinary-stack | `sender` | 4 | 2.31 | 2.29 | 0.02 |
+| ordinary-stack | `recovery` | 27 | 14.47 | 14.37 | 0.1 |
+| ordinary-stack | `sender-mail-down` | 1 | 0.68 | 0.64 | 0.04 |
+| ordinary-stack | `health-8` | 1 | 0.68 | 0.63 | 0.05 |
+| ordinary-stack | `w4_worker_compose` | 1 | 9.17 | 16.82 | -7.65 |
+| ordinary-stack | `w4_worker` | 4 | 32.56 | 22.09 | 10.47 |
+| historical | `historical` | 163 | 62.09 | 63.78 | -1.69 |
+| compat | `compat-us1-web` | 9 | 0.127342628 | 0.14548193 | -0.018139302 |
+| compat | `compat-us1-source-web` | 2 | 0.051064064 | 0.061015104 | -0.00995104 |
+| compat | `compat-us1` | 25 | 7.52 | 9.31 | -1.79 |
+| compat | `compat-us1-source-web-runtime` | 1 | 0.72 | 0.91 | -0.19 |
+| compat | `compat-us2` | 8 | 11.56 | 13.68 | -2.12 |
+| compat | `compat-us3` | 10 | 121.81 | 147.4 | -25.59 |
+
+**Master U-03 engineering closure:** T006/T007 IMPLEMENTED, TESTED, INTEGRATION VERIFIED at exact executable `dddd19b30456b00d70a97580f05c8aa8f4170e48`. Both checklists rechecked (39/39, 16/16); no before/after implementation hooks registered. Actual native flow, 172 original captures, independent SHIP, scoped synthetic teardown, five verified same-attempt receipts and timing comparison complete. Nine open Issues #2/#4/#5/#13/#18/#24/#25/#26/#28 rechecked 2026-12-06; retain [Open Issues and closure boundaries](#open-issues-and-closure-boundaries), including historical opt-in B-04 limitation, SECURITY-POLICY-NUMERICS, OPEN-OPS-01/02/03 and OPEN-FILES-01. No newly unresolved U-03 engineering blocker identified. No U-04 or later implementation, issue mutation, merge, deployment, release, real-patient use or production readiness. Mark only T006/T007 [X]; final documentation-only commit records accepted executable, not a separate Full-tested SHA.
