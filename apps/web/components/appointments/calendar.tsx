@@ -1,0 +1,186 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useState } from "react";
+import { useLocale, useTranslations } from "next-intl";
+import { ApiError, apiRequest, type ApiEnvelope } from "../../lib/api";
+import { formatCairoDate } from "../../lib/format";
+import { useProtectedSession } from "../clinic-shell";
+import styles from "./appointments.module.css";
+
+export type SlotSelection = {
+  serviceDate: string; scheduleRevision: number; capacityRevision?: number;
+  startsAt?: string; endsAt?: string;
+};
+type Candidate = { starts_at: string; ends_at: string; origin: "MANUAL" | "GENERATED"; available: boolean };
+type Slots = {
+  service_date: string; booking_mode: "OPEN" | "EXACT_TIME"; open_eligible: boolean;
+  candidates: Candidate[]; schedule_revision: number; capacity_revision?: number;
+};
+const statuses = ["Booked", "Waiting", "In Examination", "Completed", "Cancelled", "No-show"] as const;
+export type CalendarFilters = { date: string; status: string; lane: string; patientId: string };
+type Appointment = {
+  id: string; patient_id: string; service_date: string; status: string; service_type: string;
+  lane: string; booking_mode: string; starts_at: string | null; ends_at: string | null; number: number;
+};
+type AppointmentPage = { items: Appointment[]; next_cursor: string | null };
+type ReadState<T> = { key: string; data: T } | { key: string; error: "unavailable" | "denied" | "throttled" };
+
+export function cairoToday() {
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Cairo", calendar: "gregory",
+    numberingSystem: "latn", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+  const part = (type: string) => parts.find(entry => entry.type === type)?.value;
+  return [part("year"), part("month"), part("day")].join("-");
+}
+
+function readError(error: unknown) {
+  if (error instanceof ApiError && [401, 403, 404].includes(error.status)) return "denied" as const;
+  if (error instanceof ApiError && error.status === 429) return "throttled" as const;
+  return "unavailable" as const;
+}
+
+function cairoTime(instant: string, locale: string) {
+  return new Intl.DateTimeFormat(locale, { timeZone: "Africa/Cairo", hour: "2-digit",
+    minute: "2-digit", timeZoneName: "shortOffset" }).format(new Date(instant));
+}
+
+function interval(starts: string, ends: string, locale: string) {
+  return cairoTime(starts, locale) + " – " + cairoTime(ends, locale);
+}
+
+function useCalendarRead<T>(path: string | null, generation: number | string) {
+  const { signal } = useProtectedSession();
+  const key = JSON.stringify([path, generation]);
+  const [state, setState] = useState<ReadState<T> | null>(null);
+  useEffect(() => {
+    if (!path) return;
+    const controller = new AbortController();
+    const requestSignal = AbortSignal.any([signal, controller.signal, AbortSignal.timeout(15_000)]);
+    async function load() {
+      try {
+        const response = await apiRequest<ApiEnvelope<T>>(path!, { signal: requestSignal });
+        requestSignal.throwIfAborted();
+        setState({ key, data: response.data });
+      } catch (error) {
+        if (!signal.aborted && !controller.signal.aborted) setState({ key, error: readError(error) });
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [path, key, signal]);
+  return state?.key === key ? state : null;
+}
+
+type CalendarProps = {
+  filters: CalendarFilters; onFilters: (filters: CalendarFilters) => void;
+  patient: { id: string; name: string } | null; locked: boolean; generation: number;
+};
+
+export function Calendar({ filters, onFilters, patient, locked, generation }: CalendarProps) {
+  const t = useTranslations("appointments");
+  const history = useTranslations("patientHistory");
+  const locale = useLocale();
+  const [cursor, setCursor] = useState<{ scope: string; value: string } | null>(null);
+  const [retry, setRetry] = useState(0);
+  const scope = JSON.stringify([filters, generation]);
+  const query = new URLSearchParams({ service_date: filters.date, limit: "25" });
+  if (filters.status) query.set("status", filters.status);
+  if (filters.lane) query.set("lane", filters.lane);
+  if (filters.patientId) query.set("patient_id", filters.patientId);
+  if (cursor?.scope === scope) query.set("cursor", cursor.value);
+  const listing = useCalendarRead<AppointmentPage>(filters.date ? "/api/appointments?" + query : null, generation + ":" + retry);
+  const page = listing && "data" in listing ? listing.data : null;
+  function change(next: Partial<CalendarFilters>) {
+    setCursor(null);
+    onFilters({ ...filters, ...next });
+  }
+  return <section className={styles.panel} aria-labelledby="calendar-title">
+    <h2 id="calendar-title">{t("daily")}</h2>
+    <div className={styles.fields}>
+      <label className={styles.field}><span>{t("date")}</span><input type="date" dir="ltr" required
+        disabled={locked} value={filters.date} onChange={event => change({ date: event.target.value })} /></label>
+      <label className={styles.field}><span>{history("status")}</span><select disabled={locked}
+        value={filters.status} onChange={event => change({ status: event.target.value })}>
+        <option value="">{t("allStatuses")}</option>
+        {statuses.map(status => <option key={status} value={status}>{history("values." + status)}</option>)}
+      </select></label>
+      <label className={styles.field}><span>{history("lane")}</span><select disabled={locked}
+        value={filters.lane} onChange={event => change({ lane: event.target.value })}>
+        <option value="">{t("allLanes")}</option><option value="MAIN">{history("values.MAIN")}</option>
+        <option value="EMERGENCY">{history("values.EMERGENCY")}</option>
+      </select></label>
+    </div>
+    {patient && <label><input type="checkbox" disabled={locked} checked={filters.patientId === patient.id}
+      onChange={event => change({ patientId: event.target.checked ? patient.id : "" })} /> {t("onlyPatient", { name: patient.name })}</label>}
+    <div className={styles.heading}>
+      {filters.date && <p className={styles.muted}>{formatCairoDate(filters.date, locale)} · {t("cairoTime")}</p>}
+      <button className="button-secondary" disabled={locked} onClick={() => { setRetry(previous => previous + 1); change({}); }}>{t("refresh")}</button>
+    </div>
+    {!filters.date ? <p role="status">{t("chooseDate")}</p> : !listing ? <p role="status">{t("loading")}</p>
+      : "error" in listing ? <p role="alert" className={styles.error}>{t(listing.error)}</p>
+      : page && <>
+        {page.items.length === 0 ? <p className={styles.muted}>{t("empty")}</p> : <ul className={styles.list}>
+          {page.items.map(appointment => <AppointmentRow key={appointment.id} appointment={appointment} />)}
+        </ul>}
+        <div className={styles.actions}>
+          {cursor?.scope === scope && <button className="button-secondary" onClick={() => setCursor(null)}>{t("firstPage")}</button>}
+          {page.next_cursor && <button className="button-secondary" onClick={() => setCursor({ scope, value: page.next_cursor! })}>{t("nextPage")}</button>}
+        </div>
+      </>}
+  </section>;
+}
+
+function AppointmentRow({ appointment }: { appointment: Appointment }) {
+  const t = useTranslations("appointments");
+  const h = useTranslations("patientHistory");
+  const locale = useLocale();
+  const label = (code: string) => h.has("values." + code) ? h("values." + code) : h("unknownValue");
+  return <li className={styles.row}>
+    <div className={styles.identity}>
+      <h3>{h("number")} <bdi>{appointment.number}</bdi> · {label(appointment.status)}</h3>
+      <span>{label(appointment.service_type)} · {label(appointment.lane)}</span>
+      <span>{appointment.starts_at && appointment.ends_at ? <bdi>{interval(appointment.starts_at, appointment.ends_at, locale)}</bdi> : t("openDay")}</span>
+      <span className={styles.muted}>{t("patientId")}: <bdi>{appointment.patient_id}</bdi></span>
+    </div>
+    <Link href={"/patients/" + appointment.patient_id} prefetch={false}>{t("openPatient")}</Link>
+  </li>;
+}
+
+type SlotProps = { date: string; generation: number; selection: SlotSelection | null;
+  locked: boolean; onSelect: (selection: SlotSelection | null) => void; onRefresh: () => void };
+
+export function SlotPicker({ date, generation, selection, locked, onSelect, onRefresh }: SlotProps) {
+  const t = useTranslations("appointments");
+  const h = useTranslations("patientHistory");
+  const locale = useLocale();
+  const slots = useCalendarRead<Slots>(date ? "/api/slots?" + new URLSearchParams({ service_date: date }) : null, generation);
+  const facts = slots && "data" in slots && slots.data.service_date === date ? slots.data : null;
+  function choose(candidate?: Candidate) {
+    if (!facts || locked) return;
+    onSelect({ serviceDate: facts.service_date, scheduleRevision: facts.schedule_revision,
+      ...(facts.capacity_revision !== undefined ? { capacityRevision: facts.capacity_revision } : {}),
+      ...(candidate ? { startsAt: candidate.starts_at, endsAt: candidate.ends_at } : {}) });
+  }
+  return <section className={styles.section} aria-labelledby="slot-title">
+    <div className={styles.heading}><h3 id="slot-title">{t("slot")}</h3>
+      <button type="button" className="button-secondary" disabled={locked || !date} onClick={onRefresh}>{t("refreshSlots")}</button></div>
+    {date && <p className={styles.muted}>{formatCairoDate(date, locale)} · {t("cairoTime")}</p>}
+    {!date ? <p>{t("chooseDate")}</p> : !slots ? <p role="status">{t("loadingSlots")}</p>
+      : "error" in slots ? <p role="alert" className={styles.error}>{t(slots.error)}</p>
+      : !facts ? <p role="alert" className={styles.error}>{t("unavailable")}</p> : <>
+        <p>{h("bookingMode")}: <strong>{h("values." + facts.booking_mode)}</strong></p>
+        {facts.booking_mode === "OPEN" ? facts.open_eligible ? <label className={styles.slot}>
+          <input type="radio" name="booking-slot" disabled={locked} checked={!!selection && !selection.startsAt} onChange={() => choose()} />
+          <span>{t("openDay")}</span>
+        </label> : <p role="status">{t("noSlots")}</p> : facts.candidates.length ? <fieldset className={styles.slotList}>
+          <legend>{t("chooseSlot")}</legend>
+          {facts.candidates.map(candidate => <label className={styles.slot} key={candidate.starts_at + candidate.ends_at}>
+            <input type="radio" name="booking-slot" disabled={locked || !candidate.available}
+              checked={selection?.startsAt === candidate.starts_at && selection?.endsAt === candidate.ends_at}
+              onChange={() => choose(candidate)} />
+            <span><bdi>{interval(candidate.starts_at, candidate.ends_at, locale)}</bdi><small>{t(candidate.origin === "MANUAL" ? "manual" : "generated")} · {t(candidate.available ? "available" : "notAvailable")}</small></span>
+          </label>)}
+        </fieldset> : <p role="status">{t("noSlots")}</p>}
+      </>}
+  </section>;
+}

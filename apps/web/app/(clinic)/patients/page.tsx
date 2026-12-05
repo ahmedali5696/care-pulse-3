@@ -1,49 +1,23 @@
 "use client";
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { useLocale, useTranslations } from "next-intl";
-import { ApiError, apiRequest, type ApiEnvelope } from "../../../lib/api";
-import { formatCairoDate } from "../../../lib/format";
+import { useTranslations } from "next-intl";
+import { apiRequest, type ApiEnvelope } from "../../../lib/api";
 import { useProtectedSession } from "../../../components/clinic-shell";
 import { PatientForm } from "../../../components/patients/patient-form";
 import type { PatientPage, ReadPatient } from "../../../components/patients/patient-model";
+import { PatientChoiceIdentity, patientListPath, patientListError, type PatientListError, type PatientQuery } from "../../../components/patients/patient-choice";
 import styles from "../../../components/patients/patients.module.css";
 
 type Filters = { name: string; phone: string; archived: boolean };
-type Query = Filters & { cursor?: string };
-type Listing = { query: Query; page?: PatientPage; error?: "denied" | "throttled" | "unavailable" };
+type Query = PatientQuery;
+type Listing = { query: Query; page?: PatientPage; error?: PatientListError };
 const activeFilters: Filters = { name: "", phone: "", archived: false };
-
-function listPath(query: Query) {
-  const parameters = new URLSearchParams({ archived: String(query.archived), limit: "25" });
-  if (query.name) parameters.set("name", query.name);
-  if (query.phone) parameters.set("phone", query.phone);
-  if (query.cursor) parameters.set("cursor", query.cursor);
-  return "/api/patients?" + parameters.toString();
-}
-
-function listError(error: unknown): Listing["error"] {
-  if (error instanceof ApiError) {
-    if ([401, 403, 404].includes(error.status)) return "denied";
-    if (error.status === 429) return "throttled";
-  }
-  return "unavailable";
-}
 
 function PatientChoice({ patient }: { patient: ReadPatient }) {
   const t = useTranslations("patientRegistry");
-  const locale = useLocale();
   return <li className={styles.row}>
-    <div className={styles.identity}>
-      <h3><bdi>{patient.name_parts.join(" ")}</bdi></h3>
-      <span>{t("recordId")}: <bdi className={styles.numeric}>{patient.id}</bdi></span>
-      <span>{t("rawPhone")}: <bdi dir="ltr" className={styles.numeric}>{patient.phone_raw ?? t("notRecorded")}</bdi></span>
-      <span>{t("normalizedPhone")}: <bdi dir="ltr" className={styles.numeric}>{patient.phone_normalized ?? t("notRecorded")}</bdi></span>
-      {patient.date_of_birth !== null
-        ? <span>{t("birthDate")}: <time dateTime={patient.date_of_birth}>{formatCairoDate(patient.date_of_birth, locale)}</time></span>
-        : <span>{t("declaredAge")}: <bdi className={styles.numeric}>{patient.declared_age ?? t("notRecorded")}</bdi> · {t("referenceDate")}: {patient.age_reference_date ? <time dateTime={patient.age_reference_date}>{formatCairoDate(patient.age_reference_date, locale)}</time> : t("notRecorded")}</span>}
-      <span className={styles.muted}>{t(patient.archived ? "archived" : "active")}</span>
-    </div>
+    <PatientChoiceIdentity patient={patient} />
     <Link className="button-secondary" href={"/patients/" + patient.id} prefetch={false} aria-label={t("openNamed", { name: patient.name_parts.join(" "), id: patient.id })}>{t("openPatient")}</Link>
   </li>;
 }
@@ -71,10 +45,10 @@ export default function PatientDirectory() {
     const readSignal = AbortSignal.any([signal, controller.signal]);
     async function load() {
       try {
-        const { data: patients } = await apiRequest<ApiEnvelope<PatientPage>>(listPath(query), { signal: readSignal });
+        const { data: patients } = await apiRequest<ApiEnvelope<PatientPage>>(patientListPath(query), { signal: readSignal });
         if (!readSignal.aborted) setListing({ query, page: patients });
       } catch (error) {
-        if (!readSignal.aborted) setListing({ query, error: listError(error) });
+        if (!readSignal.aborted) setListing({ query, error: patientListError(error) });
       }
     }
     void load();
