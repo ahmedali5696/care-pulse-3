@@ -2,6 +2,12 @@
 
 import { useEffect, useRef, useState } from "react";
 
+declare global {
+  interface Window {
+    __carepulseTakeAuthFragment?: (expectedPath: string) => string;
+  }
+}
+
 export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export type InvitationProof = {
@@ -12,8 +18,8 @@ export type InvitationProof = {
 
 type LinkFields = { organization: string; reference: string; proof: string };
 
-function readFragment(): LinkFields | null {
-  const params = new URLSearchParams(window.location.hash.slice(1));
+function readFragment(fragment: string): LinkFields | null {
+  const params = new URLSearchParams(fragment);
   const keys = ["organization_id", "proof_reference", "proof"];
   if (Array.from(params.keys()).length !== keys.length || keys.some((key) => params.getAll(key).length !== 1)) return null;
   const organization = params.get("organization_id") ?? "";
@@ -39,12 +45,35 @@ function useProofLink<T>(path: string, parse: (fields: LinkFields) => T | null) 
   useEffect(() => {
     if (consumed.current) return;
     consumed.current = true;
-    const fields = readFragment();
-    // Remove the bearer before exposing any actionable form, preserving Next's router state.
-    window.history.replaceState(window.history.state, "", path);
+    const fields = readFragment(window.__carepulseTakeAuthFragment?.(path) ?? "");
+    // A missed bootstrap or late proof must not be recovered from contaminated router state.
+    if (window.location.hash || window.location.search) {
+      window.history.replaceState(null, "", path);
+      window.location.reload();
+      return;
+    }
     proof.current = fields ? parse(fields) : null;
     setState(proof.current === null ? "invalid" : "valid");
   }, [path, parse]);
+
+  useEffect(() => {
+    const clearProof = () => {
+      proof.current = null;
+      setState("invalid");
+    };
+    const rejectLateFragment = () => {
+      if (window.location.pathname !== path || (!window.location.hash && !window.location.search)) return;
+      clearProof();
+      window.history.replaceState(null, "", path);
+      window.location.reload();
+    };
+    window.addEventListener("pagehide", clearProof);
+    window.addEventListener("hashchange", rejectLateFragment);
+    return () => {
+      window.removeEventListener("pagehide", clearProof);
+      window.removeEventListener("hashchange", rejectLateFragment);
+    };
+  }, [path]);
 
   return { proof, state };
 }

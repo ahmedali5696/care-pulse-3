@@ -78,7 +78,77 @@ async function openProof(page: Page, privateLink: string, path: "/auth/invite-ac
   } catch {
     throw new Error("Private synthetic delivery could not be opened");
   }
-  await expect.poll(() => page.evaluate(() => location.hash === "")).toBe(true);
+  await expect.poll(() => page.evaluate(() => location.hash === "" && location.search === "")).toBe(true);
+}
+
+async function assertCleanProofUrl(page: Page) {
+  // Keep assertion failures boolean-only; the delivered proof must never enter test output.
+  expect(await page.evaluate(() => {
+    const historyState = JSON.stringify(history.state) ?? "";
+    return !location.hash && !location.search &&
+      !historyState.includes("non-secret-url-regression-marker") &&
+      !historyState.includes("proof_reference=") && !historyState.includes("proof=") &&
+      !("__carepulseTakeAuthFragment" in window);
+  })).toBe(true);
+}
+
+async function switchProofLocale(page: Page, locale: "ar" | "en") {
+  const language = page.getByRole("button", { name: locale === "ar" ? "العربية" : "English", exact: true });
+  await language.click();
+  await expect(page.locator("html")).toHaveAttribute("lang", locale);
+  await expect(language).toBeEnabled();
+  await assertCleanProofUrl(page);
+}
+
+async function directProofNavigationRegression(page: Page) {
+  // December 5 rendered-review incident: a direct fragment navigation was scrubbed,
+  // but a locale refresh restored it. Exercise the real initial URL with a non-secret marker.
+  for (const path of ["/auth/invite-accept", "/auth/reset"]) {
+    await page.goto(`${path}#non-secret-url-regression-marker`);
+    await expect(page.locator("main [role=alert]")).toBeVisible();
+    await assertCleanProofUrl(page);
+    await switchProofLocale(page, "ar");
+    await switchProofLocale(page, "en");
+    await expect(page.locator("main [role=alert]")).toBeVisible();
+    await expect(page.locator("main form")).toHaveCount(0);
+    // A late fragment is not a new document delivery and must be rejected.
+    await Promise.all([
+      page.waitForEvent("load"),
+      page.evaluate(() => { location.hash = "non-secret-url-regression-marker"; }),
+    ]);
+    await expect(page.locator("main [role=alert]")).toBeVisible();
+    await assertCleanProofUrl(page);
+    await expect(page.locator("main form")).toHaveCount(0);
+  }
+}
+
+async function proofExitRegression(page: Page) {
+  // Format-valid but deliberately nonexistent synthetic proofs: no credential or API mutation.
+  const organization = "00000000-0000-4000-8000-000000000001";
+  const variants = [
+    { path: "/auth/invite-accept", reference: "00000000-0000-4000-8000-000000000002", proof: "A".repeat(43) },
+    { path: "/auth/reset", reference: "0".repeat(64), proof: "A".repeat(24) },
+  ];
+  for (const { path, reference, proof } of variants) {
+    const syntheticLink = `${path}#organization_id=${organization}&proof_reference=${reference}&proof=${proof}`;
+    await page.goto("/auth/login");
+    await page.goto(syntheticLink);
+    await expect(page.locator("main form button[type=submit]")).toBeEnabled();
+    await assertCleanProofUrl(page);
+    // Even a retained document must lose its actionable form when pagehide fires.
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+    await expect(page.locator("main [role=alert]")).toBeVisible();
+    await expect(page.locator("main form")).toHaveCount(0);
+    await page.goto("/auth/login");
+    await page.goto(syntheticLink);
+    await expect(page.locator("main form button[type=submit]")).toBeEnabled();
+    await assertCleanProofUrl(page);
+    await page.goto("/auth/login");
+    await page.goBack();
+    await expect(page.locator("main [role=alert]")).toBeVisible();
+    await expect(page.locator("main form")).toHaveCount(0);
+    await assertCleanProofUrl(page);
+  }
 }
 
 async function fillCredential(field: Locator, credential: string) {
@@ -184,8 +254,7 @@ async function ownerInvitation(page: Page, privateLink: string) {
   await expect(arabicName).toHaveAttribute("aria-invalid", "true");
   await arabicName.fill("مالك عيادة تجريبي");
   await fillCredential(page.getByLabel("كلمة المرور", { exact: true }), initialPassword);
-  await page.getByRole("button", { name: "English", exact: true }).click();
-  await expect(page.locator("html")).toHaveAttribute("lang", "en");
+  await switchProofLocale(page, "en");
   await expect(page.locator("html")).toHaveAttribute("dir", "ltr");
   const name = page.getByLabel("Full name", { exact: true });
   const password = page.getByLabel("Password", { exact: true });
@@ -260,6 +329,8 @@ test("localized authentication preserves intent and enforces live session author
     await publicPage.goto("/reconciliation");
     await expect(publicPage.getByRole("heading", { name: "Sign in to your clinic" })).toBeVisible();
     await expect(publicPage.getByLabel("Service date", { exact: true })).toHaveCount(0);
+    await directProofNavigationRegression(publicPage);
+    await proofExitRegression(publicPage);
     const owner = await ownerContext.newPage();
     const ownerLink = privateOwnerLink();
     await ownerInvitation(owner, ownerLink);
@@ -308,6 +379,9 @@ test("localized authentication preserves intent and enforces live session author
     const reset = await unsupported.newPage();
     await openProof(reset, deliver(ownerSession.organization_id, ownerEmail, "reset"), "/auth/reset");
     await fillCredential(reset.getByLabel("New password", { exact: true }), changedPassword);
+    await switchProofLocale(reset, "ar");
+    await switchProofLocale(reset, "en");
+    expect(await reset.getByLabel("New password", { exact: true }).evaluate((input, expected) => (input as HTMLInputElement).value === expected, changedPassword)).toBe(true);
     await submit(reset, reset.getByRole("button", { name: "Reset password", exact: true }), "/api/auth/reset-complete", 200);
     await expect(reset.getByText("Password reset confirmed. Sign in with your new password.", { exact: true })).toBeVisible();
     await deniedOldCookie(priorOwner);
