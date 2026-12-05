@@ -1,0 +1,328 @@
+import { execFileSync } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+import type { ReadPatient } from "../../apps/web/components/patients/patient-model";
+
+const origin = "http://127.0.0.1:3000";
+const repository = resolve(__dirname, "../..");
+const ownerEmail = "wave5-us2-owner@example.invalid";
+const staffEmail = "wave5-us2-receptionist@example.invalid";
+const sharedPhone = "01012345678";
+const firstName = "Synthetic Family One";
+const secondName = "Synthetic Family Two";
+
+function disposableProject() {
+  const project = process.env.CP_CI_PROJECT ?? "";
+  if (process.env.CI !== "true" || !/^carepulse-ci-[0-9]+-[0-9]+$/.test(project) ||
+      process.env.COMPOSE_PROJECT_NAME !== project) throw new Error("U-02 requires disposable Compose CI");
+  return project;
+}
+
+function compose(profile: "test" | "sender", args: string[]) {
+  try {
+    return execFileSync("docker", ["compose", "-p", disposableProject(), "--profile", profile, "run", "--rm", "--no-deps", "-T", ...args], {
+      cwd: repository, encoding: "utf8", timeout: 30_000, maxBuffer: 64 * 1024,
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  } catch { throw new Error("Disposable U-02 fixture process failed"); }
+}
+
+function clearSourceThrottle() {
+  const migration = process.env.CP_MIGRATION_SECRET_FILE;
+  const config = process.env.CP_WAVE5_COMPOSE_CONFIG_PATH;
+  if (!migration || !config) throw new Error("Missing private U-02 fixture inputs");
+  const reset = compose("test", ["-e", "CI=true", "-e", "CP_CI_PROJECT=" + disposableProject(),
+    "-e", "COMPOSE_PROJECT_NAME=" + disposableProject(), "-e", "CP_COMPOSE_CONFIG_PATH=/tmp/foundation-compose.json",
+    "-v", migration + ":/run/secrets/migration_password:ro", "-v", config + ":/tmp/foundation-compose.json:ro",
+    "test", "python", "tests/e2e/wave5-us1-fixture.py", "clear-source"]);
+  if (reset !== "SOURCE_RESET") throw new Error("Synthetic source isolation unavailable");
+}
+
+type Session = { organization_id: string; role: string; operational_manager: boolean };
+type Staff = { id: string; revision: number; security_revision: number; operational_manager: boolean };
+type Envelope<T> = { data: T; revision: number };
+
+async function request<T>(page: Page, path: string, method: "GET" | "POST" | "PATCH" = "GET", body?: object, expected = 200): Promise<Envelope<T>> {
+  const reply = await page.evaluate(async ({ path, method, body, key }) => {
+    const headers: Record<string, string> = { "X-Requested-With": "XMLHttpRequest" };
+    if (body) headers["Content-Type"] = "application/json";
+    if (method !== "GET") headers["Idempotency-Key"] = key;
+    const response = await fetch(path, { method, headers, credentials: "same-origin", cache: "no-store",
+      ...(body ? { body: JSON.stringify(body) } : {}) });
+    return { status: response.status, payload: await response.json() };
+  }, { path, method, body, key: randomUUID() });
+  expect(reply.status).toBe(expected);
+  return reply.payload as Envelope<T>;
+}
+
+async function activate(page: Page, link: string, email: string, password: string) {
+  // Delivery material stays in memory; no proof-bearing navigation or assertion output.
+  try {
+    const url = new URL(link);
+    if (url.origin !== origin || url.pathname !== "/auth/invite-accept" || url.search || !url.hash) throw new Error();
+    const params = new URLSearchParams(url.hash.slice(1));
+    const intent = { organization_id: params.get("organization_id"), invitation_id: params.get("proof_reference"),
+      proof: params.get("proof"), name: "Synthetic U-02 staff", password };
+    if (!intent.organization_id || !intent.invitation_id || !intent.proof) throw new Error();
+    await page.goto("/auth/login");
+    await request(page, "/api/auth/invite-accept", "POST", intent);
+    await request(page, "/api/auth/login", "POST", { email, password });
+    await page.goto("/patients");
+    await expect(page.getByRole("heading", { name: "Patient directory" })).toBeVisible();
+  } catch { throw new Error("Synthetic U-02 activation/login failed"); }
+}
+
+async function inviteReceptionist(owner: Page, reception: Page, password: string) {
+  const session = (await request<Session>(owner, "/api/session")).data;
+  const { data: staff } = await request<Staff>(owner, "/api/staff/receptionists", "POST",
+    { email: staffEmail, name: "Synthetic U-02 Receptionist", reason: "Synthetic U-02 acceptance" }, 201);
+  await request(owner, "/api/staff/receptionists/" + staff.id + "/invite", "POST", {
+    reason: "Synthetic U-02 acceptance", expected_revision: staff.revision, expected_security_revision: staff.security_revision,
+  });
+  if (!/^[0-9a-f-]{36}$/i.test(session.organization_id) ||
+      compose("sender", ["sender", "--organization-id", session.organization_id]) !== "SENT") {
+    throw new Error("Synthetic Receptionist delivery unavailable");
+  }
+  const link = compose("test", ["test", "python", "tests/e2e/extract_mailpit_invitation.py", "--recipient", staffEmail, "--kind", "invite"]);
+  clearSourceThrottle();
+  await activate(reception, link, staffEmail, password);
+  const actor = (await request<Session>(reception, "/api/session")).data;
+  expect(actor.role).toBe("RECEPTIONIST");
+  expect(actor.operational_manager).toBe(false);
+  return staff.id;
+}
+
+async function registerPatient(page: Page, name: string, evidence: "declared" | "birth") {
+  await page.getByRole("button", { name: "Register patient", exact: true }).click();
+  const form = page.locator("form").filter({ has: page.getByRole("heading", { name: "Patient registration" }) });
+  const [first, second, third] = name.split(" ");
+  await form.getByLabel("First name", { exact: true }).fill(first);
+  await form.getByLabel("Second name", { exact: true }).fill(second);
+  await form.getByLabel("Third name", { exact: true }).fill(third);
+  await form.getByLabel("Entered phone", { exact: true }).fill(sharedPhone);
+  if (evidence === "declared") {
+    await form.getByLabel("Use declared age").check();
+    await form.getByLabel("Declared age (years)").fill("31");
+    await form.getByLabel("Age reference date").fill("2026-01-01");
+  } else {
+    await form.getByLabel("Date of birth", { exact: true }).fill("1990-01-01");
+  }
+  const [response] = await Promise.all([
+    page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/patients" && reply.request().method() === "POST"),
+    form.getByRole("button", { name: "Register patient", exact: true }).click(),
+  ]);
+  expect(response.status()).toBe(201);
+  const { data: patient } = await response.json() as Envelope<ReadPatient>;
+  await expect(page.getByText("Patient registered: " + name, { exact: true })).toBeVisible();
+  return patient;
+}
+
+async function familySearch(page: Page, archived = false) {
+  await page.getByLabel("Search by phone", { exact: true }).fill(sharedPhone);
+  await page.getByLabel("Record status", { exact: true }).selectOption(String(archived));
+  const [response] = await Promise.all([
+    page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/patients" && reply.request().method() === "GET" &&
+      new URL(reply.url()).searchParams.get("phone") === sharedPhone &&
+      new URL(reply.url()).searchParams.get("archived") === String(archived)),
+    page.getByRole("button", { name: "Search", exact: true }).click(),
+  ]);
+  expect(response.status()).toBe(200);
+  const payload = await response.json() as Envelope<{ items: ReadPatient[] }>;
+  return payload.data.items;
+}
+
+function choosePatient(page: Page, patient: ReadPatient) {
+  return page.getByRole("link", { name: "Open patient " + patient.name_parts.join(" ") + ", record " + patient.id, exact: true });
+}
+
+async function saveEdit(page: Page, id: string, status: number) {
+  const [response] = await Promise.all([
+    page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/patients/" + id && reply.request().method() === "PATCH"),
+    page.getByRole("button", { name: "Save changes", exact: true }).click(),
+  ]);
+  expect(response.status()).toBe(status);
+}
+
+async function conflictProof(owner: Page, reception: Page, patient: ReadPatient) {
+  await owner.getByLabel("Drug allergies", { exact: true }).fill("Synthetic preserved draft");
+  await reception.goto("/patients/" + patient.id);
+  await reception.getByLabel("Food allergies", { exact: true }).fill("Synthetic concurrent edit");
+  await saveEdit(reception, patient.id, 200);
+  await saveEdit(owner, patient.id, 409);
+  await expect(owner.getByLabel("Drug allergies", { exact: true })).toHaveValue("Synthetic preserved draft");
+  await expect(owner.getByLabel("Food allergies", { exact: true })).toHaveValue("Synthetic concurrent edit");
+  await expect(owner.getByRole("button", { name: "Save changes", exact: true })).toBeDisabled();
+  await owner.getByLabel("I have reviewed the current record and confirm these edits.").check();
+  await saveEdit(owner, patient.id, 200);
+  const current = (await request<ReadPatient>(owner, "/api/patients/" + patient.id)).data;
+  expect(current.drug_allergies).toBe("Synthetic preserved draft");
+  expect(current.food_allergies).toBe("Synthetic concurrent edit");
+}
+
+type Appointment = { id: string; patient_id: string; service_date: string; status: string; revision: number };
+type Queue = { control_revision: number; capacity_policy_version: number; entries: {
+  appointment_id: string; appointment_revision: number; queue_entry_revision: number;
+}[] };
+type Visit = { visit_id: string; appointment_id: string; patient_id: string; status: string; diagnosis?: string };
+const narrative = "Synthetic Doctor-only U-02 diagnosis";
+
+async function seedHistory(owner: Page, patientId: string) {
+  const pricing = await request(owner, "/api/settings/pricing");
+  const configured = await request(owner, "/api/settings/pricing", "PATCH", {
+    standard_new_exam_egp: "100.00", expected_price_revision: pricing.revision, reason: "Synthetic U-02 history fixture",
+  });
+  const { data: appointment } = await request<Appointment>(owner, "/api/intake/emergency", "POST", {
+    patient_id: patientId, physical_presence_confirmed: true,
+    discount: { discount_type: "NONE", discount_value: "0", discount_reason: null },
+    expected_base_egp: "100.00", expected_net_egp: "100.00", expected_price_revision: configured.revision,
+  }, 201);
+  const queue = await request<Queue>(owner, "/api/queue?date=" + appointment.service_date + "&lane=EMERGENCY");
+  const mode = await request(owner, "/api/settings/admission");
+  expect(queue.data.entries.length).toBe(1);
+  const selected = queue.data.entries[0];
+  expect(selected.appointment_id).toBe(appointment.id);
+  const { data: admitted } = await request<Visit>(owner, "/api/queue/admit", "POST", {
+    appointment_id: appointment.id, patient_id: patientId, date: appointment.service_date, lane: "EMERGENCY",
+    expected_appointment_revision: selected.appointment_revision, expected_queue_day_revision: queue.revision,
+    expected_control_revision: queue.data.control_revision, expected_capacity_revision: queue.data.capacity_policy_version,
+    expected_admission_revision: mode.revision, expected_queue_entry_revision: selected.queue_entry_revision,
+    expected_head_appointment_id: selected.appointment_id, physical_presence_confirmed: true,
+  });
+  expect(admitted.status).toBe("In Examination");
+  const visitPath = "/api/visits/" + admitted.visit_id;
+  const current = await request<Visit>(owner, visitPath);
+  await request(owner, visitPath, "PATCH", { expected_visit_revision: current.revision, diagnosis: narrative });
+  expect((await request<Visit>(owner, visitPath)).data.diagnosis).toBe(narrative);
+  return { appointmentId: appointment.id, visitId: admitted.visit_id };
+}
+
+function assertNoNarrative(payload: unknown) {
+  const body = JSON.stringify(payload);
+  expect(body.includes(narrative)).toBe(false);
+  for (const field of ["examination", "findings", "diagnosis", "medical_notes", "treatment", "tests", "recommendation"]) {
+    expect(body.includes('"' + field + '":')).toBe(false);
+  }
+}
+
+async function transition(page: Page, patientId: string, archived: boolean) {
+  const action = archived ? "archive" : "unarchive";
+  await page.getByLabel("Reason", { exact: true }).fill("Synthetic U-02 lifecycle proof");
+  const [response] = await Promise.all([
+    page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/patients/" + patientId + "/" + action && reply.request().method() === "POST"),
+    page.getByRole("button", { name: archived ? "Archive patient" : "Restore patient", exact: true }).click(),
+  ]);
+  expect(response.status()).toBe(200);
+  const { data: patient } = await response.json() as Envelope<ReadPatient>;
+  expect(patient.id).toBe(patientId);
+  expect(patient.archived).toBe(archived);
+  await expect(page.getByText("Patient status updated.", { exact: true })).toBeVisible();
+}
+
+async function historyProof(page: Page, patientId: string, history: { appointmentId: string; visitId: string }) {
+  const [patientReply, listReply] = await Promise.all([
+    page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/patients/" + patientId && reply.request().method() === "GET"),
+    page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/appointments" &&
+      new URL(reply.url()).searchParams.get("patient_id") === patientId),
+    page.goto("/patients/" + patientId),
+  ]);
+  expect(patientReply.status()).toBe(200);
+  assertNoNarrative(await patientReply.json());
+  expect(listReply.status()).toBe(200);
+  const list = await listReply.json() as Envelope<{ items: Appointment[] }>;
+  assertNoNarrative(list);
+  expect(list.data.items.map(entry => [entry.id, entry.status])).toEqual([[history.appointmentId, "In Examination"]]);
+  const [detailReply, visitReply] = await Promise.all([
+    page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/appointments/" + history.appointmentId),
+    page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/visits/" + history.visitId),
+    page.getByRole("button", { name: "Open appointment", exact: true }).click(),
+  ]);
+  expect(detailReply.status()).toBe(200);
+  expect(visitReply.status()).toBe(200);
+  const detail = await detailReply.json() as Envelope<Appointment & { history: unknown[]; decision_control: { source_visit_id: string } }>;
+  const visit = await visitReply.json() as Envelope<Visit>;
+  assertNoNarrative(detail);
+  assertNoNarrative(visit);
+  expect(detail.data.history.length).toBeGreaterThan(0);
+  expect(detail.data.decision_control.source_visit_id).toBe(history.visitId);
+  expect(visit.data.appointment_id).toBe(history.appointmentId);
+  expect(visit.data.patient_id).toBe(patientId);
+  await expect(page.getByText("Verified linked visit ID:", { exact: false })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Recorded changes" })).toBeVisible();
+  await expect(page.getByText(narrative, { exact: true })).toHaveCount(0);
+  return detail.data.history;
+}
+
+async function lifecycleProof(owner: Page, reception: Page, patient: ReadPatient, staffId: string, password: string) {
+  const history = await seedHistory(owner, patient.id);
+  const before = await historyProof(reception, patient.id, history);
+  await transition(owner, patient.id, true);
+  await reception.goto("/patients");
+  expect((await familySearch(reception)).map(record => record.id)).not.toContain(patient.id);
+  const archived = await familySearch(reception, true);
+  expect(archived.map(record => record.id)).toEqual([patient.id]);
+  await choosePatient(reception, patient).click();
+  await expect(reception.getByText("This archived record is read-only for reception staff. The clinic owner can edit it.", { exact: true })).toBeVisible();
+  expect(await historyProof(reception, patient.id, history)).toEqual(before);
+  await transition(reception, patient.id, false);
+  await transition(reception, patient.id, true);
+  await owner.goto("/patients/" + patient.id);
+  await transition(owner, patient.id, false);
+  const path = "/api/staff/receptionists/" + staffId;
+  const { data: staff } = await request<Staff>(owner, path);
+  await request(owner, path + "/permissions", "PATCH", { reason: "Synthetic U-02 Manager witness",
+    expected_revision: staff.revision, expected_security_revision: staff.security_revision, operational_manager: true });
+  clearSourceThrottle();
+  await reception.goto("/auth/login");
+  await request(reception, "/api/auth/login", "POST", { email: staffEmail, password });
+  const manager = (await request<Session>(reception, "/api/session")).data;
+  expect(manager.role).toBe("RECEPTIONIST");
+  expect(manager.operational_manager).toBe(true);
+  await reception.goto("/patients/" + patient.id);
+  await transition(reception, patient.id, true);
+  await transition(reception, patient.id, false);
+  expect(await historyProof(reception, patient.id, history)).toEqual(before);
+  await reception.getByRole("link", { name: "Back to patients" }).click();
+  expect((await familySearch(reception)).map(record => record.id)).toContain(patient.id);
+}
+
+test("family registry preserves distinct identity, revision intent and role-safe lifecycle history", async ({ browser }) => {
+  test.setTimeout(180_000);
+  disposableProject();
+  const file = process.env.CP_WAVE5_US2_INVITE_LINK_FILE;
+  if (!file) throw new Error("Missing private U-02 Owner invitation");
+  const password = "Synthetic!" + randomBytes(24).toString("base64url");
+  const ownerContext = await browser.newContext({ baseURL: origin, locale: "en-US" });
+  const receptionContext = await browser.newContext({ baseURL: origin, locale: "en-US" });
+  try {
+    const owner = await ownerContext.newPage();
+    const reception = await receptionContext.newPage();
+    clearSourceThrottle();
+    await activate(owner, readFileSync(file, "utf8").trim(), ownerEmail, password);
+    expect((await request<Session>(owner, "/api/session")).data.role).toBe("DOCTOR_OWNER");
+    const staffId = await inviteReceptionist(owner, reception, password);
+    const first = await registerPatient(owner, firstName, "declared");
+    const second = await registerPatient(owner, secondName, "birth");
+    expect(first.id).not.toBe(second.id);
+    const family = await familySearch(owner);
+    expect(family.map(patient => patient.id).sort()).toEqual([first.id, second.id].sort());
+    await choosePatient(owner, second).click();
+    await expect(owner.getByRole("heading", { name: secondName, exact: true })).toBeVisible();
+    await owner.getByRole("link", { name: "Back to patients" }).click();
+    await familySearch(owner);
+    await choosePatient(owner, first).click();
+    await expect(owner.getByRole("heading", { name: firstName, exact: true })).toBeVisible();
+    await expect(owner.getByLabel("Use declared age")).toBeChecked();
+    await expect(owner.getByLabel("Declared age (years)", { exact: true })).toHaveValue(first.declared_age!);
+    await expect(owner.getByLabel("Date of birth", { exact: true })).toHaveCount(0);
+    expect(first.date_of_birth).toBeNull();
+    await conflictProof(owner, reception, first);
+    await lifecycleProof(owner, reception, first, staffId, password);
+    await reception.goto("/patients/" + second.id);
+    await expect(reception.getByRole("heading", { name: secondName, exact: true })).toBeVisible();
+    await expect(reception.getByText("No appointments are recorded for this patient.", { exact: true })).toBeVisible();
+  } finally {
+    await Promise.all([ownerContext.close(), receptionContext.close()]);
+  }
+});

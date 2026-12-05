@@ -101,6 +101,7 @@ REPORT_COUNTS = {
         "recovery": 27,
         "owner-invite": 1,
         "wave5-us1": 1,
+        "wave5-us2": 1,
         "web-adapter": 6,
         "sender-mail-down": 1,
     },
@@ -217,6 +218,7 @@ EXPECTED_IDENTITY_DIGESTS = {
     "compat-us1-source-web": "7f965a08f728299d64ec8ddea08163fba944b38f8745c22125e53e29461380a7",
     "owner-invite": "5dd15213f56ee574c6b17b372cbd34565e12cbb39278fbfcdb4b7b1ee1e573af",
     "wave5-us1": "9f989a331d422d93fe0d1f23b9c3af23bf9fe3b70c6c0527177d56d871f97db9",
+    "wave5-us2": "928f53d34671d8b760fe524e3323bc1027b9f88c31611e58ac31165d588e313c",
 }
 
 

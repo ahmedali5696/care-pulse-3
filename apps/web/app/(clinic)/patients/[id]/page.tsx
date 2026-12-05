@@ -1,0 +1,125 @@
+"use client";
+
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import { useLocale, useTranslations } from "next-intl";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useProtectedSession } from "../../../../components/clinic-shell";
+import { ArchiveAction } from "../../../../components/patients/archive-action";
+import { PatientHistory } from "../../../../components/patients/history";
+import { PatientForm } from "../../../../components/patients/patient-form";
+import type { ReadPatient } from "../../../../components/patients/patient-model";
+import styles from "../../../../components/patients/patients.module.css";
+import { ApiError, apiRequest, type ApiEnvelope } from "../../../../lib/api";
+import { formatCairoDate } from "../../../../lib/format";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function usePatient(id: string) {
+  const { signal: sessionSignal } = useProtectedSession();
+  const request = useRef<AbortController | null>(null);
+  const [patient, setPatient] = useState<ReadPatient | null>(null);
+  const [phase, setPhase] = useState<"loading" | "ready" | "unavailable">("loading");
+
+  const refreshPatient = useCallback(async () => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    const signal = AbortSignal.any([controller.signal, sessionSignal]);
+    try {
+      if (!UUID.test(id)) throw new ApiError(404, "UNAVAILABLE");
+      const { data: fresh } = await apiRequest<ApiEnvelope<ReadPatient>>(`/api/patients/${id}`, { signal });
+      if (fresh.id.toLowerCase() !== id.toLowerCase()) throw new ApiError(404, "UNAVAILABLE");
+      if (signal.aborted) return null;
+      setPatient(fresh);
+      setPhase("ready");
+      return fresh;
+    } catch (error) {
+      if (!signal.aborted) {
+        if (error instanceof ApiError && [401, 403, 404].includes(error.status)) setPatient(null);
+        setPhase("unavailable");
+      }
+      return null;
+    }
+  }, [id, sessionSignal]);
+
+  useEffect(() => {
+    void refreshPatient();
+    return () => request.current?.abort();
+  }, [refreshPatient]);
+
+  function acceptSavedPatient(saved: ReadPatient) {
+    if (sessionSignal.aborted || saved.id.toLowerCase() !== id.toLowerCase()) return;
+    request.current?.abort();
+    setPatient(previous => previous && (saved.demographic_revision < previous.demographic_revision || saved.lifecycle_revision < previous.lifecycle_revision) ? previous : saved);
+    setPhase("ready");
+    void refreshPatient();
+  }
+
+  return { patient, phase, refreshPatient, acceptSavedPatient };
+}
+
+function PatientIdentity({ patient }: { patient: ReadPatient }) {
+  const t = useTranslations("patientDetail");
+  const locale = useLocale();
+  return <section className={styles.panel} aria-labelledby="patient-identity">
+    <div className={styles.heading}>
+      <h2 id="patient-identity"><bdi>{patient.name_parts.join(" ")}</bdi></h2>
+      <span className={styles.status}>{t(patient.archived ? "archived" : "active")}</span>
+    </div>
+    <dl className={styles.details}>
+      <div className={styles.full}><dt>{t("id")}</dt><dd className={styles.numeric}><bdi>{patient.id}</bdi></dd></div>
+      <div><dt>{t("phoneRaw")}</dt><dd className={styles.numeric}><bdi>{patient.phone_raw ?? t("notRecorded")}</bdi></dd></div>
+      <div><dt>{t("phoneNormalized")}</dt><dd className={styles.numeric}><bdi>{patient.phone_normalized ?? t("notRecorded")}</bdi></dd></div>
+      <div><dt>{t("dateOfBirth")}</dt><dd>{patient.date_of_birth ? <time dateTime={patient.date_of_birth}>{formatCairoDate(patient.date_of_birth, locale)}</time> : t("notRecorded")}</dd></div>
+      {patient.date_of_birth === null && <>
+        <div><dt>{t("declaredAge")}</dt><dd className={styles.numeric}><bdi>{patient.declared_age ?? t("notRecorded")}</bdi></dd></div>
+        <div><dt>{t("ageReferenceDate")}</dt><dd>{patient.age_reference_date ? <time dateTime={patient.age_reference_date}>{formatCairoDate(patient.age_reference_date, locale)}</time> : t("notRecorded")}</dd></div>
+      </>}
+    </dl>
+  </section>;
+}
+
+function ReadOnlyIntake({ patient }: { patient: ReadPatient }) {
+  const t = useTranslations("patientDetail");
+  const intake = ["preliminary_medical_history", "chronic_illnesses", "drug_allergies", "food_allergies", "prior_examination_notes", "preliminary_test_information"] as const;
+  return <section className={styles.section} aria-labelledby="patient-intake">
+    <h2 id="patient-intake">{t("intake")}</h2>
+    <p className={styles.status}>{t("readOnlyArchived")}</p>
+    <dl className={styles.details}>
+      {intake.map(field => <div key={field}><dt>{t(field)}</dt><dd dir="auto">{patient[field] || t("notRecorded")}</dd></div>)}
+    </dl>
+  </section>;
+}
+
+function PatientDetail({ id }: { id: string }) {
+  const t = useTranslations("patientDetail");
+  const { session } = useProtectedSession();
+  const { patient, phase, refreshPatient, acceptSavedPatient } = usePatient(id);
+  return <div className={styles.page}>
+    <header className={styles.heading}>
+      <div><h1>{t("title")}</h1><p className={styles.intro}>{t("intro")}</p></div>
+      <Link href="/patients" prefetch={false} className="button-secondary">{t("back")}</Link>
+    </header>
+    {phase === "loading" && <p role="status" className={styles.status}>{t("loading")}</p>}
+    {phase === "unavailable" && <div className={styles.error} role="alert">
+      <p>{t("unavailable")}</p>
+      <button type="button" className="button-secondary" onClick={() => void refreshPatient()}>{t("retry")}</button>
+    </div>}
+    {patient && <div hidden={phase !== "ready"}>
+      <div className={styles.page}>
+        <PatientIdentity patient={patient} />
+        {patient.archived && session.role !== "DOCTOR_OWNER"
+          ? <ReadOnlyIntake patient={patient} />
+          : <PatientForm patient={patient} onSaved={acceptSavedPatient} onRefresh={refreshPatient} />}
+        <ArchiveAction patient={patient} onSaved={acceptSavedPatient} onRefresh={refreshPatient} />
+        <PatientHistory key={`${patient.id}:${patient.lifecycle_revision}`} patientId={patient.id} />
+      </div>
+    </div>}
+  </div>;
+}
+
+export default function PatientDetailPage() {
+  const { id } = useParams<{ id: string }>();
+  return <PatientDetail key={id} id={id} />;
+}

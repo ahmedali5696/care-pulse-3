@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { LayoutGrid, CalendarCheck, LogOut, ArrowRight } from "lucide-react";
+import { LayoutGrid, CalendarCheck, LogOut, ArrowRight, Users } from "lucide-react";
 import { apiRequest, ApiError, getSession, SESSION_LOST, type Session } from "../lib/api";
 import { LocaleSwitcher } from "./locale-switcher";
 import styles from "./clinic-shell.module.css";
@@ -170,8 +170,8 @@ function ClinicNavigation({ pathname }: { pathname: string }) {
   const t = useTranslations("shell");
   return <nav className={styles.nav} aria-label={t("navigation")}>
     <div className={styles.navLabel}>{t("workspace")}</div>
-    {([{ href: "/", key: "workspace", Icon: LayoutGrid }, { href: "/reconciliation", key: "reconciliation", Icon: CalendarCheck }] as const).map(({ href, key, Icon }) => (
-      <Link key={href} href={href} prefetch={false} className={`${styles.navLink} ${pathname === href ? styles.active : ""}`} aria-current={pathname === href ? "page" : undefined}>
+    {([{ href: "/", key: "workspace", Icon: LayoutGrid }, { href: "/patients", key: "patients", Icon: Users }, { href: "/reconciliation", key: "reconciliation", Icon: CalendarCheck }] as const).map(({ href, key, Icon }) => (
+      <Link key={href} href={href} prefetch={false} className={`${styles.navLink} ${pathname === href || (href !== "/" && pathname.startsWith(href + "/")) ? styles.active : ""}`} aria-current={pathname === href || (href !== "/" && pathname.startsWith(href + "/")) ? "page" : undefined}>
         <Icon size={20} aria-hidden="true" />{t(key)}
       </Link>
     ))}
@@ -183,7 +183,7 @@ export function ClinicShell({ initialSession, children }: { initialSession: Sess
   const pathname = usePathname();
   const { session, phase, signal, shell, revalidate, signOut } = useLiveSession(initialSession);
   const role = t(roleKey(session));
-  const location = t(pathname === "/reconciliation" ? "reconciliation" : "workspace");
+  const location = t(pathname === "/reconciliation" ? "reconciliation" : pathname === "/patients" || pathname.startsWith("/patients/") ? "patients" : "workspace");
   const cleared = phase === "lost" || phase === "signingOut" || phase === "logoutFailed" || !sameAuthority(session, initialSession);
   return <>
     {!cleared && <div ref={shell} className={styles.shell} hidden={phase !== "ready"}>
@@ -221,6 +221,12 @@ export function ClinicWorkspace() {
     <p className={styles.intro}>{t("workspaceDescription")}</p>
     <section aria-labelledby="operations-title">
       <h2 id="operations-title">{t("operations")}</h2>
+      <div className={styles.operationRow}>
+        <div className={styles.operationCopy}>
+          <h3>{t("patients")}</h3><p>{t("patientsDescription")}</p>
+        </div>
+        <Link href="/patients" prefetch={false} className={`button-primary ${styles.action}`}>{t("openPatients")} <ArrowRight size={19} aria-hidden="true" /></Link>
+      </div>
       <div className={styles.operationRow}>
         <div className={styles.operationCopy}>
           <h3>{t("reconciliation")}</h3><p>{t("reconciliationDescription")}</p>

@@ -71,6 +71,7 @@
   padding: 1.75rem;
 }
 .operationCopy h3 { font-size: 1.5rem; margin-block-end: .5rem; }
+.operationRow + .operationRow { margin-block-start: 1rem; }
 .operationCopy p { color: var(--color-muted); max-inline-size: 50ch; }
 .action { flex: 0 0 auto; }
 :global([dir="rtl"]) .action svg { transform: scaleX(-1); }

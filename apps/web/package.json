@@ -9,7 +9,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test:owner-invite": "playwright test --config playwright.config.ts owner-invite.spec.ts",
-    "test:wave5-us1": "playwright test --config playwright.config.ts wave5-us1.spec.ts"
+    "test:wave5-us1": "playwright test --config playwright.config.ts wave5-us1.spec.ts",
+    "test:wave5-us2": "playwright test --config playwright.config.ts wave5-us2.spec.ts"
   },
   "dependencies": {
     "better-auth": "1.7.12",
