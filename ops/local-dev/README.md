@@ -111,10 +111,12 @@ $revision = '<full reviewed commit SHA>'
 Refresh stops the services and leaves them stopped, replaces the entire source
 and generated dependency/build tree, and preserves synthetic database, mail
 and secrets only when the database source directory, Alembic configuration,
-initialization config and active synthetic policy are unchanged. A root-only
-compatibility receipt binds these inputs to initialized state. Existing
-pre-refresh state is adopted once if its previous inputs match. This is a conservative local guard,
-not a database compatibility test. When these inputs change, explicitly
+migration startup, local initialization/service/toolchain scripts, Python
+dependency lock, provisioning code and its shared initialization dependencies,
+and active synthetic policy are unchanged. A root-only compatibility receipt
+binds these inputs to initialized state. Older or missing receipts require
+an explicit reset; they are not silently upgraded. This is a conservative
+local guard, not a database compatibility test. When these inputs change, explicitly
 reset (losing synthetic state), refresh, initialize and start. No implicit
 reset, migration of existing data, source hot reload, or automatic rollback
 is provided. If a build fails, start/verify refuse the incomplete runtime;

@@ -17,8 +17,18 @@ build_manifest() {
 }
 
 compatibility_manifest() (
-  cd "$1"
-  { find db -type f -print0; printf '%s\0' alembic.ini ops/local-dev/config.sh tests/fixtures/foundation-policy.json; } |
+  cd "$1" || return 1
+  {
+    find db apps/api/carepulse/provisioning -type f -print0 || return 1
+    printf '%s\0' alembic.ini requirements.lock ops/migration_startup.py \
+      ops/local-dev/{local-dev,config,services,install-toolchain}.sh \
+      tests/fixtures/foundation-policy.json \
+      apps/api/carepulse/{__init__,config,db}.py \
+      apps/api/carepulse/compat/{__init__,admission}.py \
+      apps/api/carepulse/identity/{__init__,authorization,contracts,receipts,runtime_identity,signing}.py \
+      apps/api/carepulse/notifications/{__init__,delivery_material}.py \
+      apps/api/carepulse/files/{__init__,crypto,tables}.py
+  } |
     LC_ALL=C sort -z | xargs -0 sha256sum
 )
 
@@ -44,19 +54,8 @@ check_preserved_state() {
   [[ -e "$state" ]] || return 0
   require_initialized
   compatibility_manifest "$candidate" > "$stage/compatibility.sha256"
-  if [[ -f "$state/compatibility.sha256" ]]; then
-    cmp -s "$state/compatibility.sha256" "$stage/compatibility.sha256" ||
-      die 'Database or initialization inputs changed; explicitly reset synthetic state before refresh.'
-  else
-    # Adopt the existing pre-refresh synthetic profile only if its inputs still match.
-    if [[ -f "$provenance/source.sha256" ]]; then
-      (cd "$runtime"; sha256sum --check --quiet "$provenance/source.sha256") ||
-        die 'Previous source integrity failed; reset explicitly.'
-    fi
-    [[ -d "$runtime/db" ]] &&
-      compatibility_manifest "$runtime" | cmp -s "$stage/compatibility.sha256" - ||
-      die 'Cannot establish compatibility of existing state; reset explicitly.'
-  fi
+  cmp -s "$state/compatibility.sha256" "$stage/compatibility.sha256" ||
+    die 'Database or initialization inputs changed or receipt missing; explicitly reset synthetic state before refresh.'
   for service in web api worker sender operator migration; do
     cmp -s "$state/secrets/$service/active-policy.json" "$candidate/tests/fixtures/foundation-policy.json" ||
       die 'Synthetic policy changed; explicitly reset state before refresh.'
