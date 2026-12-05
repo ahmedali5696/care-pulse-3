@@ -275,3 +275,235 @@ Single approved replacement Codespace created from the synchronized branch, then
 Reused ten previously inspected English PNGs. Added ten actual Arabic public-screen PNGs using installed Playwright screenshot CLI with `--lang ar-EG` and selectors requiring the Arabic document and ready form or error alert. Inspected every new PNG: login at 1440×900, 1024×768, 390×844 and 1366×768; recovery, missing invitation proof, missing reset proof at 1440×900 and 390×844 each. All 20 PNGs verified readable with expected dimensions in ignored `.impeccable/review/` storage. Arabic screenshots show mirrored header/labels, readable type, no obvious clipping of the reviewed controls, and visible focus/error treatment; this is partial rendered evidence, not a whole-U-01 accessibility or finish verdict. Existing hosted functional acceptance remains applicable to the unchanged executable. The user-owned manual step explicitly identifies the new remote invitation file `~/.carepulse-u01-review/invite-link` and tells the user to open its URL in the review browser, leave the activation form blank and unsubmitted, and mark Done without sharing the proof. Valid-proof forms and actual authenticated workspace/reconciliation captures, independent finish review, built-token refresh and scoped teardown remain required; do not mark T003 complete or claim teardown from this checkpoint.
 
 Manual invitation opening succeeded; actual blank Arabic valid-proof form inspected at 1440×900, 1024×768, 390×844 with `lang=ar`, `dir=rtl`, clean URL, enabled form and no horizontal document overflow. The browser's standard screenshot response returns PNG image content when no filename is specified; saved only those explicitly returned synthetic pixels through approved workspace writes, verified exact image dimensions and removed the temporary encoding files. No direct access to the plugin's restricted filesystem or storage-state export. Security incident: a later browser snapshot unexpectedly included a duplicate tab's unconsumed synthetic invitation fragment in its tool result. Closed the duplicate tab and stopped using the affected link immediately; did not reproduce the proof. Actual restricted operator atomic reissue succeeded, revoking the old proof and creating a different issued invitation. Recreated only the isolated Mailpit container to remove old synthetic mail, confirmed actual restricted sender `SENT`, and used the existing fixture's private-file output with mode 0600 for the replacement link. No application security control, authorization or policy changes; no real clinic data or production credentials involved. User informed and given exact same-tab replacement navigation instructions; avoid all-tab metadata during proof navigation. Do not characterize this session as having zero proof exposure. New invitation interaction remains pending at this checkpoint.
+
+### T003 resumed private review — 2026-12-05 (partial evidence)
+
+The December 4 replacement entered idle shutdown during the pending invitation action. Resumed that same resource, restarted its existing isolated containers and restored the loopback-only tunnel; readiness passed. The human replacement invitation step was subsequently skipped. The scoped budget guard logged deletion at 15:21:33 UTC on December 4, before its hard limit; on December 5 the account-wide Codespace inventory was empty and there was no local port-3000 listener. Normal in-guest teardown of the December 4 resource was not observed. All 23 retained PNGs were decoded and dimension-checked again; the historical valid Arabic desktop invitation capture retains SHA-256 `625265fca828dfc36cf303efacfd9b09b7c9f8e9df6dbeae9dac02c083384105`.
+
+PO explicitly authorized one further temporary private Codespace, subject to the same new one-hour active cap and included-usage/no-paid-overage gate. Fresh authenticated GitHub Free billing overview and SKU-grouped December 1–31 dashboard showed 1.42 hours of two-core Codespaces compute (2.84 core-hours), 0.01 GB-month storage, approximately $0.25 compute gross/discounted, and $0 billed. The existing monthly Free allowance is 120 core-hours and 15 GB-month. No billing settings or token scopes changed. Verified clean synchronized HEAD `8588113b9983e8b04360e59495f3e5c6aab37906` differs from the accepted executable only in this evidence document. Verified machine capacity, empty account inventory and vacant local port before provisioning.
+
+One approved private `basicLinux32gb` resource created: `carepulse-u01-private-review-7pvpg7pqgxpf6jw`, 2 cores/8 GB/32 GB, 10-minute idle, 60-minute retention. Conservative start 12:20:31 UTC, guard deletion from 13:13:31 UTC, hard deadline 13:20:31 UTC. Guard verified running. Detached exact `a123bc3f270b3c81530d65185660397a6e72221f` after fetching Git objects; verified clean checkout, amd64, Compose v5.6.1, empty initial containers/volumes. Existing ignored bootstrap and cleanup scripts transferred with matching SHA-256 and remote syntax checks. Actual bootstrap passed reviewed topology, PostgreSQL 17.11, migration startup, exact migrated schema and synthetic F-01 identity, Node 24.22.1/Python 3.13.16, Web/API/DB/Mailpit readiness, restricted operator and fresh private invitation delivery. Established explicit authenticated SSH forwarding, verified single local `127.0.0.1:3000` listener and `{"status":"ready"}`. The browser opened the real login page in its existing tab. Pending human step opens the fresh invitation privately in that tab and leaves its blank form; no new proof was printed to agent output. Reused prior captures and hosted Full acceptance; no executable changes or new CI run. Rendered acceptance, independent finish disposition, final built-token documentation and this resource's teardown remain outstanding.
+
+#### Proof lifecycle security correction (2026-12-05; supersedes the executable acceptance above)
+
+The initial Arabic invitation was clean and enabled after hydration, but the actual locale refresh restored its synthetic bearer fragment in the browser URL and tool metadata. Immediately revoked that invitation using the restricted operator, observed `REVOKED` revision 1, removed its private link and recreated only the isolated Mailpit container. No actual reset credential was exposed; a non-secret reset marker reproduced URL restoration and retention in serialized history state. No real data or production credential involved. Installed Next 15.5.28 source confirms initial canonical URL and active-page tree refresh marker derive from location including the fragment; passing existing internal history state bypasses router synchronization. Merely calling `router.replace` does not guarantee absence from the retained tree. The independent source review confirmed the cause and the strengthened bootstrap approach. Do not characterize this review as zero exposure.
+
+Executable `1c7df5f82905da930806ba0c5921740e16fb7a7c` (`fix(auth): scrub invitation and reset proofs before router startup`) modifies only root layout, shared proof bootstrap/hook and existing U-01 E2E spec. Exact-path `beforeInteractive` script strips URL before Next initializes, rejects query-bearing delivery, exposes only a one-use closure-backed memory handoff after successful scrub, and erases it on consumption/pagehide. Existing parsers and wire contracts remain unchanged. Hook invalidates proof and removes actionable form on pagehide; late same-document fragments are rejected and scrubbed/reloaded, not treated as new deliveries. To open a fresh link on the same path, navigate away or use a fresh document; do not assume it replaces a previous in-memory proof. No storage, secret output, dependency, backend, migration, policy or privilege changes. Focused regression retains the existing two E2E identities and adds direct non-secret malformed fragment/locale/history/late-hash tests, deliberately nonexistent format-valid marker pagehide and actual navigation/back invalidation, and real-delivery invite/reset locale/input-retention and submission checks. Navigation/back does not establish actual BFCache use. Independent source review found no blocking defect in the candidate; actual execution required. Local Node 24.22.1/pnpm 10.34.7 typecheck, lint, production build and two-test collection passed; final test-only refinement uses the browser load event to verify late-fragment reload. Initial unpinned local shell Node 24.18.0 was rejected by the engine gate, not bypassed. `git diff --check` passed.
+
+Exact-SHA [Full Foundation #47522722631 attempt 1](https://github.com/ahmedali5696/care-pulse-3/actions/runs/47522722631/attempts/1) dispatched 13:01:23 UTC, in progress at checkpoint. Common checks passed (109s, 1251 Python and 11 Web); Historical and Compatibility completed successfully, remaining lanes/gate not yet verified. Inventory unchanged 1773 mandatory cases/101 reports, manifest `5ad2dd481c7821a4b2a003439c32edbeb2b99da4a4dad0e1737608314c0e14b5`; prior a123bc3 Full is historical, not current acceptance.
+
+Resumed the already approved Dec 5 Codespace after idle shutdown, restarted its existing isolated services, fetched and detached exact `1c7df5f82905da930806ba0c5921740e16fb7a7c`, rebuilt/recreated only Web and confirmed actual readiness. No new resource or budget extension. A replacement request with revoked prior ID was correctly denied by the existing ISSUED-only reissue contract; used supported new issuance after revoke (no prior ID, same synthetic recipient, expected revision zero). First delivery returned generic unavailable; read-only synthetic metadata showed READY/0 attempts/no handoff, sender preflight passed; exact committed job delivery subsequently confirmed by the restricted Mailpit extractor, with private link mode 0600. No ambiguous retry or access-policy alteration. Restored scoped loopback tunnel, health ready. Actual corrected browser exercised direct non-secret fragments on invite and reset and switched Arabic→English→Arabic: all six observations clean URL, serialized history marker absent, no actionable form, correct locale. English login is ready for the next private user invitation step `ur_lh99vme0sekb`; do not infer success until action verified. No new actual bearer shared. Native finish and authenticated/reset renders remain unverified; guard deadline unchanged.
+
+At 13:15:23 UTC on Dec 5, following the user's connection-refused screenshot, the budget guard reported scoped Codespace deletion, account Codespace inventory was empty and no local port-3000 listener remained. The pending invitation action cannot complete in that environment; normal in-guest teardown was not observed. No further provisioning authorized. Full #47522722631 remained in progress at the exact candidate SHA, with common, Historical and Compatibility jobs successful. T003 stays unchecked; rendered review and final acceptance are not inferred from these partial results.
+
+### T003 corrected hosted functional acceptance - 2026-12-05 (rendered gate remains open)
+
+The previous executable's Full #47184211323 is historical comparison evidence, not acceptance of the corrected proof lifecycle. Exact executable `1c7df5f82905da930806ba0c5921740e16fb7a7c`, [Full Foundation #47522722631 attempt 1](https://github.com/ahmedali5696/care-pulse-3/actions/runs/47522722631/attempts/1), `workflow_dispatch` on `feature/wave-5-frontend-and-e2e`, completed **success** on all seven jobs, with 1,773/1,773 mandatory integration cases across 101 reports and zero mandatory failures/skips. Actual [aggregate job 145688365519](https://github.com/ahmedali5696/care-pulse-3/actions/runs/47522722631/job/145688365519) emitted `FOUNDATION_FULL_ACCEPTED sha=1c7df5f82905da930806ba0c5921740e16fb7a7c run=47522722631 attempt=1` at 13:22:43.678 UTC. The read-only receipt reviewer observed the hosted run to near-terminal; a transient monitoring connection failure was resolved by independent terminal status, job log and artifact API requests. No CI retry or dispatch by that reviewer; all evidence is from attempt 1.
+
+#### Exact receipts and provenance
+
+The independent reviewer downloaded each of the five raw sanitized ZIPs, verified its byte size and SHA-256 against GitHub artifact metadata, exact single expected receipt filename and ZIP CRC, and ran the existing strict JSON reader, exact context/receipt comparison, `ops.foundation_inventory.validate_evidence` and `ops.foundation_acceptance.aggregate` on the exact checkout. All five lanes had schema 3, execution/tests PASS, skipped 0, disjoint mandatory report sets, exact case identity digests and `verified-scoped-teardown`. The aggregate validated all 101 reports and exact checkout SHA. Temporary extracted sanitized receipts were removed automatically; no private JUnit contents or secret material exported. The hosted aggregate independently downloaded five artifacts with digest-mismatch configured as error and logged matching SHA-256s.
+
+Manifest `5ad2dd481c7821a4b2a003439c32edbeb2b99da4a4dad0e1737608314c0e14b5` and all 101 existing report identities are unchanged from the prior Full. All Ordinary lanes attest `0086_b27_preflight_discovery`; Historical attests immutable source `6cf2973c07f6e0ef2d8040d1eb3c235fd1598df7` / `0040_t173_numeric_money`; Compatibility attests that same source through `0046_f01_audit_integrity`. No schema, receipt inventory or backend authorization change.
+
+| Lane | Cases/reports | Artifact ID | Bytes | Raw ZIP SHA-256 |
+| --- | ---: | ---: | ---: | --- |
+| Core | 520/16 | 15935010238 | 1476 | `a9d16cd8872a7561e7d0cb52493f34483c50b2909064d080b39286aec8307fba` |
+| Clinical | 373/30 | 15935125473 | 2165 | `0fa0d515197fc7c73cfd5cb750496fc9d3489b4f68a24334b7a77f654fef3ef0` |
+| Stack | 662/48 | 15935041190 | 2733 | `c290bf679716b8fd96a2d83c95d04b3b3ee1b257689bf5016598e6f35819d53c` |
+| Historical | 163/1 | 15934015640 | 732 | `3cb0b4a213cffcc79e31a7bfda7af5780619d9592b70b1af4be38d72310fa81a` |
+| Compatibility | 55/6 | 15933329709 | 1017 | `546dd2f7fca1f34e8c1dd2799b2c38fa99a8bf0e821510540b6eb709bcdacdb4` |
+
+Actual Stack log: predecessor `owner-invite` 1/1 in 3.2s, unchanged identity `5dd15213f56ee574c6b17b372cbd34565e12cbb39278fbfcdb4b7b1ee1e573af`; corrected `wave5-us1` Chromium 1/1 in 10.1s at 13:19:16-13:19:25 UTC, unchanged identity `9f989a331d422d93fe0d1f23b9c3af23bf9fe3b70c6c0527177d56d871f97db9`. The actual case is `localized authentication preserves intent and enforces live session authority`; controller marker `PASS visible U-01 authentication, localization and live authority` and exact Stack seal observed. The expanded single case verifies direct malformed non-secret fragments on both routes, URL/history/locale checks, late same-document rejection/reload, nonexistent format-valid marker pagehide and navigation/back invalidation, real delivered invitation and reset with locale/input preservation and successful submissions, and predecessor live authority/replay/expiry/session checks. Actual navigation/back is not proof that BFCache was used. The prior rendered-review incident remains disclosed; this is not a universal proof of secret absence or native rendered acceptance.
+
+#### Hosted timings and comparison
+
+All timestamps below are UTC on December 5, 2026; wall times are actual job metadata. Prior comparison is the recorded exact December 3 Full #47184211323 (same 101-report inventory). Report sums are actual pytest summaries, excluding browser/TAP unless specifically stated, not continuous wall-clock intervals.
+
+| Job | Job ID | UTC start-end | Wall seconds | Prior wall seconds | Delta seconds | Summed pytest seconds (current / prior) |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| Common | 145682403895 | 13:01:26-13:03:15 | 109 | 110 | -1 | 40.35 / 33.56 |
+| Core | 145682922482 | 13:03:18-13:17:24 | 846 | 848 | -2 | 759.94 / 756.73 |
+| Clinical | 145682922545 | 13:03:18-13:22:34 | 1156 | 1029 | +127 | 1042.78 / 899.66 |
+| Stack | 145682922473 | 13:03:18-13:20:35 | 1037 | 1193 | -156 | 620.94 / 720.53 |
+| Historical | 145682922530 | 13:03:18-13:06:35 | 197 | 176 | +21 | 99.65 / 76.61 |
+| Compatibility | 145682922436 | 13:03:18-13:07:27 | 249 | 335 | -86 | 133.00 / 183.77 |
+| Aggregate | 145688365519 | 13:22:38-13:22:46 | 8 | 9 | -1 | - |
+
+Workflow 13:01:23-13:22:47 UTC = 1284s (21m24s), versus prior 1327s (-43s); summed job wall seconds 3602 versus 3700 (-98s), equivalent to unrounded runner-minutes `3602/60` versus `3700/60`, not billing evidence. Critical path moved from Stack to Clinical. Common pinned inputs/strict peers/quality/import/build passed: 1251 Python tests in 40.35s and 11 Web TAP tests (4+7), zero skips/failures, production compilation 6.9s. Stack combined report time (pytest + TAP + both Chromium reports) 634.859112609s versus prior 733.022151029s. Compatibility combined report time 133.173561818s. Browser `owner-invite` +2.0s and `wave5-us1` -0.5s versus prior. These are observed run-to-run differences with unchanged inventory, not an isolated performance attribution or an invented regression threshold; individual prior suite durations are not all recorded in the prior quickstart section.
+
+#### All 101 mandatory report timings
+
+Durations are from the actual same-attempt completed job logs (pytest seconds, TAP milliseconds converted to seconds, Chromium elapsed seconds). Each count is the strict verified receipt inventory; intentional deselections are not mandatory skips. This inventory includes the two unchanged browser reports.
+
+| Lane | Report | Cases | Seconds |
+| --- | --- | ---: | ---: |
+| ordinary-db-core | `f01` | 68 | 87.09 |
+| ordinary-db-core | `d08` | 322 | 65.16 |
+| ordinary-db-core | `w3_receipt_boundary` | 4 | 11.85 |
+| ordinary-db-core | `w3_checkin` | 8 | 85.15 |
+| ordinary-db-core | `w3_checkin_races` | 12 | 27.72 |
+| ordinary-db-core | `w3_intake` | 10 | 31 |
+| ordinary-db-core | `w3_intake_races` | 15 | 21.95 |
+| ordinary-db-core | `w3_admission_controls` | 2 | 4.39 |
+| ordinary-db-core | `w3_admission_confirmations` | 8 | 74.79 |
+| ordinary-db-core | `w3_admission` | 19 | 50.53 |
+| ordinary-db-core | `w3_admission_races` | 20 | 162.56 |
+| ordinary-db-core | `w3_queue_policy` | 11 | 15.45 |
+| ordinary-db-core | `w3_placement_races` | 4 | 9.61 |
+| ordinary-db-core | `w4_db_security` | 2 | 31.72 |
+| ordinary-db-core | `w4_db_lock_order` | 12 | 8.61 |
+| ordinary-db-core | `w4_metrics` | 3 | 72.36 |
+| ordinary-db-clinical | `w3_boundary_security` | 4 | 72.02 |
+| ordinary-db-clinical | `w3_queue_scope` | 3 | 27.73 |
+| ordinary-db-clinical | `w3_visits` | 11 | 24.05 |
+| ordinary-db-clinical | `w3_visit_races` | 10 | 29.34 |
+| ordinary-db-clinical | `w3_cancel_replace` | 6 | 16.74 |
+| ordinary-db-clinical | `w3_cancel_replace_races` | 14 | 32.94 |
+| ordinary-db-clinical | `w3_reschedule` | 17 | 37.46 |
+| ordinary-db-clinical | `w3_reschedule_races` | 30 | 71.56 |
+| ordinary-db-clinical | `w3_bulk` | 20 | 58.96 |
+| ordinary-db-clinical | `w3_bulk_races` | 21 | 78.17 |
+| ordinary-db-clinical | `w3_reconciliation` | 8 | 10.88 |
+| ordinary-db-clinical | `w3_day_review` | 6 | 9.12 |
+| ordinary-db-clinical | `w3_cutoff_races` | 10 | 10.47 |
+| ordinary-db-clinical | `w3_migration` | 1 | 4.84 |
+| ordinary-db-clinical | `w3_operation_boundaries` | 4 | 24.56 |
+| ordinary-db-clinical | `w4_preflight_cleanup` | 10 | 70.62 |
+| ordinary-db-clinical | `w4_backend_interactions` | 15 | 70.79 |
+| ordinary-db-clinical | `w4_backend_security` | 6 | 7.15 |
+| ordinary-db-clinical | `w4_staff_acceptance` | 7 | 17.78 |
+| ordinary-db-clinical | `w4_file_persistence` | 6 | 10.01 |
+| ordinary-db-clinical | `w4_file_migration` | 2 | 10.33 |
+| ordinary-db-clinical | `w4_file_races` | 31 | 43.26 |
+| ordinary-db-clinical | `w4_exports` | 13 | 63.69 |
+| ordinary-db-clinical | `w4_export_races` | 49 | 92.67 |
+| ordinary-db-clinical | `w4_notifications` | 12 | 23.77 |
+| ordinary-db-clinical | `w4_notification_races` | 16 | 28.44 |
+| ordinary-db-clinical | `w4_worker_races` | 7 | 17.26 |
+| ordinary-db-clinical | `w4_db_migrations` | 5 | 14.71 |
+| ordinary-db-clinical | `w4_db_invariants` | 8 | 22.99 |
+| ordinary-db-clinical | `w4_push_persistence` | 21 | 40.47 |
+| ordinary-stack | `d06` | 19 | 3.03 |
+| ordinary-stack | `b06` | 61 | 10.75 |
+| ordinary-stack | `b07` | 71 | 22.35 |
+| ordinary-stack | `b08` | 34 | 10.94 |
+| ordinary-stack | `b09` | 77 | 72.77 |
+| ordinary-stack | `b10` | 143 | 145.7 |
+| ordinary-stack | `d11` | 4 | 3 |
+| ordinary-stack | `b05-backend` | 35 | 27.25 |
+| ordinary-stack | `topology-seed` | 3 | 0.13 |
+| ordinary-stack | `topology-verify` | 3 | 0.69 |
+| ordinary-stack | `secrets` | 41 | 29.99 |
+| ordinary-stack | `health-1` | 3 | 5.97 |
+| ordinary-stack | `health-2` | 1 | 0.63 |
+| ordinary-stack | `health-3` | 1 | 0.64 |
+| ordinary-stack | `health-4` | 1 | 0.63 |
+| ordinary-stack | `health-5` | 1 | 0.73 |
+| ordinary-stack | `health-6` | 1 | 0.88 |
+| ordinary-stack | `health-7` | 1 | 1.15 |
+| ordinary-stack | `auth-mail` | 19 | 0.28 |
+| ordinary-stack | `sessions` | 43 | 34.28 |
+| ordinary-stack | `b05-invited` | 2 | 7.04 |
+| ordinary-stack | `w3_bff` | 4 | 13.65 |
+| ordinary-stack | `w3_visit_bff` | 1 | 4.26 |
+| ordinary-stack | `w3_cancel_replace_bff` | 1 | 4.25 |
+| ordinary-stack | `w3_reschedule_bff` | 1 | 4.45 |
+| ordinary-stack | `w3_reconciliation_bff` | 3 | 5.73 |
+| ordinary-stack | `w4_files_bff` | 8 | 24.52 |
+| ordinary-stack | `w4_exports_bff` | 3 | 15.15 |
+| ordinary-stack | `w4_contracts_bff` | 6 | 8.12 |
+| ordinary-stack | `w4_events_bff` | 4 | 8.41 |
+| ordinary-stack | `w4_events_backpressure` | 7 | 25.42 |
+| ordinary-stack | `w4_events_reset` | 1 | 4.41 |
+| ordinary-stack | `w4_push` | 3 | 8.51 |
+| ordinary-stack | `w4_metrics_bff` | 3 | 35.83 |
+| ordinary-stack | `w4_metrics_missing_bound` | 1 | 6.67 |
+| ordinary-stack | `w4_files_transport_loss` | 1 | 4.47 |
+| ordinary-stack | `w4_files_scanner_outage` | 1 | 3.29 |
+| ordinary-stack | `w4_files_policy_mismatch` | 1 | 2.72 |
+| ordinary-stack | `web-ingress` | 3 | 0.343221653 |
+| ordinary-stack | `sender` | 4 | 2.37 |
+| ordinary-stack | `recovery` | 27 | 14.98 |
+| ordinary-stack | `owner-invite` | 1 | 3.2 |
+| ordinary-stack | `web-adapter` | 6 | 0.275890956 |
+| ordinary-stack | `wave5-us1` | 1 | 10.1 |
+| ordinary-stack | `sender-mail-down` | 1 | 0.68 |
+| ordinary-stack | `health-8` | 1 | 0.68 |
+| ordinary-stack | `w4_worker_compose` | 1 | 18.94 |
+| ordinary-stack | `w4_worker` | 4 | 24.6 |
+| historical | `historical` | 163 | 99.65 |
+| compat | `compat-us1` | 25 | 7.19 |
+| compat | `compat-us1-web` | 9 | 0.123118201 |
+| compat | `compat-us1-source-web` | 2 | 0.050443617 |
+| compat | `compat-us1-source-web-runtime` | 1 | 0.67 |
+| compat | `compat-us2` | 8 | 10.76 |
+| compat | `compat-us3` | 10 | 114.38 |
+
+#### Remaining scope and cleanup boundary
+
+The separate December 5 private review resource disposition remains exactly as recorded above: budget guard reported scoped deletion at 13:15:23 UTC, account inventory empty and no local port-3000 listener, with normal in-guest teardown not observed. The pending invitation action could not complete in that environment. Hosted receipt teardown is not evidence of private resource in-guest teardown. No new resource, private capture, credential extraction, provision, dispatch, billing change or further resource authorization is claimed by this append.
+
+Trace remains U-01 W5-FR-001-005, FR-070/071/084-089, BR-031/035/036, AC-13/21/22/40. Corrected exact-SHA hosted functional acceptance is now verified. Native independent finish disposition, remaining authenticated/valid-proof render evidence and final built-token documentation are separate and remain outstanding as recorded above. **T003 remains unchecked; U-01 remains open.** No T004 work, Issue mutation, commit, merge, deploy or release.
+
+### 2026-12-05 — corrected-SHA private rendered review and teardown (OPEN)
+
+Executable unchanged: 1c7df5f82905da930806ba0c5921740e16fb7a7c. Full Foundation 47522722631 attempt 1 accepted (1773 mandatory cases / 101 reports, zero mandatory skips); no additional dispatch or executable modification in this checkpoint. Historical optional B-04 incompatibility remains separately disclosed. Functional acceptance does not waive the native rendered gate.
+
+#### Actual browser observations
+
+- The already-authorized replacement private Codespace was available. An interrupted local tunnel was re-established to this same resource, with loopback-only forwarding and actual readiness. No additional resource was provisioned.
+- Corrected English valid-invitation form captured in four actual dimensions. Corrected Arabic valid form observed live with clean URL/history and blank enabled form; activation confirmed through the actual UI. Saving the Arabic confirmation image was interrupted; no current Arabic valid-form or confirmation PNG is claimed. Historical Arabic valid-form images precede the correction.
+- At approximately 14:04 UTC, the actual manually authenticated Arabic Owner Workspace returned live session HTTP 200. Route /, RTL, Doctor/Owner role and only the existing Workspace and reconciliation destinations; correct active destination. No document horizontal overflow at 1310 x 633. Both locales inspected; no mock session or fabricated role state.
+- Actual protected reconciliation in both locales loaded the synthetic service date 2026-12-04, showing not reviewed, zero open appointments and disabled pagination; date and loaded empty state retained across locale switch. No clinical record creation or review mutation. Date and recovery email input used native DOM value setters with input/change events because browser fill did not support those input types; actual UI buttons were clicked. This is not keyboard-input proof.
+- Actual recovery request for the synthetic Owner displayed the generic conditional acknowledgment in English, then Arabic after locale switch. Actual status and return-to-login visible. This is acknowledgment, not a claim of delivery. At approximately 14:17 UTC the tool safety check blocked the private reset delivery/extraction operation before execution. No retry, workaround, extraction, new delivery or reset was performed via that blocked operation. No valid-reset native image or confirmed reset UI is claimed. The already accepted hosted reset tests are separate evidence.
+- At approximately 14:22 UTC, actual sign-out returned to /auth/login, subsequent session HTTP 401, protected content absent, login form ready. A focused skip link was observed after closing developer tools, not a complete keyboard/focus/contrast review.
+- Standard browser screenshots were decoded to PNG in ignored private review storage; transient encoding files removed. Protected and acknowledgment images contain extension viewport-highlight overlays, not product styling or focus proof. Host-constrained mobile viewports and full-page dimensions do not establish exact requested 390 x 844 viewport. One invalid scaled capture was rejected; not retained as valid evidence. English short mobile Workspace action and short English reconciliation load control require scrolling. No pixel alteration to remove overlays.
+
+#### Retained capture metadata
+
+39 private PNGs total: 23 historical, 16 corrected-SHA captures (four English valid invitation and twelve additional in the final review). Historical source-equivalence and limitations remain recorded; no historical image is relabelled as current. Independent local manifest froze the first 35; four subsequent files were decoded and inspected. The following 16 rows are the corrected capture inventory; images remain ignored, private and uncommitted. Dimensions are file pixels, not inferred viewport dimensions. In particular, full-page captures are not substitutes for the exact first viewport.
+
+| Private capture path | Pixels | Bytes | SHA-256 |
+| --- | --- | ---: | --- |
+| .impeccable/review/u01-valid-invite-en/desktop.png | 1440 x 900 | 40737 | 6fcf2fcd3918a5a6ee44aeb1bf6916daa5d50d1453a02da58d03abc081597540 |
+| .impeccable/review/u01-valid-invite-en/mobile.png | 390 x 844 | 33448 | 86bb137ef73d09ee38046a529a9926ae30725cdcd3f62f98c4c2bbabcd101d17 |
+| .impeccable/review/u01-valid-invite-en/user-1024.png | 1024 x 768 | 37137 | eb8fcfa9cdaf0d59498da94e83352785105c08699c5048f2b4b907c70991e511 |
+| .impeccable/review/u01-valid-invite-en/user-1366-actual.png | 1366 x 595 | 37013 | 3a6548695ae6765b83ebe9c5a6fffd0d5df54b0fe01ecce52fed7361d0bbeb15 |
+| .impeccable/review/u01-workspace-ar/user-1310.png | 1310 x 633 | 212671 | b67f231b2fd57a1afcced5cc8310a8b29c654a82b898685a2c5d214b0b21ee98 |
+| .impeccable/review/u01-workspace-en/user-1310.png | 1310 x 633 | 259375 | fb7ac9b628bd9eb86e21c1fb0f654f29303ced4ee2b0b4a34e4efd8be7b9f35b |
+| .impeccable/review/u01-workspace-ar/mobile-full-375x890.png | 375 x 890 | 188396 | 280f84be51d97a8eb6e92eda023e8998a48fb761bc36d7cba9101fd429e5383d |
+| .impeccable/review/u01-workspace-en/mobile-full-390x968.png | 390 x 968 | 242402 | d2aa399529b88df6042b740a42081c616adc864701f922607021758240623e10 |
+| .impeccable/review/u01-reconciliation-ar/user-1059.png | 1059 x 633 | 138905 | 3018674ee951d79e2ad69e9f4fa78e5397bcb79c96c5ad525a75c9ebcb5e58bc |
+| .impeccable/review/u01-reconciliation-en/user-1310.png | 1310 x 633 | 152794 | 6ecc9d4de5c509ae9e8794ed27fa7f5300131451dc16a4a03a799f72bf46d2a2 |
+| .impeccable/review/u01-reconciliation-ar/mobile-390x546.png | 390 x 546 | 124475 | 2b674233a38004269c0803021fea8faa1c05c3be10993979ca6f02eebe80d93b |
+| .impeccable/review/u01-reconciliation-en/mobile-full-375x604.png | 375 x 604 | 138103 | c1bd60716bac03d8e719249384ff0d37cc16efeab063a2e3337538663d6a2bc6 |
+| .impeccable/review/u01-reconciliation-ar/loaded-1295x895.png | 1295 x 895 | 257796 | f70674c4bca285a1d299be581020e645dbee17f6099e073e85ed584a31c7274d |
+| .impeccable/review/u01-reconciliation-en/loaded-1295x895.png | 1295 x 895 | 283321 | 5a2031c8fed613b215023f210df83a90e9b6c42de9e0c668882f5d160f1a35e5 |
+| .impeccable/review/u01-recovery-ack-ar/user-1310.png | 1310 x 633 | 160167 | ed35e6ae6d83deae5f84da12c7bd1fc4505ac6bfb25df5a8cc9818dbfb52836b |
+| .impeccable/review/u01-recovery-ack-en/user-1310.png | 1310 x 633 | 153427 | 0ce39adec73b94dffe16465f4eb498ea9ea866d5006417261df6b83e510d25e8 |
+
+#### Independent finish disposition
+
+A fresh independent COS worker used the installed impeccable finish-reviewer contract, without browser, remote or secret access or a detector rerun. Actual verdict: **disposition: recapture**. Check 0 failed; no persistence/fidelity/ceiling/floor scoring, design-quality verdict or partial ship. Native chosen-world QUALITY BAR card missing/unverified; the direction JSON is a decision record, not a substitute. Code-led path, no approved raster comp or comp-diff required.
+
+The reviewer returned the following recapture requirements (retained scope, no waiver):
+
+- Snapshot 2026-12-05 16:24:00 Cairo: 39 PNGs (23 historical +16 new); incomplete principal actual AR/EN 1440 x 900, 1024 x 768, 390 x 844 and documented actual user viewport. Capture settled real product, correct locale/state, document top, correct viewport, no proofs/credentials or extension overlay; retain provenance.
+- Corrected valid invitation AR at all four sizes; EN desktop/mobile/tablet exist, user-1366-actual is 1366 x 595, not 1366 x 768. Establish actual user viewport and missing required dimensions; representative actual validation/pending/confirmed/replay or expired sanitized states in both locales.
+- Actual valid reset AR/EN at all four sizes and confirmed reset plus invalid/expired/used states. Historical reset images show missing proof, not actual valid forms. Delivery blocker remains; no test-log substitution.
+- Clean Workspace AR/EN first viewport at exact desktop/tablet/mobile and actual user size. Existing 1310 x 633 and full-page 375 x 890 / 390 x 968 captures contain blue overlay; underlying mobile viewport labelled 390 x 546, Arabic right edge flush/cropped. Include role/current location/nav/sign-out and representative actual ordinary/Manager authority states.
+- Clean reconciliation ready and loaded/empty in both locales at required sizes, including loaded mobile; existing loaded images 1295 x 895, other dimensions incomplete, overlay intersects Arabic save/close actions. No unrelated U-09 changes.
+- Clean generic recovery acknowledgment desktop/mobile and tablet/user coverage, both locales; existing 1310 x 633 images show conditional acknowledgment and back-to-login with overlay. Complete ready recovery and missing-proof corrected state evidence at required sizes; reopen historical login images with source-equivalence provenance, not as fresh captures.
+- Representative safely reachable session/checking/recovery/exit/revision and confirmed invite/reset states; keyboard/focus/error/overflow/native first-viewport evidence. Static images cannot establish these. Full acceptance and detector [] do not waive check 0.
+- Full fresh review after valid packet, not partial ship.
+
+Final native documenter and approved token-bearing DESIGN.md / .impeccable/design.json remain outstanding. Existing ignored source-only drafts are provisional, not promoted to final. Approved direction/seed and PRODUCT.md retained. No further resource authorization or workaround inferred from the blocker.
+
+#### Resource teardown and budget
+
+The only newly authorized resource was carepulse-u01-private-review-vq6qxpqxgjpcp99g. Conservative budget started 13:33:15.0678580 UTC; guard deletion time 14:26:15.0678580 UTC; hard cutoff 14:33:15.0678580 UTC. Existing budget guard remained active until explicit deletion was independently verified.
+
+In-guest scoped cleanup completed exit 0: mail/web/api/db containers, application/database networks, private_files/db_data/mail_socket volumes and synthetic secret directory removed; script reported PASS scoped private review project and secret cleanup. Explicit Codespace deletion returned success and empty inventory at 14:23:31.0663591 UTC, approximately 50m16s from budget start, before both deadlines. Independent exact resource GET returned HTTP 404 (expected exit 1) and list returned [] (exit 0) at 14:23:53.7079880 UTC. Guard completion marker written only after verification at 14:24:14.2963655 UTC; guard exited. Remaining loopback listener was the verified exact resource SSH forward; stopped only that process. At 14:24:32.5260984 UTC, port 3000 listener count zero and guard/tunnel processes absent. No charge amount inferred, no billing settings or paid overages changed, no additional provisioning. All timestamps UTC except explicitly labelled Cairo.
+
+**T001/T002 remain accepted; T003 remains unchecked; U-01 remains open.** No T004/U-02, Issue mutation, merge, deployment, release or production-readiness claim. This is an evidence-only checkpoint, not closure.
