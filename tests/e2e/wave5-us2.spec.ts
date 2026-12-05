@@ -121,7 +121,7 @@ async function registerPatient(page: Page, name: string, evidence: "declared" | 
 
 async function familySearch(page: Page, archived = false) {
   await page.getByLabel("Search by phone", { exact: true }).fill(sharedPhone);
-  await page.getByLabel("Record status", { exact: true }).selectOption(String(archived));
+  await page.getByRole("combobox", { name: "Record status", exact: true }).selectOption(String(archived));
   const [response] = await Promise.all([
     page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/patients" && reply.request().method() === "GET" &&
       new URL(reply.url()).searchParams.get("phone") === sharedPhone &&
@@ -146,13 +146,13 @@ async function saveEdit(page: Page, id: string, status: number) {
 }
 
 async function conflictProof(owner: Page, reception: Page, patient: ReadPatient) {
-  await owner.getByLabel("Drug allergies", { exact: true }).fill("Synthetic preserved draft");
+  await owner.getByRole("textbox", { name: "Drug allergies", exact: true }).fill("Synthetic preserved draft");
   await reception.goto("/patients/" + patient.id);
-  await reception.getByLabel("Food allergies", { exact: true }).fill("Synthetic concurrent edit");
+  await reception.getByRole("textbox", { name: "Food allergies", exact: true }).fill("Synthetic concurrent edit");
   await saveEdit(reception, patient.id, 200);
   await saveEdit(owner, patient.id, 409);
-  await expect(owner.getByLabel("Drug allergies", { exact: true })).toHaveValue("Synthetic preserved draft");
-  await expect(owner.getByLabel("Food allergies", { exact: true })).toHaveValue("Synthetic concurrent edit");
+  await expect(owner.getByRole("textbox", { name: "Drug allergies", exact: true })).toHaveValue("Synthetic preserved draft");
+  await expect(owner.getByRole("textbox", { name: "Food allergies", exact: true })).toHaveValue("Synthetic concurrent edit");
   await expect(owner.getByRole("button", { name: "Save changes", exact: true })).toBeDisabled();
   await owner.getByLabel("I have reviewed the current record and confirm these edits.").check();
   await saveEdit(owner, patient.id, 200);
@@ -308,10 +308,12 @@ test("family registry preserves distinct identity, revision intent and role-safe
     const family = await familySearch(owner);
     expect(family.map(patient => patient.id).sort()).toEqual([first.id, second.id].sort());
     await choosePatient(owner, second).click();
+    await expect(owner).toHaveURL(origin + "/patients/" + second.id);
     await expect(owner.getByRole("heading", { name: secondName, exact: true })).toBeVisible();
     await owner.getByRole("link", { name: "Back to patients" }).click();
     await familySearch(owner);
     await choosePatient(owner, first).click();
+    await expect(owner).toHaveURL(origin + "/patients/" + first.id);
     await expect(owner.getByRole("heading", { name: firstName, exact: true })).toBeVisible();
     await expect(owner.getByLabel("Use declared age")).toBeChecked();
     await expect(owner.getByLabel("Declared age (years)", { exact: true })).toHaveValue(first.declared_age!);
