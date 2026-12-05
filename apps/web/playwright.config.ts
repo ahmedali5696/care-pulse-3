@@ -2,7 +2,7 @@ import { defineConfig, devices } from "@playwright/test";
 
 export default defineConfig({
   testDir: "../../tests/e2e",
-  testMatch: ["owner-invite.spec.ts", "wave5-us1.spec.ts", "wave5-us2.spec.ts"],
+  testMatch: ["owner-invite.spec.ts", "wave5-us1.spec.ts", "wave5-us2.spec.ts", "wave5-us3.spec.ts"],
   fullyParallel: false,
   forbidOnly: true,
   retries: 0,

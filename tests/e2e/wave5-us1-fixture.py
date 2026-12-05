@@ -75,6 +75,27 @@ def expired_invite(connection, args):
     )
 
 
+def assert_booked_only(connection, args):
+    # Scope the read-only persistence witness to the independently provisioned U-03 clinic.
+    witness = connection.execute(
+        """SELECT a.status,
+                  (SELECT count(*) FROM public.visits v
+                   WHERE v.organization_id = a.organization_id AND v.appointment_id = a.id),
+                  (SELECT count(*) FROM public.queue_entries q
+                   WHERE q.organization_id = a.organization_id AND q.appointment_id = a.id)
+           FROM public.appointments a
+           WHERE a.organization_id = %s AND a.id = %s
+             AND EXISTS (SELECT 1 FROM public.staff_accounts s
+                         WHERE s.organization_id = a.organization_id
+                           AND s.verified_email = 'wave5-us3-owner@example.invalid'
+                           AND s.role = 'DOCTOR_OWNER' AND s.enabled AND s.verified)""",
+        (args.organization, args.appointment),
+    ).fetchone()
+    if witness != ("Booked", 0, 0):
+        raise ValueError("Booking-only persistence witness failed")
+    return "BOOKED_ONLY"
+
+
 def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
@@ -84,6 +105,9 @@ def main():
     expired.add_argument("owner", type=UUID)
     expired.add_argument("staff", type=UUID)
     expired.add_argument("recipient")
+    booked = commands.add_parser("assert-booked-only")
+    booked.add_argument("organization", type=UUID)
+    booked.add_argument("appointment", type=UUID)
     args = parser.parse_args()
     verify_disposable_project()
     with psycopg.connect(
@@ -97,6 +121,9 @@ def main():
                 "DELETE FROM public.auth_login_attempts WHERE dimension='source'"
             )
             output = "SOURCE_RESET"
+        elif args.command == "assert-booked-only":
+            connection.execute("SET TRANSACTION READ ONLY")
+            output = assert_booked_only(connection, args)
         else:
             output = expired_invite(connection, args)
     print(output)
