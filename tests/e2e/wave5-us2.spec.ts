@@ -221,6 +221,8 @@ async function transition(page: Page, patientId: string, archived: boolean) {
 }
 
 async function historyProof(page: Page, patientId: string, history: { appointmentId: string; visitId: string }) {
+  // Leave the prior detail document before observing the new one: lifecycle saves refetch both resources.
+  await page.goto("/patients");
   const [patientReply, listReply] = await Promise.all([
     page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/patients/" + patientId && reply.request().method() === "GET"),
     page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/appointments" &&
