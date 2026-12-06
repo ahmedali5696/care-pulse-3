@@ -175,3 +175,19 @@ Validation is documentation-only: no dependency installation, product test/build
 The three requested corrections are traced through this plan, research R08/R10/R11, UI native-workflow/U-10/U-12 contracts, the accepted notification HTTP subsection, notification read model and quickstart owning-Master/AC-12 verification. Focused frontend proof begins at U-01 and grows within each owner, retaining existing tests, controller/inventory integrity and all five Full Foundation lanes; U-12 remains integrated acceptance. The installed Impeccable workflow and explicit PO visual-direction/shared-foundation gate precede U-01 UI implementation, with scoped design/rendered finish review thereafter. U-10 consumes existing recipient notification list/mark-read endpoints without new privileges or routes.
 
 Constitution gates were reassessed: approved authority/dependency ownership and server clinical authority are unchanged; native visual work is future gated execution; no extra test framework/lane or duplicate race matrix; current exact-SHA evidence remains required. Specification/checklist, proposed capability/discovery projections, PRODUCT.md and predecessor artifacts are preserved. No new product clarification was identified. Visual approval/rendered evidence and owning frontend implementation/evidence remain outstanding execution gates, alongside the existing independent/production Issues. No design/checklist/tasks/implementation/CI/commit/push is authorized or executed by this correction.
+
+## PO-approved corrective execution overlay — 2026-12-06
+
+Batch 0 documentation only; independent review and separate implementation assignment pending. Preserve original T001–T027, canonical ownership/dependencies and accepted evidence. For this correction initiative use sequential execution (no [P], no parallel implementation, no later Master implementation):
+
+| Batch | Tasks | Successor gate |
+|---|---|---|
+| 0 | Documentation | Independent contract/task review and explicit assignment |
+| 1 | T028 then T029 | Functional integrity focused proof and review |
+| 2 | T030 | F7 Security/DB review, actual-login, migration/compatibility evidence; separate synthetic migration execution authorization |
+| 3 | T031 then T032 | Booking safety, patient name, date/receipt, accessibility and bidi proof |
+| 4 | T033 | Operational UX and native rendered proof |
+| 5 | T034 | Each conditional measurement/disposition recorded |
+| 6 | T035 | Independent finish, repeat critique/audit, final exact-SHA Full Foundation, evidence review and PO acceptance |
+
+Retain original Master dependencies, apply Common Master closure to affected owner corrections and final integrated candidate. Dependency-ready is not authorized; each batch gate and explicit assignment required. Code First, native Impeccable, permanent CI rules, existing five lanes plus Common/Gate, actual-login/historical/compat proof and protected T133 boundary unchanged. No new Master, production migration, deployment, commit/push, merge or issue closure inferred. See [tasks](tasks.md#u-01u-03-correction-register-and-sequential-assignments), [UI](contracts/ui.md#approved-u-01u-03-correction-interaction-contracts), [HTTP](contracts/http.md#approved-f7-collection-only-patient-name-correction).

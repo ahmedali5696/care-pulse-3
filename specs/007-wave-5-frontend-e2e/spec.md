@@ -392,3 +392,20 @@ No unresolved product-scope clarification blocks this specification. Attachment 
 | [#2](https://github.com/ahmedali5696/care-pulse-3/issues/2), [#4](https://github.com/ahmedali5696/care-pulse-3/issues/4), [#5](https://github.com/ahmedali5696/care-pulse-3/issues/5) | Trusted ingress/throttling, dependency-security disposition and credential/provider/SMTP/retry/handoff qualification remain production obligations. | PO/Engineering/Security/Operations before release: respectively prove trusted-source/NAT handling, current advisory treatment/approved remediation or risk decision, and configured custody/provider/delivery policy with tested operational signoffs under each Issue's criteria. |
 
 SECURITY-POLICY-NUMERICS, OPEN-OPS-01/02/03 and OPEN-FILES-01 remain OPEN. The 2026-10-21 timing variance permits separately assigned synthetic engineering with labeled fixtures, not real-user/patient operation, production medical files, legal certification or release. Production/adoption gates do not by themselves block this spec or authorized synthetic planning; independent acceptance obligations remain separately visible. No Issue closure, cutover, deployment or production approval follows.
+
+## PO-approved U-01–U-03 corrective acceptance (2026-12-06)
+
+Supplements US1–US3/W5-FR-001–013/021, preserving original requirements/scenarios and accepted history. Accepted executable dddd19b30456b00d70a97580f05c8aa8f4170e48; documentary baseline cf6dd831ac6f01ed63769a8b92c3ec62857a4247. Private combined critique (30 findings) and technical audit (12 findings) are provisional for unmeasured interactions. PO approved plan and Batch 0 only; independent review and explicit assignment precede implementation.
+
+| Corrective scenario | Required outcome |
+|---|---|
+| US1-C01 | Equivalent valid offset/UTC instants display in Cairo; no Exact-Time history/receipt crash; invalid/unqualified rejected. |
+| US1-C02 | Pending/unknown create/booking/edit/lifecycle command survives or guards any relevant in-app exit; same original key/body or revision-bound refetch; no blind retry, security invalidation always clears. |
+| US1-C03 | Localized PHI-free route titles, compact usable shell, appropriate focus/locale, specific input errors and generic auth failure, Receptionist recovery guidance. |
+| US2-C01 | Shared-phone/duplicate-name, mixed-language, active/archived views preserve explicit identity, optional fields, valid age evidence, role-safe history, reachable actions and reason validation. |
+| US2-C02 | Actual multi-page lookup/history, retries, open/return and empty results provide stable focus, meaningful announcements/labels, no invented totals. |
+| US3-C01 | Authorized collection requires current patient_name including archived existing appointments; unchanged UUID/tenant/filter/detail/receipt boundaries; SEC-F7-01–10 mandatory. |
+| US3-C02 | Native date/slot/quote and final readback identify correct patient/day/slot/effective service/net; explicit prerequisites, plain terminology and all original guards. |
+| US3-C03 | Actual announced/focused frozen receipt bound to committed identity/day, safe next booking, mobile opening focus/scroll and desktop prominence. |
+
+Each scenario inherits distinct R01–R15 criteria in [UI](contracts/ui.md#approved-u-01u-03-correction-interaction-contracts) and [F7 security](contracts/http.md#f7-security-acceptance-all-open-until-executable-evidence); conditional R16–R23 require evidence-gated disposition. Deferred items excluded. Fresh functional/rendered review, independent Security/finish review, exact-SHA Full Foundation and final PO acceptance remain mandatory.

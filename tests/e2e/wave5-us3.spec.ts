@@ -257,6 +257,61 @@ function snapshot(appointment: Appointment) {
   return { base_egp, net_egp, creation_standard_base_egp, discount_type, discount_value, discount_reason, is_free, pricing_version };
 }
 
+function displayMessages(locale: "en" | "ar") {
+  return JSON.parse(readFileSync(resolve(repository, "apps/web/i18n/messages", locale + ".json"), "utf8")) as {
+    booking: { snapshot: string }; patientHistory: { appointmentDetail: string; openDetail: string; starts: string; ends: string };
+  };
+}
+
+async function switchLocale(page: Page, locale: "en" | "ar") {
+  if (await page.locator("html").getAttribute("lang") !== locale) {
+    await page.locator(`.locale-switcher button[lang="${locale}"]`).click();
+  }
+  await expect(page.locator("html")).toHaveAttribute("lang", locale);
+  await expect(page.locator("html")).toHaveAttribute("dir", locale === "ar" ? "rtl" : "ltr");
+  await expect(page.locator(".locale-switcher")).toHaveAttribute("aria-busy", "false");
+}
+
+async function intervalDisplay(page: Page, appointment: Appointment, surface: "receipt" | "history") {
+  for (const locale of ["en", "ar"] as const) {
+    await switchLocale(page, locale);
+    const { booking, patientHistory: h } = displayMessages(locale);
+    if (surface === "history") {
+      const row = page.getByRole("listitem").filter({ has: page.getByText(appointment.id, { exact: true }) });
+      const [detail] = await Promise.all([
+        page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/appointments/" + appointment.id && reply.request().method() === "GET"),
+        row.getByRole("button", { name: h.openDetail, exact: true }).click(),
+      ]);
+      expect(detail.status()).toBe(200);
+      const { data } = await detail.json() as Envelope<Appointment>;
+      expect(data).toMatchObject({ id: appointment.id, booking_mode: appointment.booking_mode });
+      for (const key of ["starts_at", "ends_at"] as const) {
+        const instant = appointment[key];
+        if (instant === null) expect(data[key]).toBeNull();
+        else {
+          expect(data[key]).toMatch(/(?:Z|[+-]\d{2}:\d{2})$/);
+          expect(Date.parse(data[key]!)).toBe(Date.parse(instant));
+        }
+      }
+    }
+    const region = page.getByRole("region", { name: surface === "receipt" ? booking.snapshot : h.appointmentDetail, exact: true });
+    await expect(region).toBeVisible();
+    if (surface === "history") await expect(region.getByText(appointment.id, { exact: true })).toBeVisible();
+    for (const [label, instant] of [[h.starts, appointment.starts_at], [h.ends, appointment.ends_at]] as const) {
+      const field = region.getByText(label, { exact: true });
+      if (instant === null) {
+        await expect(field).toHaveCount(0);
+      } else {
+        const expected = await page.evaluate(({ instant, locale }) => new Intl.DateTimeFormat(locale, {
+          dateStyle: "medium", timeStyle: "short", timeZone: "Africa/Cairo", calendar: "gregory",
+        }).format(new Date(instant)), { instant, locale });
+        await expect(field.locator("xpath=following-sibling::dd")).toHaveText(expected);
+      }
+    }
+  }
+  await switchLocale(page, "en");
+}
+
 async function booked(page: Page, organization: string, body: object, service: string) {
   const detail = page.waitForResponse(reply => {
     const url = new URL(reply.url());
@@ -354,6 +409,7 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     const openReceipt = await booked(reception, session.organization_id, terms(ordinary, openDate, openSlots, openQuote), "NEW_EXAMINATION");
     expect(openReceipt).toMatchObject({ booking_mode: "OPEN", starts_at: null, ends_at: null, base_egp: "100.00", net_egp: "100.00" });
     await expect(reception.getByRole("region", { name: "Frozen booking price snapshot" }).getByText("Starts (Cairo time)", { exact: true })).toHaveCount(0);
+    await intervalDisplay(reception, openReceipt, "receipt");
 
     await schedule(owner, "EXACT_TIME", holiday);
     await choosePatient(reception, preferential);
@@ -376,9 +432,13 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     current = await quote(reception, "FOLLOW_UP");
 
     // Another authorized actor takes the exact offered interval; no simulated response.
-    const competingQuote = (await request<{ price_quote: Quote }>(owner,
-      "/api/settings/pricing?service_type=NEW_EXAMINATION&discount_type=NONE&discount_value=0.00")).data.price_quote;
-    await request(owner, "/api/appointments", "POST", terms(ordinary, day7, slots, competingQuote, candidate), 201);
+    await choosePatient(owner, ordinary);
+    const ownerSlots = await selectDate(owner, day7);
+    const ownerCandidate = await chooseExact(owner, ownerSlots, 0);
+    expect(ownerCandidate).toMatchObject({ starts_at: candidate.starts_at, ends_at: candidate.ends_at });
+    const competingQuote = await quote(owner, "NEW_EXAMINATION");
+    const ownerReceipt = await booked(owner, session.organization_id, terms(ordinary, day7, ownerSlots, competingQuote, ownerCandidate), "NEW_EXAMINATION");
+    await intervalDisplay(owner, ownerReceipt, "receipt");
     await conflict(reception, preferential, day7, followupTerms(terms(preferential, day7, slots, current, candidate), evidence));
     slots = await selectDate(reception, day7);
     expect(slots.candidates[0].available).toBe(false);
@@ -390,6 +450,7 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     expect(exactReceipt).toMatchObject({ booking_mode: "EXACT_TIME", base_egp: "40.00", net_egp: "40.00", creation_standard_base_egp: "120.00" });
     expect(Date.parse(exactReceipt.starts_at!)).toBe(Date.parse(candidate.starts_at));
     expect(Date.parse(exactReceipt.ends_at!)).toBe(Date.parse(candidate.ends_at));
+    await intervalDisplay(reception, exactReceipt, "receipt");
 
     await choosePatient(reception, fallback);
     slots = await selectDate(reception, day7);
@@ -426,6 +487,13 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
       const current = (await request<Appointment>(owner, "/api/appointments/" + receipt.id)).data;
       expect(snapshot(current)).toEqual(snapshot(receipt));
       expect(current.status).toBe("Booked");
+    }
+    // R01: actual booked detail DTOs must render without losing the explicit offset or inventing an Open time.
+    for (const page of [owner, reception]) {
+      for (const receipt of [ownerReceipt, openReceipt, exactReceipt]) {
+        await page.goto("/patients/" + receipt.patient_id);
+        await intervalDisplay(page, receipt, "history");
+      }
     }
   } finally {
     await Promise.all([ownerContext.close(), receptionContext.close()]);

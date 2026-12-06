@@ -1,4 +1,5 @@
 import { ApiError } from "../../lib/api";
+import { parseQualifiedInstant } from "../../lib/format";
 import type { SlotSelection } from "./calendar";
 
 export type ServiceType = "NEW_EXAMINATION" | "FOLLOW_UP";
@@ -170,11 +171,14 @@ function matchingInterval(receipt: BookingReceipt, body: BookingBody) {
   if (!body.starts_at && !body.ends_at) {
     return receipt.booking_mode === "OPEN" && receipt.starts_at === null && receipt.ends_at === null;
   }
-  return receipt.booking_mode === "EXACT_TIME" && !!receipt.starts_at && !!receipt.ends_at &&
-    !!body.starts_at && !!body.ends_at &&
-    /T.*(?:Z|[+-]\d{2}:\d{2})$/.test(receipt.starts_at) && /T.*(?:Z|[+-]\d{2}:\d{2})$/.test(receipt.ends_at) &&
-    Date.parse(receipt.starts_at) === Date.parse(body.starts_at) &&
-    Date.parse(receipt.ends_at) === Date.parse(body.ends_at);
+  if (receipt.booking_mode !== "EXACT_TIME" || !receipt.starts_at || !receipt.ends_at || !body.starts_at || !body.ends_at) return false;
+  try {
+    return parseQualifiedInstant(receipt.starts_at).getTime() === parseQualifiedInstant(body.starts_at).getTime() &&
+      parseQualifiedInstant(receipt.ends_at).getTime() === parseQualifiedInstant(body.ends_at).getTime();
+  } catch (error) {
+    if (error instanceof RangeError) return false;
+    throw error;
+  }
 }
 
 export function validateReceipt(receipt: BookingReceipt, body: BookingBody): BookingReceipt {

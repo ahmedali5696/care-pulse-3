@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { ApiError, apiRequest, type ApiEnvelope } from "../../lib/api";
-import { formatCairoDate, formatCairoInstant } from "../../lib/format";
+import { formatCairoDate, formatCairoInstant, parseQualifiedInstant } from "../../lib/format";
 import { useProtectedSession } from "../clinic-shell";
 import styles from "./patients.module.css";
 
@@ -101,6 +101,8 @@ function AppointmentDetails({ appointmentId, patientId }: { appointmentId: strin
     try {
       const { data: fresh } = await apiRequest<ApiEnvelope<AppointmentDetail>>(`/api/appointments/${appointmentId}`, { signal });
       if (fresh.id !== appointmentId || fresh.patient_id !== patientId) throw new ApiError(404, "UNAVAILABLE");
+      if (fresh.starts_at !== null) parseQualifiedInstant(fresh.starts_at);
+      if (fresh.ends_at !== null) parseQualifiedInstant(fresh.ends_at);
       signal.throwIfAborted();
       setDetail(fresh);
       setPhase("ready");

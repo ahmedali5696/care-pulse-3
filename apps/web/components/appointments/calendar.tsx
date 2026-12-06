@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { ApiError, apiRequest, type ApiEnvelope } from "../../lib/api";
-import { formatCairoDate } from "../../lib/format";
+import { formatCairoDate, parseQualifiedInstant } from "../../lib/format";
 import { useProtectedSession } from "../clinic-shell";
 import styles from "./appointments.module.css";
 
@@ -41,7 +41,7 @@ function readError(error: unknown) {
 
 function cairoTime(instant: string, locale: string) {
   return new Intl.DateTimeFormat(locale, { timeZone: "Africa/Cairo", hour: "2-digit",
-    minute: "2-digit", timeZoneName: "shortOffset" }).format(new Date(instant));
+    minute: "2-digit", timeZoneName: "shortOffset" }).format(parseQualifiedInstant(instant));
 }
 
 function interval(starts: string, ends: string, locale: string) {
