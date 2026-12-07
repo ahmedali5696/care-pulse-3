@@ -407,6 +407,7 @@ test("localized authentication preserves intent and enforces live session author
     } finally { await ownerContext.setOffline(false); }
     await expect(owner.getByRole("heading", { name: "Workspace", exact: true })).toBeVisible();
     await sameAccountReplacement(owner, ownerSession);
+    clearSourceThrottle(); // Isolate the delegation journey from the additional replacement login.
 
     const expired = await createReceptionist(owner, expiredEmail);
     const expiredPage = await receptionistContext.newPage();
