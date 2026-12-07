@@ -1546,9 +1546,35 @@ docker compose --profile test run --rm --no-deps \
 # Dynamic continuity canaries stay in the existing scoped private runner directory.
 touch "$private/t029-marker-canaries"
 chmod 0666 "$private/t029-marker-canaries"
+t029_test_failure() {
+  local report="$1" status="$2"
+  printf 'FAIL mandatory %s tests (exit %s)\n' "$report" "$status"
+  python3 - "$private/foundation-results/$report.xml" <<'PY'
+import re
+import sys
+from xml.etree import ElementTree
+
+try:
+    root = ElementTree.parse(sys.argv[1]).getroot()
+except (OSError, ElementTree.ParseError):
+    print('FAIL continuity diagnostic: missing or invalid private test report')
+    sys.exit(0)
+cases = list(root.iter('testcase'))
+failures = [(case, child) for case in cases for child in case
+            if child.tag in {'failure', 'error', 'skipped'}]
+print(f'Continuity diagnostic: cases={len(cases)} nonpassing={len(failures)}')
+for case, child in failures:
+    module = case.get('classname', '')
+    name = case.get('name', '').split('[', 1)[0]
+    if re.fullmatch(r'tests\.integration\.test_(sessions|staff|identity_races|w4_files_bff)', module) and re.fullmatch(r'test_[a-zA-Z0-9_]+', name):
+        print(f'Continuity diagnostic: {module}.{name} {child.tag}')
+    for location in sorted(set(re.findall(r'tests/integration/test_(?:sessions|staff|identity_races|w4_files_bff)\.py:[0-9]+', child.text or ''))):
+        print(f'Continuity diagnostic source: {location}')
+PY
+}
 t029_scan() {
   local expected="$1" report="$2" code
-  awk -v expected="$expected" 'length($0) < 24 || length($0) > 256 || $0 !~ /^[A-Za-z0-9._~%+\/=-]+$/ || seen[$0]++ { invalid=1 } END { if (NR != expected || invalid) exit 1 }' "$private/t029-marker-canaries" || {
+  awk -v expected="$expected" 'length($0) < 24 || length($0) > 256 || $0 !~ /^[A-Za-z0-9._~%+\/=-]+$/ { malformed++ } seen[$0]++ { duplicates++ } END { if (NR != expected || malformed || duplicates) { printf "Continuity scan input counts: expected=%d observed=%d malformed=%d duplicate=%d\n", expected, NR, malformed, duplicates; exit 1 } }' "$private/t029-marker-canaries" || {
     echo 'FAIL continuity scan inputs'; return 1
   }
   docker compose logs --no-color web > "$private/t029-$report-web.log" 2>&1
@@ -1574,6 +1600,7 @@ docker compose --profile test run --rm --no-deps "${identity_fixture_args[@]}" \
   -v "$CP_MIGRATION_SECRET_FILE:/run/secrets/migration_password:ro" \
   -v "$CP_OPERATOR_SECRET_FILE:/run/secrets/operator_password:ro" \
   test python -m pytest -q -ra --tb=short -p no:cacheprovider --junitxml=/tmp/foundation-results/sessions.xml tests/integration/test_sessions.py tests/integration/test_staff.py tests/integration/test_identity_races.py > "$private/sessions.log" 2>&1 || session_status=$?
+if [ "$session_status" -ne 0 ]; then t029_test_failure sessions "$session_status"; fi
 t029_scan 9 sessions
 if [ "$session_status" -ne 0 ]; then echo 'FAIL mandatory session tests'; exit 1; fi
 grep -E '^[0-9]+ passed(, [0-9]+ warnings?)? in [0-9.]+s$' "$private/sessions.log"
@@ -1834,6 +1861,7 @@ YAML
   CP_INTERNAL_API_URL="http://$witness_ip:18000" docker compose -f compose.yaml -f "$private/b21-override.yaml" up -d --no-build --no-deps --force-recreate web
   witness_status=0
   docker exec -i "$witness" python -m pytest -q -ra --tb=short -p no:cacheprovider --junitxml=/tmp/foundation-results/w4_files_transport_loss.xml tests/integration/test_w4_files_bff.py -k bff_transport_loss > "$private/w4_files_transport_loss.log" 2>&1 || witness_status=$?
+  if [ "$witness_status" -ne 0 ]; then t029_test_failure w4_files_transport_loss "$witness_status"; fi
   t029_scan 10 w4_files_transport_loss
   if [ "$witness_status" -ne 0 ]; then echo 'FAIL mandatory private transport witness'; exit 1; fi
   grep -E '^[0-9]+ passed(, [0-9]+ deselected)?(, [0-9]+ warnings?)? in [0-9.]+s$' "$private/w4_files_transport_loss.log"
