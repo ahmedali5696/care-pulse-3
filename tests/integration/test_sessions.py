@@ -219,8 +219,16 @@ def record_continuity_canaries(*canaries):
         not re.fullmatch(r"[A-Za-z0-9._~%+/=-]{24,256}", canary) for canary in canaries
     ):
         pytest.fail("Invalid continuity scan input")
-    with Path("/tmp/t029-marker-canaries").open("a", encoding="ascii") as scan_input:
-        scan_input.writelines(f"{canary}\n" for canary in canaries)
+    try:
+        with Path("/tmp/t029-scan-input/canaries").open(
+            "a", encoding="ascii"
+        ) as scan_input:
+            scan_input.writelines(f"{canary}\n" for canary in canaries)
+    except OSError as error:
+        pytest.fail(
+            f"Private continuity scan input unavailable (errno={error.errno})",
+            pytrace=False,
+        )
 
 
 def _session_token(connection, user):

@@ -1543,9 +1543,10 @@ docker compose --profile test run --rm --no-deps \
   -v "$private/compose.json:/tmp/foundation-compose.json:ro" \
   -v "$CP_SERVICE_KEY_SOURCE_FILE:/run/secrets/service_key:ro" \
   test python -m pytest -q -ra --tb=short -p no:cacheprovider --junitxml=/tmp/foundation-results/auth-mail.xml tests/integration/test_auth_mail.py
-# Dynamic continuity canaries stay in the existing scoped private runner directory.
-touch "$private/t029-marker-canaries"
-chmod 0666 "$private/t029-marker-canaries"
+# Keep dynamic canaries separate from reports and give only the test UID write access.
+mkdir -m 0755 "$private/t029-scan-input"
+install -m 0644 /dev/null "$private/t029-scan-input/canaries"
+sudo chown 65532:65532 "$private/t029-scan-input/canaries"
 t029_test_failure() {
   local report="$1" status="$2"
   printf 'FAIL mandatory %s tests (exit %s)\n' "$report" "$status"
@@ -1568,13 +1569,15 @@ for case, child in failures:
     name = case.get('name', '').split('[', 1)[0]
     if re.fullmatch(r'tests\.integration\.test_(sessions|staff|identity_races|w4_files_bff)', module) and re.fullmatch(r'test_[a-zA-Z0-9_]+', name):
         print(f'Continuity diagnostic: {module}.{name} {child.tag}')
+    for errno in sorted(set(re.findall(r'Private continuity scan input unavailable \(errno=([0-9]+)\)', child.get('message', '')))):
+        print(f'Continuity scan input unavailable: errno={errno}')
     for location in sorted(set(re.findall(r'tests/integration/test_(?:sessions|staff|identity_races|w4_files_bff)\.py:[0-9]+', child.text or ''))):
         print(f'Continuity diagnostic source: {location}')
 PY
 }
 t029_scan() {
   local expected="$1" report="$2" code
-  awk -v expected="$expected" 'length($0) < 24 || length($0) > 256 || $0 !~ /^[A-Za-z0-9._~%+\/=-]+$/ { malformed++ } seen[$0]++ { duplicates++ } END { if (NR != expected || malformed || duplicates) { printf "Continuity scan input counts: expected=%d observed=%d malformed=%d duplicate=%d\n", expected, NR, malformed, duplicates; exit 1 } }' "$private/t029-marker-canaries" || {
+  awk -v expected="$expected" 'length($0) < 24 || length($0) > 256 || $0 !~ /^[A-Za-z0-9._~%+\/=-]+$/ { malformed++ } seen[$0]++ { duplicates++ } END { if (NR != expected || malformed || duplicates) { printf "Continuity scan input counts: expected=%d observed=%d malformed=%d duplicate=%d\n", expected, NR, malformed, duplicates; exit 1 } }' "$private/t029-scan-input/canaries" || {
     echo 'FAIL continuity scan inputs'; return 1
   }
   docker compose logs --no-color web > "$private/t029-$report-web.log" 2>&1
@@ -1582,7 +1585,7 @@ t029_scan() {
   test -s "$private/t029-$report-web.log" && test -s "$private/t029-$report-api.log" && test -s "$private/$report.log" && test -s "$private/foundation-results/$report.xml" || {
     echo 'FAIL missing continuity scan evidence'; return 1
   }
-  if grep -aF -f "$private/t029-marker-canaries" -f "$private/canaries" "$private/t029-$report-web.log" "$private/t029-$report-api.log" "$private/$report.log" "$private/foundation-results/$report.xml" > /dev/null; then
+  if grep -aF -f "$private/t029-scan-input/canaries" -f "$private/canaries" "$private/t029-$report-web.log" "$private/t029-$report-api.log" "$private/$report.log" "$private/foundation-results/$report.xml" > /dev/null; then
     echo 'FAIL continuity value in private runtime/report evidence'; return 1
   else
     code=$?; if [ "$code" -ne 1 ]; then echo 'FAIL continuity scan error'; return 1; fi
@@ -1594,7 +1597,7 @@ docker compose --profile test run --rm --no-deps "${identity_fixture_args[@]}" \
   -e CI=true -e CP_CI_PROJECT="$CP_CI_PROJECT" \
   -e CP_COMPOSE_CONFIG_PATH=/tmp/foundation-compose.json \
   -v "$private/foundation-results:/tmp/foundation-results:rw" \
-  -v "$private/t029-marker-canaries:/tmp/t029-marker-canaries:rw" \
+  -v "$private/t029-scan-input:/tmp/t029-scan-input:rw" \
   -v "$private/compose.json:/tmp/foundation-compose.json:ro" \
   -v "$CP_RUNTIME_DB_PASSWORD_FILE:/run/secrets/runtime_db_password:ro" \
   -v "$CP_MIGRATION_SECRET_FILE:/run/secrets/migration_password:ro" \
@@ -1855,7 +1858,7 @@ YAML
   # Use only the disposable test container as a transport witness. Actual Web
   # still signs each phase and actual API/DB commit; the witness drops replies.
   witness="$CP_CI_PROJECT-b21-witness"
-  docker compose --profile test run --rm -d --no-deps --name "$witness" "${b21_fixture_args[@]}" -v "$private/t029-marker-canaries:/tmp/t029-marker-canaries:rw" test sleep infinity > /dev/null
+  docker compose --profile test run --rm -d --no-deps --name "$witness" "${b21_fixture_args[@]}" -v "$private/t029-scan-input:/tmp/t029-scan-input:rw" test sleep infinity > /dev/null
   witness_ip="$(docker inspect "$witness" | jq -er --arg network "${COMPOSE_PROJECT_NAME}_application" '.[0].NetworkSettings.Networks[$network].IPAddress')"
   test -n "$witness_ip"
   CP_INTERNAL_API_URL="http://$witness_ip:18000" docker compose -f compose.yaml -f "$private/b21-override.yaml" up -d --no-build --no-deps --force-recreate web
