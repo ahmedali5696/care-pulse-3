@@ -1543,18 +1543,40 @@ docker compose --profile test run --rm --no-deps \
   -v "$private/compose.json:/tmp/foundation-compose.json:ro" \
   -v "$CP_SERVICE_KEY_SOURCE_FILE:/run/secrets/service_key:ro" \
   test python -m pytest -q -ra --tb=short -p no:cacheprovider --junitxml=/tmp/foundation-results/auth-mail.xml tests/integration/test_auth_mail.py
-if ! docker compose --profile test run --rm --no-deps "${identity_fixture_args[@]}" \
+# Dynamic continuity canaries stay in the existing scoped private runner directory.
+touch "$private/t029-marker-canaries"
+chmod 0666 "$private/t029-marker-canaries"
+t029_scan() {
+  local expected="$1" report="$2" code
+  awk -v expected="$expected" 'length($0) < 24 || length($0) > 256 || $0 !~ /^[A-Za-z0-9._~%+\/=-]+$/ || seen[$0]++ { invalid=1 } END { if (NR != expected || invalid) exit 1 }' "$private/t029-marker-canaries" || {
+    echo 'FAIL continuity scan inputs'; return 1
+  }
+  docker compose logs --no-color web > "$private/t029-$report-web.log" 2>&1
+  docker compose logs --no-color api > "$private/t029-$report-api.log" 2>&1
+  test -s "$private/t029-$report-web.log" && test -s "$private/t029-$report-api.log" && test -s "$private/$report.log" && test -s "$private/foundation-results/$report.xml" || {
+    echo 'FAIL missing continuity scan evidence'; return 1
+  }
+  if grep -aF -f "$private/t029-marker-canaries" -f "$private/canaries" "$private/t029-$report-web.log" "$private/t029-$report-api.log" "$private/$report.log" "$private/foundation-results/$report.xml" > /dev/null; then
+    echo 'FAIL continuity value in private runtime/report evidence'; return 1
+  else
+    code=$?; if [ "$code" -ne 1 ]; then echo 'FAIL continuity scan error'; return 1; fi
+  fi
+  echo "PASS continuity privacy scan: $report"
+}
+session_status=0
+docker compose --profile test run --rm --no-deps "${identity_fixture_args[@]}" \
   -e CI=true -e CP_CI_PROJECT="$CP_CI_PROJECT" \
   -e CP_COMPOSE_CONFIG_PATH=/tmp/foundation-compose.json \
   -v "$private/foundation-results:/tmp/foundation-results:rw" \
+  -v "$private/t029-marker-canaries:/tmp/t029-marker-canaries:rw" \
   -v "$private/compose.json:/tmp/foundation-compose.json:ro" \
   -v "$CP_RUNTIME_DB_PASSWORD_FILE:/run/secrets/runtime_db_password:ro" \
   -v "$CP_MIGRATION_SECRET_FILE:/run/secrets/migration_password:ro" \
   -v "$CP_OPERATOR_SECRET_FILE:/run/secrets/operator_password:ro" \
-  test python -m pytest -q -ra --tb=short -p no:cacheprovider --junitxml=/tmp/foundation-results/sessions.xml tests/integration/test_sessions.py tests/integration/test_staff.py tests/integration/test_identity_races.py; then
-  docker compose logs --no-color web 2>&1 | grep -aE 'B04_SYNTHETIC_STAGE' || true
-  exit 1
-fi
+  test python -m pytest -q -ra --tb=short -p no:cacheprovider --junitxml=/tmp/foundation-results/sessions.xml tests/integration/test_sessions.py tests/integration/test_staff.py tests/integration/test_identity_races.py > "$private/sessions.log" 2>&1 || session_status=$?
+t029_scan 9 sessions
+if [ "$session_status" -ne 0 ]; then echo 'FAIL mandatory session tests'; exit 1; fi
+grep -E '^[0-9]+ passed(, [0-9]+ warnings?)? in [0-9.]+s$' "$private/sessions.log"
 # B-02/B-03/B-04 are integrated: both actually invited roles are mandatory now.
 docker compose --profile test run --rm --no-deps \
   -e CP_CI_PROJECT="$CP_CI_PROJECT" -e CP_COMPOSE_CONFIG_PATH=/tmp/foundation-compose.json \
@@ -1806,11 +1828,15 @@ YAML
   # Use only the disposable test container as a transport witness. Actual Web
   # still signs each phase and actual API/DB commit; the witness drops replies.
   witness="$CP_CI_PROJECT-b21-witness"
-  docker compose --profile test run --rm -d --no-deps --name "$witness" "${b21_fixture_args[@]}" test sleep infinity > /dev/null
+  docker compose --profile test run --rm -d --no-deps --name "$witness" "${b21_fixture_args[@]}" -v "$private/t029-marker-canaries:/tmp/t029-marker-canaries:rw" test sleep infinity > /dev/null
   witness_ip="$(docker inspect "$witness" | jq -er --arg network "${COMPOSE_PROJECT_NAME}_application" '.[0].NetworkSettings.Networks[$network].IPAddress')"
   test -n "$witness_ip"
   CP_INTERNAL_API_URL="http://$witness_ip:18000" docker compose -f compose.yaml -f "$private/b21-override.yaml" up -d --no-build --no-deps --force-recreate web
-  docker exec -i "$witness" python -m pytest -q -ra --tb=short -p no:cacheprovider --junitxml=/tmp/foundation-results/w4_files_transport_loss.xml tests/integration/test_w4_files_bff.py -k bff_transport_loss | tee "$private/w4_files_transport_loss.log"
+  witness_status=0
+  docker exec -i "$witness" python -m pytest -q -ra --tb=short -p no:cacheprovider --junitxml=/tmp/foundation-results/w4_files_transport_loss.xml tests/integration/test_w4_files_bff.py -k bff_transport_loss > "$private/w4_files_transport_loss.log" 2>&1 || witness_status=$?
+  t029_scan 10 w4_files_transport_loss
+  if [ "$witness_status" -ne 0 ]; then echo 'FAIL mandatory private transport witness'; exit 1; fi
+  grep -E '^[0-9]+ passed(, [0-9]+ deselected)?(, [0-9]+ warnings?)? in [0-9.]+s$' "$private/w4_files_transport_loss.log"
   b21_check_report w4_files_transport_loss
   b21_spool_empty
   b21_check_logs b21-transport

@@ -395,12 +395,12 @@ SECURITY-POLICY-NUMERICS, OPEN-OPS-01/02/03 and OPEN-FILES-01 remain OPEN. The 2
 
 ## PO-approved U-01–U-03 corrective acceptance (2026-12-06)
 
-Supplements US1–US3/W5-FR-001–013/021, preserving original requirements/scenarios and accepted history. Accepted executable dddd19b30456b00d70a97580f05c8aa8f4170e48; documentary baseline cf6dd831ac6f01ed63769a8b92c3ec62857a4247. Private combined critique (30 findings) and technical audit (12 findings) are provisional for unmeasured interactions. PO approved plan and Batch 0 only; independent review and explicit assignment precede implementation.
+Supplements US1–US3/W5-FR-001–013/021, preserving original requirements/scenarios and accepted history. Accepted executable dddd19b30456b00d70a97580f05c8aa8f4170e48; documentary baseline cf6dd831ac6f01ed63769a8b92c3ec62857a4247. Private combined critique (30 findings) and technical audit (12 findings) are provisional for unmeasured interactions. At initial approval, PO approved plan and Batch 0 only; independent review and explicit assignment precede implementation.
 
 | Corrective scenario | Required outcome |
 |---|---|
 | US1-C01 | Equivalent valid offset/UTC instants display in Cairo; no Exact-Time history/receipt crash; invalid/unqualified rejected. |
-| US1-C02 | Pending/unknown create/booking/edit/lifecycle command survives or guards any relevant in-app exit; same original key/body or revision-bound refetch; no blind retry, security invalidation always clears. |
+| US1-C02 | Pending/unknown create/booking/edit/lifecycle command survives or guards any relevant in-app exit; same original key/body or revision-bound refetch; original and recovery requests bound to the expected native authentication session even for same-staff replacement; no blind retry, security invalidation always clears; SC-01–SC-15 mandatory. |
 | US1-C03 | Localized PHI-free route titles, compact usable shell, appropriate focus/locale, specific input errors and generic auth failure, Receptionist recovery guidance. |
 | US2-C01 | Shared-phone/duplicate-name, mixed-language, active/archived views preserve explicit identity, optional fields, valid age evidence, role-safe history, reachable actions and reason validation. |
 | US2-C02 | Actual multi-page lookup/history, retries, open/return and empty results provide stable focus, meaningful announcements/labels, no invented totals. |
@@ -409,3 +409,29 @@ Supplements US1–US3/W5-FR-001–013/021, preserving original requirements/scen
 | US3-C03 | Actual announced/focused frozen receipt bound to committed identity/day, safe next booking, mobile opening focus/scroll and desktop prominence. |
 
 Each scenario inherits distinct R01–R15 criteria in [UI](contracts/ui.md#approved-u-01u-03-correction-interaction-contracts) and [F7 security](contracts/http.md#f7-security-acceptance-all-open-until-executable-evidence); conditional R16–R23 require evidence-gated disposition. Deferred items excluded. Fresh functional/rendered review, independent Security/finish review, exact-SHA Full Foundation and final PO acceptance remain mandatory.
+
+**Subsequent PO decision (2026-12-06):** US1-C01/T028/R01 functional and technical acceptance is recorded at `5c4d8c6d508e01f39e4bd518aa801bc3c1b63a22`, Full Foundation `47647957731` attempt 1. The T028 dependency for T029 is satisfied; outstanding native rendered and independent finish-review obligations remain OPEN/UNVERIFIED under T035, with all acceptance criteria preserved. No visual verification, combined corrective acceptance or T029 assignment is inferred. See [acceptance evidence and carryover](quickstart.md#2026-12-06--t028-po-functional-and-technical-acceptance-rendered-obligations-transferred-to-t035).
+
+### T029/R02 session continuity acceptance
+
+**2026-12-06 — PO APPROVED amendment and SC-01–SC-15; documentation only.** Authorize the narrow browser-facing session projection and request-precondition contract amendment in [HTTP](contracts/http.md#po-approved-t029r02-session-continuity-amendment), with the exact affected route/method allowlist, server marker and 401 fail-closed behavior. Original and recovery requests must be bound to their expected native session, not merely staff identity. Preserve existing Better Auth, cookies, expiry, revocation, CSRF, F-01 signing, FastAPI live authorization, RLS, domain schemas, idempotency, revisions, audit and transactions. No new auth mechanism, endpoint, DB migration, durable recovery storage, product permission or security-policy timing change. Only the prior prohibition on this specific BFF/session contract correction is amended. T029 remains unchecked, independent review and explicit execution assignment required; all criteria below OPEN/UNVERIFIED, including existing R02 exit/native proof. T028 accepted scope and T035 carryover unchanged.
+
+| ID | Required acceptance | Evidence owner / reuse |
+| --- | --- | --- |
+| SC-01 | Two actual native sessions of the same staff account have different markers despite identical staff, tenant, role and revision. | test_sessions.py, real sign-ins |
+| SC-02 | Repeated validation and normal activity of unchanged session produce the same marker. | test_sessions.py |
+| SC-03 | Valid marker without corresponding valid authenticated session cannot authorize a request. | test_sessions.py / actual BFF |
+| SC-04 | Missing, malformed, duplicate, forged and mismatching markers denied on every mandatory route before forwarding; no read/receipt/write. | Parameterized actual BFF allowlist coverage |
+| SC-05 | Replace shared browser cookie after UI authority capture but before original dispatch; reject and prove zero domain effects. | US1–US3 existing E2E |
+| SC-06 | Replace A with B between revalidation, recovery GET and exact-key POST; no cross-session replay, receipt disclosure or mutation. | US2/US3 actual browser/BFF |
+| SC-07 | Actual create/booking commit with lost response; recover under A with original path/body/key; exactly one durable effect. | US2/US3 and existing receipt proofs |
+| SC-08 | Actual PATCH/archive/unarchive unknown outcomes; retain baseline/revision; distinguish current-state facts from original transaction proof. | US2 / existing Patient revision proofs |
+| SC-09 | Authorization-first and revocation-first orders with actual PostgreSQL lock/effect evidence; preserve exact signed native session and live checks. | Existing request-boundary/session/staff race proofs plus any uncovered order |
+| SC-10 | Replacement or revocation during flight; obsolete responses cannot restore draft, receipt, focus or recovery state after invalidation. | US1–US3 actual controlled response |
+| SC-11 | Logout, failed logout, idle/absolute expiry, reset, account disable, grant changes and tenant suspension. | Existing session/staff/recovery and US1 proofs plus uncovered UI clearing cases |
+| SC-12 | Complete R02 exit inventory incl. Back/Forward, locale refresh, same-route patient changes, keyboard recovery and safe exit after resolution. | US1–US3 and native harden/finish |
+| SC-13 | No raw session credentials, markers or protected recovery content in prohibited persistence, logs, URLs, caches or forwarded headers. | Existing privacy/header checks plus marker-specific proof |
+| SC-14 | Current/affected older consumers, exact session DTO, existing auth flows and predecessor coverage; mixed-version fail closed. | Current BFF/US1 and immutable Historical/Compatibility boundaries |
+| SC-15 | Tenant/role restrictions, original idempotency/revision guards, immutable audit/outbox and domain invariants remain unchanged. | Existing owner boundary/domain regressions plus new zero-effect denials |
+
+Reuse equivalent verified coverage only when it proves the same boundary, actors, ordering, conditions and effects; map exact selectors and current-run reports, add focused cases for gaps. Prior SHA evidence is baseline/traceability, not acceptance of the amendment. No mock-only proof, skips or weakening. See [acceptance evidence register](quickstart.md#2026-12-06--t029r02-session-continuity-amendment).

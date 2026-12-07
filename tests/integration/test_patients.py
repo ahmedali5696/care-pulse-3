@@ -869,10 +869,45 @@ def test_signed_receptionist_lifecycle_exact_target_and_live_authority(
     assert effects(clinic) == before
 
 
-def browser_request(cookie, path="/api/patients", *, method="GET", body=None, key=None):
-    from test_sessions import _mutation_headers, _request
+def browser_request(
+    cookie, path="/api/patients", *, method="GET", body=None, key=None, marker=None
+):
+    import re
+
+    from test_sessions import (
+        EXPECTED_SESSION,
+        _mutation_headers,
+        _request,
+        discover_session_marker,
+    )
 
     headers = _mutation_headers()
+    route = path.split("?", 1)[0]
+    detail = r"[0-9a-fA-F-]{36}"
+    required = (
+        method == "GET"
+        and (
+            route
+            in (
+                "/api/patients",
+                "/api/appointments",
+                "/api/settings/pricing",
+                "/api/slots",
+            )
+            or re.fullmatch(rf"/api/(patients|appointments|visits)/{detail}", route)
+        )
+        or method == "POST"
+        and (
+            route in ("/api/patients", "/api/appointments")
+            or re.fullmatch(rf"/api/patients/{detail}/(archive|unarchive)", route)
+        )
+        or method == "PATCH"
+        and re.fullmatch(rf"/api/patients/{detail}", route)
+    )
+    if cookie and required:
+        headers[EXPECTED_SESSION] = (
+            marker if marker is not None else discover_session_marker(cookie)
+        )
     if key:
         headers["Idempotency-Key"] = key
     status, _, raw = _request(
@@ -1119,7 +1154,7 @@ def test_invited_roles_family_intake_archived_visibility_and_foreign_cursor(
     )
     assert browser_request(sessions.receptionist, path)[0] == 200
 
-    from test_sessions import _database
+    from test_sessions import _database, discover_session_marker
 
     with _database() as connection:
         before = tuple(
@@ -1129,8 +1164,11 @@ def test_invited_roles_family_intake_archived_visibility_and_foreign_cursor(
             ).fetchone()[0]
             for table in ("patients", "sensitive_audit", "idempotency_receipts")
         )
+    marker = discover_session_marker(cookie)
     assert browser_request(cookie, "/api/auth/logout", method="POST")[0] == 200
-    status, revoked = browser_request(cookie, method="POST", body=fields, key=key)
+    status, revoked = browser_request(
+        cookie, method="POST", body=fields, key=key, marker=marker
+    )
     assert status == 401 and "data" not in revoked
     with _database() as connection:
         after = tuple(

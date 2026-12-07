@@ -20,6 +20,7 @@ async function delegate(request: Request, context: RouteContext): Promise<Respon
       segments[0] === "admission" ? (request.method === "GET" ? "ADMISSION_SETTINGS_READ" : "ADMISSION_MODE_UPDATE") :
       segments[0] === "queue" ? (request.method === "GET" ? "SETTINGS_QUEUE_READ" : "SETTINGS_QUEUE_UPDATE") : "SETTINGS_SCHEDULE",
     method: request.method,
+    requiresSessionMarker: segments[0] === "pricing" && request.method === "GET",
   });
 }
 

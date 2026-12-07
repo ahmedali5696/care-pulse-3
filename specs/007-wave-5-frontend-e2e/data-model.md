@@ -26,6 +26,7 @@ Existing `/api/session` is no-store JSON shaped `{data:{id,organization_id,role,
 - Doctor/Owner controls staff/capacity and Doctor-only actions independently of this Receptionist capability.
 - A live Receptionist with true capability sees exactly BR-036 settings; false/missing/invalid capability never enables settings. It grants no extra clinical/file rights.
 - Each protected operation rechecks server authority. Session DTO is navigation context, not an authorization token.
+- **PO-approved T029/R02 (2026-12-06; executable OPEN):** add required `data.session_marker` (64 lowercase hex) to the already implemented live capability projection. Server-derived from the validated native session and authority tuple using the exact versioned HMAC in [HTTP](contracts/http.md#exact-session-projection-and-derivation); never expose native session ID/token. Distinct native sessions of identical staff/role/tenant/revision are distinct contexts. Missing/malformed marker fails closed; rotation or authority change invalidates the old marker. No new persistent entity or browser authority.
 - Grant/revoke uses existing staff/security revision invalidation: pre-change sessions are denied (401), not updated in place. On detected session/account/clinic loss clear protected content and streams. After fresh authentication, the still-enabled Receptionist retains ordinary eligible work and receives the current live capability (true after grant, false after revoke).
 - Extend CurrentActor/live projection and any narrow database read privilege only under reviewed U-01/U-08 implementation. Do not broaden raw staff access or create a role/permission cache.
 
@@ -219,10 +220,10 @@ No attachment business table is inherently required. A distinct patient-target F
 | State | Lifetime / invalidation | Rule |
 | --- | --- | --- |
 | Locale | Non-sensitive preference across visits | Supported ar/en only; content/canonical values unchanged |
-| Session/navigation | Current authorized clinic session | Refetch on focus/reconnect/relevant revision changes; server checks every operation |
+| Session/navigation | Current authorized clinic session, including required server marker | Refetch on focus/reconnect/relevant revision changes; compare marker and full authority; server checks every operation |
 | List/snapshot/filter | Current clinic/view | Bounded server selectors, no persistent PHI; clear on access loss; mark stale during recovery |
 | Form/draft/errors | Current user intent/component | Retain failed values, focus actionable error; never auto-persist narrative to browser storage |
-| Mutation | Stable request body + key + bound revisions | Pending/confirmed/error/unknown distinct; reconcile unknown before replay; changed intent needs fresh confirmation/key |
+| Mutation | Stable method/path/body + applicable key + bound revisions and original authority/marker | Pending/committed-with-refetch-pending/definite rejection/conflict/unknown/reconciled distinct; reconcile unknown before replay; changed intent needs fresh confirmation/key only after safe resolution; PATCH/lifecycle retain baseline/revision, no invented key |
 | Preview/confirmation | Exact server-bound selection and revisions | Do not calculate alternate included sets/auto-repair conflict; invalidate on intent changes |
 | Upload selection/progress | Current local file attempt | Current metadata authoritative; complete identical-file recovery; no invented offset/generation |
 | Download bearer | Memory for one current attempt only | No URL/log/storage/cache; clear on completion/access loss; spent authority cannot be restored |
@@ -230,6 +231,8 @@ No attachment business table is inherently required. A distinct patient-target F
 | Sound/browser permission | Current device/user choice | Require gesture/support, always visual fallback; no promise of autoplay/delivery |
 
 No UI state supplies authenticated actor/tenant, price, status, rank, Visit identity, consent or authorization to a domain command.
+
+T029's minimal protected recovery record is transient layout-owned memory: original expected marker and staff/tenant/role/capability/revision, command method/path/target/body/key where applicable, revision baseline, outcome phase and necessary receipt/refetch obligation. Do not store unrelated drafts or duplicate global state. Supporting reads use the current initiating context; original and recovery requests use the original immutable marker via the BFF precondition. Clear/abort on authority loss, logout (even failed), pagehide and BFCache security reauthorization; late responses cannot restore cleared state. Same-authority in-app transitions may retain this record only as required by [R02](contracts/ui.md#r02--route-exit-and-authority-safe-reconciliation); no cross-document durability, browser storage, URL/history state, cache, log, analytics or public capture of marker/PHI. Fresh session does not inherit unresolved work. See [SC-01–SC-15](spec.md#t029r02-session-continuity-acceptance).
 
 ## Approved F7 collection-only field binding
 

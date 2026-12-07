@@ -93,8 +93,18 @@ async function workspace(page, organization) {
     const response = await fetch("/api/session", { credentials: "same-origin", cache: "no-store" });
     if (response.status !== 200) return false;
     const session = (await response.json()).data;
-    return session?.role === "DOCTOR_OWNER" && session.organization_id === expectedOrganization;
+    return session?.role === "DOCTOR_OWNER" && session.organization_id === expectedOrganization &&
+      typeof session.session_marker === "string" && /^[0-9a-f]{64}$/.test(session.session_marker);
   }, organization));
+}
+
+async function sessionMarker(page) {
+  const marker = await page.evaluate(async () => {
+    const response = await fetch("/api/session", { credentials: "same-origin", cache: "no-store" });
+    return response.ok ? (await response.json()).data?.session_marker : null;
+  });
+  assert(typeof marker === "string" && /^[0-9a-f]{64}$/.test(marker));
+  return marker;
 }
 
 async function requestReset(page) {
@@ -111,12 +121,13 @@ async function resetPassword(page, link, credential) {
   await page.getByText("Password reset confirmed. Sign in with your new password.", { exact: true }).waitFor();
 }
 
-async function revokedSession(page, cookies) {
+async function revokedSession(page, cookies, marker) {
   await page.context().addCookies(cookies);
   for (const path of ["/api/session", "/api/patients"]) {
-    const status = await page.evaluate(async (apiPath) => (await fetch(apiPath, {
+    const status = await page.evaluate(async ({ apiPath, marker }) => (await fetch(apiPath, {
       credentials: "same-origin", redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(5_000),
-    })).status, path);
+      ...(apiPath === "/api/patients" ? { headers: { "X-CarePulse-Expected-Session": marker } } : {}),
+    })).status, { apiPath: path, marker });
     assert.equal(status, 401);
   }
   await page.reload();
@@ -180,6 +191,7 @@ async function main() {
       await workspace(owner, organization);
     });
     const cookies = await ownerContext.cookies(origin);
+    const marker = await sessionMarker(owner);
     assert(cookies.some((cookie) => cookie.name.endsWith("session_token")));
     await step("rendered reset request", () => requestReset(recovery));
     const reset = await step("actual synthetic reset email", async () => {
@@ -188,7 +200,7 @@ async function main() {
       return link;
     });
     await step("rendered password reset", () => resetPassword(recovery, reset, changedPassword));
-    await step("old session revoked", () => revokedSession(owner, cookies));
+    await step("old session revoked", () => revokedSession(owner, cookies, marker));
     await step("old password denied", () => denyOldPassword(recovery, initialPassword));
     await step("new password and authenticated Workspace", async () => {
       await login(recovery, changedPassword);

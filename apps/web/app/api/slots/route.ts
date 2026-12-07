@@ -5,7 +5,7 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export const GET = (request: Request) => forwardPrivate(request, {
-  path: "/v1/slots", purpose: "SLOTS", method: "GET",
+  path: "/v1/slots", purpose: "SLOTS", method: "GET", requiresSessionMarker: true,
 });
 
 const denied = () => failure(403);

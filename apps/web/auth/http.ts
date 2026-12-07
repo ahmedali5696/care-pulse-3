@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { APIError } from "better-auth/api";
 import { getAuth } from "../auth.ts";
-import { captureLoginAuthority, currentActor, withLoginAuthority } from "./session.ts";
+import { captureLoginAuthority, currentActor, sessionMarker, withLoginAuthority } from "./session.ts";
 import { allowLoginAttempt } from "./throttle.ts";
 import { withAuthTransaction } from "./postgres-adapter.ts";
 import { authDatabase } from "../db.ts";
@@ -53,12 +53,17 @@ export async function activeActor(request: Request) {
 export async function sessionResponse(request: Request): Promise<Response> {
   const actor = await activeActor(request);
   if (actor instanceof Response) return actor;
-  return json({
-    id: actor.staffId, organization_id: actor.organizationId,
-    role: actor.role,
-    revision: actor.staffRevision,
-    operational_manager: actor.operationalManager === true,
-  });
+  try {
+    return json({
+      id: actor.staffId, organization_id: actor.organizationId,
+      role: actor.role,
+      revision: actor.staffRevision,
+      operational_manager: actor.operationalManager === true,
+      session_marker: sessionMarker(actor, loadWebConfig().authSecret),
+    });
+  } catch {
+    return failure(503);
+  }
 }
 
 export async function loginResponse(request: Request): Promise<Response> {

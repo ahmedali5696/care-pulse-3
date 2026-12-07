@@ -16,6 +16,7 @@ from carepulse.identity.staff import list_receptionists
 from runtime_identity_fixture import signed_test_transaction
 from sqlalchemy import event
 from test_sessions import (
+    EXPECTED_SESSION,
     _database,
     _login,
     _mutation_headers,
@@ -23,6 +24,8 @@ from test_sessions import (
     _request,
     _seed_owner,
     _session_token,
+    discover_session_marker,
+    session_projection,
 )
 
 
@@ -741,14 +744,13 @@ def test_signed_manager_cannot_manage_staff_even_after_regrant(owner_session):
     status, headers, session_body = _request("/api/session", cookie=original_cookie)
     assert status == 200, session_body
     assert headers["Cache-Control"] == "no-store"
-    assert json.loads(session_body) == {
-        "data": {
-            "id": str(manager.staff),
-            "organization_id": str(owner.clinic),
-            "role": "RECEPTIONIST",
-            "revision": 0,
-            "operational_manager": False,
-        }
+    projection, original_marker = session_projection(session_body)
+    assert projection == {
+        "id": str(manager.staff),
+        "organization_id": str(owner.clinic),
+        "role": "RECEPTIONIST",
+        "revision": 0,
+        "operational_manager": False,
     }
 
     status, granted_manager = _staff_command(
@@ -760,18 +762,35 @@ def test_signed_manager_cannot_manage_staff_even_after_regrant(owner_session):
     assert status == 200, granted_manager
     assert granted_manager["data"]["operational_manager"] is True
     assert _request("/api/session", cookie=original_cookie)[0] == 401
-    assert _request("/api/patients", cookie=original_cookie)[0] == 401
+    assert (
+        _request(
+            "/api/patients",
+            cookie=original_cookie,
+            headers={EXPECTED_SESSION: original_marker},
+        )[0]
+        == 401
+    )
     manager_cookie = _login(manager)
     status, _, session_body = _request("/api/session", cookie=manager_cookie)
     assert status == 200, session_body
-    assert json.loads(session_body)["data"] == {
+    projection, manager_marker = session_projection(session_body)
+    if manager_marker == original_marker:
+        pytest.fail("Manager grant did not invalidate the previous marker")
+    assert projection == {
         "id": str(manager.staff),
         "organization_id": str(owner.clinic),
         "role": "RECEPTIONIST",
         "revision": 1,
         "operational_manager": True,
     }
-    assert _request("/api/patients", cookie=manager_cookie)[0] == 200
+    assert (
+        _request(
+            "/api/patients",
+            cookie=manager_cookie,
+            headers={EXPECTED_SESSION: manager_marker},
+        )[0]
+        == 200
+    )
     assert _request("/api/settings/queue", cookie=manager_cookie)[0] == 200
 
     status, granted_delegated = _staff_command(
@@ -841,6 +860,7 @@ def test_signed_manager_cannot_manage_staff_even_after_regrant(owner_session):
     assert status == 200, revoked_delegated
     assert revoked_delegated["data"]["operational_manager"] is False
     plain_cookie = _login(plain)
+    plain_marker = discover_session_marker(plain_cookie)
     assert _request("/api/session", cookie=plain_cookie)[0] == 200
     status, disabled = _staff_command(
         f"{plain_path}/disable", owner_cookie, _changes(initial)
@@ -848,7 +868,14 @@ def test_signed_manager_cannot_manage_staff_even_after_regrant(owner_session):
     assert status == 200, disabled
     assert disabled["data"]["enabled"] is False
     assert _request("/api/session", cookie=plain_cookie)[0] == 401
-    assert _request("/api/patients", cookie=plain_cookie)[0] == 401
+    assert (
+        _request(
+            "/api/patients",
+            cookie=plain_cookie,
+            headers={EXPECTED_SESSION: plain_marker},
+        )[0]
+        == 401
+    )
     status, enabled = _staff_command(
         f"{plain_path}/enable", owner_cookie, _changes(disabled["data"])
     )
@@ -863,7 +890,14 @@ def test_signed_manager_cannot_manage_staff_even_after_regrant(owner_session):
     )
     assert status == 200, revoked_manager
     assert _request("/api/session", cookie=manager_cookie)[0] == 401
-    assert _request("/api/patients", cookie=manager_cookie)[0] == 401
+    assert (
+        _request(
+            "/api/patients",
+            cookie=manager_cookie,
+            headers={EXPECTED_SESSION: manager_marker},
+        )[0]
+        == 401
+    )
     with _database() as connection:
         # The additional ordinary Receptionist login shares the synthetic CI source.
         connection.execute(
@@ -872,16 +906,24 @@ def test_signed_manager_cannot_manage_staff_even_after_regrant(owner_session):
     ordinary_cookie = _login(manager)
     status, _, session_body = _request("/api/session", cookie=ordinary_cookie)
     assert status == 200, session_body
-    assert json.loads(session_body) == {
-        "data": {
-            "id": str(manager.staff),
-            "organization_id": str(owner.clinic),
-            "role": "RECEPTIONIST",
-            "revision": 2,
-            "operational_manager": False,
-        }
+    projection, ordinary_marker = session_projection(session_body)
+    if ordinary_marker in (original_marker, manager_marker):
+        pytest.fail("Manager revocation did not invalidate the previous marker")
+    assert projection == {
+        "id": str(manager.staff),
+        "organization_id": str(owner.clinic),
+        "role": "RECEPTIONIST",
+        "revision": 2,
+        "operational_manager": False,
     }
-    assert _request("/api/patients", cookie=ordinary_cookie)[0] == 200
+    assert (
+        _request(
+            "/api/patients",
+            cookie=ordinary_cookie,
+            headers={EXPECTED_SESSION: ordinary_marker},
+        )[0]
+        == 200
+    )
     assert _request("/api/settings/queue", cookie=ordinary_cookie)[0] == 403
     assert (
         _staff_command("/api/staff/receptionists", ordinary_cookie, method="GET")[0]
@@ -896,7 +938,14 @@ def test_signed_manager_cannot_manage_staff_even_after_regrant(owner_session):
     assert status == 200, regranted
     assert regranted["data"]["security_revision"] == 3
     assert _request("/api/session", cookie=ordinary_cookie)[0] == 401
-    assert _request("/api/patients", cookie=ordinary_cookie)[0] == 401
+    assert (
+        _request(
+            "/api/patients",
+            cookie=ordinary_cookie,
+            headers={EXPECTED_SESSION: ordinary_marker},
+        )[0]
+        == 401
+    )
     with _database() as connection:
         # Synthetic CI shares one ingress source across the Owner and Manager.
         # Keep the real login throttle intact while isolating this authz test.
@@ -906,16 +955,24 @@ def test_signed_manager_cannot_manage_staff_even_after_regrant(owner_session):
     regranted_cookie = _login(manager)
     status, _, session_body = _request("/api/session", cookie=regranted_cookie)
     assert status == 200, session_body
-    assert json.loads(session_body) == {
-        "data": {
-            "id": str(manager.staff),
-            "organization_id": str(owner.clinic),
-            "role": "RECEPTIONIST",
-            "revision": 3,
-            "operational_manager": True,
-        }
+    projection, regranted_marker = session_projection(session_body)
+    if regranted_marker in (original_marker, manager_marker, ordinary_marker):
+        pytest.fail("Manager regrant reused a previous marker")
+    assert projection == {
+        "id": str(manager.staff),
+        "organization_id": str(owner.clinic),
+        "role": "RECEPTIONIST",
+        "revision": 3,
+        "operational_manager": True,
     }
-    assert _request("/api/patients", cookie=regranted_cookie)[0] == 200
+    assert (
+        _request(
+            "/api/patients",
+            cookie=regranted_cookie,
+            headers={EXPECTED_SESSION: regranted_marker},
+        )[0]
+        == 200
+    )
     assert _request("/api/settings/queue", cookie=regranted_cookie)[0] == 200
     assert (
         _staff_command("/api/staff/receptionists", regranted_cookie, method="GET")[0]

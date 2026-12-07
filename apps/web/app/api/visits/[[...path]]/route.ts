@@ -20,6 +20,7 @@ async function delegate(request: Request, context: RouteContext): Promise<Respon
   if (!purpose) return failure(403);
   return forwardPrivate(request, {
     path: `/v1/visits/${segments.join("/")}`, purpose, method: request.method,
+    requiresSessionMarker: purpose === "VISIT_READ",
   });
 }
 

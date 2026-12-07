@@ -2,9 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useLocale } from "next-intl";
-import { useProtectedSession } from "../../components/clinic-shell";
-import { apiRequest, createCommand, isUnknownOutcome, type ApiEnvelope, type Command } from "../../lib/api";
-import { formatCairoDate } from "../../lib/format";
+import { useProtectedSession } from "../../../components/clinic-shell";
+import { apiRequest, createCommand, isUnknownOutcome, type ApiEnvelope, type Command } from "../../../lib/api";
+import { formatCairoDate } from "../../../lib/format";
 import styles from "./reconciliation.module.css";
 
 type Entry = { appointment_id: string; patient_name: string; status: string; lane: string; booking_number: number; appointment_revision: number; claim_revision: number | null; overdue: boolean; requires_review: boolean };

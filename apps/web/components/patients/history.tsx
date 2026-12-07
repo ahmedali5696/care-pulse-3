@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { ApiError, apiRequest, type ApiEnvelope } from "../../lib/api";
+import { ApiError, type apiRequest, type ApiEnvelope } from "../../lib/api";
 import { formatCairoDate, formatCairoInstant, parseQualifiedInstant } from "../../lib/format";
 import { useProtectedSession } from "../clinic-shell";
 import styles from "./patients.module.css";
@@ -67,7 +67,7 @@ function HistoryEntries({ entries }: { entries: HistoryEntry[] }) {
   </div>;
 }
 
-async function verifyOwnVisit(detail: AppointmentDetail, signal: AbortSignal): Promise<VisitState> {
+async function verifyOwnVisit(detail: AppointmentDetail, request: typeof apiRequest, signal: AbortSignal): Promise<VisitState> {
   const visitId = detail.decision_control?.source_visit_id;
   if (!visitId) {
     const hadVisit = detail.status === "Completed" || detail.status === "In Examination" ||
@@ -75,7 +75,7 @@ async function verifyOwnVisit(detail: AppointmentDetail, signal: AbortSignal): P
     return { phase: hadVisit ? "unavailable" : "absent" };
   }
   if (!UUID.test(visitId)) return { phase: "unavailable" };
-  const { data: visit } = await apiRequest<ApiEnvelope<VisitReference>>(`/api/visits/${visitId}`, { signal });
+  const { data: visit } = await request<ApiEnvelope<VisitReference>>(`/api/visits/${visitId}`, { signal });
   if (visit.visit_id !== visitId || visit.appointment_id !== detail.id || visit.patient_id !== detail.patient_id || visit.doctor_staff_id !== detail.doctor_staff_id) {
     return { phase: "unavailable" };
   }
@@ -84,7 +84,7 @@ async function verifyOwnVisit(detail: AppointmentDetail, signal: AbortSignal): P
 
 function AppointmentDetails({ appointmentId, patientId }: { appointmentId: string; patientId: string }) {
   const t = useTranslations("patientHistory");
-  const { signal: sessionSignal } = useProtectedSession();
+  const { signal: sessionSignal, request: protectedRequest } = useProtectedSession();
   const request = useRef<AbortController | null>(null);
   const [detail, setDetail] = useState<AppointmentDetail | null>(null);
   const [phase, setPhase] = useState<"loading" | "ready" | "unavailable">("loading");
@@ -99,7 +99,7 @@ function AppointmentDetails({ appointmentId, patientId }: { appointmentId: strin
     setPhase("loading");
     setVisit({ phase: "loading" });
     try {
-      const { data: fresh } = await apiRequest<ApiEnvelope<AppointmentDetail>>(`/api/appointments/${appointmentId}`, { signal });
+      const { data: fresh } = await protectedRequest<ApiEnvelope<AppointmentDetail>>(`/api/appointments/${appointmentId}`, { signal });
       if (fresh.id !== appointmentId || fresh.patient_id !== patientId) throw new ApiError(404, "UNAVAILABLE");
       if (fresh.starts_at !== null) parseQualifiedInstant(fresh.starts_at);
       if (fresh.ends_at !== null) parseQualifiedInstant(fresh.ends_at);
@@ -107,11 +107,11 @@ function AppointmentDetails({ appointmentId, patientId }: { appointmentId: strin
       setDetail(fresh);
       setPhase("ready");
       try {
-        const verified = await verifyOwnVisit(fresh, signal);
+        const verified = await verifyOwnVisit(fresh, protectedRequest, signal);
         if (!signal.aborted) setVisit(verified);
       } catch { if (!signal.aborted) setVisit({ phase: "unavailable" }); }
     } catch { if (!signal.aborted) setPhase("unavailable"); }
-  }, [appointmentId, patientId, sessionSignal]);
+  }, [appointmentId, patientId, sessionSignal, protectedRequest]);
 
   useEffect(() => {
     void reopen();
@@ -136,7 +136,7 @@ function AppointmentDetails({ appointmentId, patientId }: { appointmentId: strin
 
 export function PatientHistory({ patientId }: { patientId: string }) {
   const { t, date, label } = useHistoryLabels();
-  const { signal: sessionSignal } = useProtectedSession();
+  const { signal: sessionSignal, request: protectedRequest } = useProtectedSession();
   const request = useRef<AbortController | null>(null);
   const [trail, setTrail] = useState<(string | null)[]>([null]);
   const [listing, setListing] = useState<AppointmentPage | null>(null);
@@ -156,13 +156,13 @@ export function PatientHistory({ patientId }: { patientId: string }) {
     const cursor = cursors.at(-1);
     if (cursor) query.set("cursor", cursor);
     try {
-      const { data: page } = await apiRequest<ApiEnvelope<AppointmentPage>>(`/api/appointments?${query}`, { signal });
+      const { data: page } = await protectedRequest<ApiEnvelope<AppointmentPage>>(`/api/appointments?${query}`, { signal });
       if (page.items.some(appointment => appointment.patient_id !== patientId || !UUID.test(appointment.id))) throw new ApiError(503, "UNAVAILABLE");
       if (signal.aborted) return;
       setListing(page);
       setPhase("ready");
     } catch { if (!signal.aborted) setPhase("unavailable"); }
-  }, [patientId, sessionSignal]);
+  }, [patientId, sessionSignal, protectedRequest]);
 
   useEffect(() => {
     void loadPage([null]);

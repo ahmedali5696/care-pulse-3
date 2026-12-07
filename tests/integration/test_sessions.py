@@ -7,6 +7,7 @@ import secrets
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import scrypt, sha256
+from http.client import HTTPConnection
 from pathlib import Path
 from threading import Barrier
 from time import monotonic, sleep
@@ -19,6 +20,7 @@ import psycopg
 import pytest
 
 _WEB = "http://web:3000"
+EXPECTED_SESSION = "X-CarePulse-Expected-Session"
 _POLICY = json.loads(
     (Path(__file__).parents[1] / "fixtures/foundation-policy.json").read_text()
 )
@@ -196,6 +198,31 @@ def _denied(response, status, code):
     assert UUID(error["request_id"]).version == 4
 
 
+def session_projection(body):
+    projection = json.loads(body)["data"]
+    marker = projection.pop("session_marker", None)
+    if not isinstance(marker, str) or not re.fullmatch(r"[0-9a-f]{64}", marker):
+        pytest.fail("Missing or malformed session marker")
+    return projection, marker
+
+
+def discover_session_marker(cookie):
+    status, headers, body = _request("/api/session", cookie=cookie)
+    assert status == 200
+    assert headers["Cache-Control"] == "no-store"
+    return session_projection(body)[1]
+
+
+def record_continuity_canaries(*canaries):
+    # The disposable CI runner mounts this private scan input separately from reports.
+    if any(
+        not re.fullmatch(r"[A-Za-z0-9._~%+/=-]{24,256}", canary) for canary in canaries
+    ):
+        pytest.fail("Invalid continuity scan input")
+    with Path("/tmp/t029-marker-canaries").open("a", encoding="ascii") as scan_input:
+        scan_input.writelines(f"{canary}\n" for canary in canaries)
+
+
 def _session_token(connection, user):
     return connection.execute(
         'SELECT id, token, "securityRevision" FROM public."session" WHERE "userId"=%s',
@@ -208,7 +235,8 @@ def test_verified_login_session_and_logout_revoke_native_row(owner):
     status, headers, body = _request("/api/session", cookie=cookie)
     assert status == 200, body
     assert headers["Cache-Control"] == "no-store"
-    assert json.loads(body)["data"] == {
+    projection, marker = session_projection(body)
+    assert projection == {
         "id": str(owner.staff),
         "organization_id": str(owner.clinic),
         "role": "DOCTOR_OWNER",
@@ -217,6 +245,8 @@ def test_verified_login_session_and_logout_revoke_native_row(owner):
     }
     with _database() as connection:
         assert _session_token(connection, owner.user) is not None
+    if discover_session_marker(cookie) != marker:
+        pytest.fail("Unchanged session marker rotated")
     status, headers, body = _request(
         "/api/auth/logout",
         method="POST",
@@ -228,6 +258,278 @@ def test_verified_login_session_and_logout_revoke_native_row(owner):
     with _database() as connection:
         assert _session_token(connection, owner.user) is None
     _denied(_request("/api/session", cookie=cookie), 401, "UNAUTHENTICATED")
+
+
+def _continuity_pair(owner):
+    first = _login(owner)
+    with _database() as connection:
+        first_native, first_token, _ = _session_token(connection, owner.user)
+    first_projection, first_marker = session_projection(
+        _request("/api/session", cookie=first)[2]
+    )
+    second = _login(owner)
+    with _database() as connection:
+        native_sessions = connection.execute(
+            'SELECT id, token FROM public."session" WHERE "userId"=%s', (owner.user,)
+        ).fetchall()
+    if len(native_sessions) != 2 or (first_native, first_token) not in native_sessions:
+        pytest.fail("Expected two distinct live native sessions")
+    second_native, second_token = next(
+        row for row in native_sessions if row[0] != first_native
+    )
+    second_projection, second_marker = session_projection(
+        _request("/api/session", cookie=second)[2]
+    )
+    record_continuity_canaries(first_marker, second_marker, first_token, second_token)
+    assert first_projection == second_projection
+    if first_marker == second_marker:
+        pytest.fail("Distinct native sessions share a marker")
+    if discover_session_marker(first) != first_marker:
+        pytest.fail("Second sign-in changed the first session marker")
+    return SimpleNamespace(
+        first=first,
+        second=second,
+        first_marker=first_marker,
+        second_marker=second_marker,
+        first_native=first_native,
+        second_native=second_native,
+    )
+
+
+def _private_request_watermark(tenant):
+    with _database(bootstrap=True) as connection:
+        return connection.execute(
+            "SELECT coalesce(max(id), 0) FROM f01_private.requests WHERE organization_id=%s",
+            (tenant,),
+        ).fetchone()[0]
+
+
+def _continuity_denied(response, *markers):
+    status, headers, raw = response
+    if status != 401 or headers["Cache-Control"] != "no-store":
+        pytest.fail("Continuity denial was not a sanitized no-store 401")
+    if any(marker in str(headers) or marker.encode() in raw for marker in markers):
+        pytest.fail("Continuity denial exposed a marker")
+    error = json.loads(raw)
+    assert set(error) == {"error"}
+    assert set(error["error"]) == {"code", "message", "request_id"}
+    assert error["error"]["code"] == "UNAUTHENTICATED"
+    assert error["error"]["message"] == "Authentication required"
+    assert UUID(error["error"]["request_id"]).version == 4
+
+
+def _duplicate_expected_header(path, method, cookie, marker):
+    connection = HTTPConnection("web", 3000, timeout=6)
+    try:
+        connection.putrequest(method, path)
+        for name, value in _mutation_headers().items():
+            connection.putheader(name, value)
+        connection.putheader("Cookie", cookie)
+        connection.putheader(EXPECTED_SESSION, marker)
+        connection.putheader(EXPECTED_SESSION, marker)
+        if method != "GET":
+            connection.putheader("Content-Type", "application/json")
+            connection.putheader("Content-Length", "2")
+        connection.endheaders(b"{}" if method != "GET" else None)
+        with connection.getresponse() as response:
+            return response.status, response.headers, response.read(8192)
+    finally:
+        connection.close()
+
+
+@pytest.fixture(scope="module")
+def continuity_sessions(disposable_project):
+    with _database() as connection:
+        connection.execute(
+            "DELETE FROM public.auth_login_attempts WHERE dimension='source'"
+        )
+        actor = _seed_owner(connection)
+    return actor, _continuity_pair(actor)
+
+
+@pytest.mark.parametrize(
+    "method,route",
+    [
+        ("GET", "/api/patients"),
+        ("POST", "/api/patients"),
+        ("GET", "/api/patients/{id}"),
+        ("PATCH", "/api/patients/{id}"),
+        ("POST", "/api/patients/{id}/archive"),
+        ("POST", "/api/patients/{id}/unarchive"),
+        ("GET", "/api/appointments"),
+        ("POST", "/api/appointments"),
+        ("GET", "/api/appointments/{id}"),
+        ("GET", "/api/visits/{id}"),
+        ("GET", "/api/settings/pricing"),
+        ("GET", "/api/slots"),
+    ],
+    ids=[
+        "patients-list",
+        "patients-create",
+        "patient-detail",
+        "patient-patch",
+        "patient-archive",
+        "patient-unarchive",
+        "appointments-list",
+        "appointments-create",
+        "appointment-detail",
+        "visit-detail",
+        "pricing",
+        "slots",
+    ],
+)
+def test_continuity_denies_each_pair_before_private_forwarding(
+    continuity_sessions, method, route
+):
+    owner, pair = continuity_sessions
+    path = route.format(id=uuid4())
+    before = _private_request_watermark(owner.clinic)
+    headers = _mutation_headers()
+    forged = "0" * 64 if pair.first_marker != "0" * 64 else "1" * 64
+    for supplied in (
+        None,
+        "malformed",
+        forged,
+        pair.second_marker,
+        f"{pair.first_marker}, {pair.first_marker}",
+    ):
+        expectation = {} if supplied is None else {EXPECTED_SESSION: supplied}
+        _continuity_denied(
+            _request(
+                path,
+                method=method,
+                cookie=pair.first,
+                payload={} if method != "GET" else None,
+                headers={**headers, **expectation},
+            ),
+            pair.first_marker,
+            pair.second_marker,
+        )
+    _continuity_denied(
+        _duplicate_expected_header(path, method, pair.first, pair.first_marker),
+        pair.first_marker,
+        pair.second_marker,
+    )
+    _continuity_denied(
+        _request(
+            path,
+            method=method,
+            payload={} if method != "GET" else None,
+            headers={**headers, EXPECTED_SESSION: pair.first_marker},
+        ),
+        pair.first_marker,
+        pair.second_marker,
+    )
+    with _database(bootstrap=True) as connection:
+        assert connection.execute(
+            "SELECT count(*) FROM f01_private.requests WHERE organization_id=%s AND id>%s",
+            (owner.clinic, before),
+        ).fetchone() == (0,)
+
+
+def _patient_command_effects(tenant):
+    with _database() as connection:
+        return tuple(
+            connection.execute(
+                f"SELECT count(*) FROM public.{table} WHERE organization_id=%s",
+                (tenant,),
+            ).fetchone()[0]
+            for table in (
+                "patients",
+                "idempotency_receipts",
+                "sensitive_audit",
+                "outbox_events",
+            )
+        )
+
+
+def test_same_account_replacement_denies_original_and_receipt_recovery(owner):
+    from test_patients import PATIENT, browser_request
+
+    pair = _continuity_pair(owner)
+    recovery_canary = secrets.token_hex(32)
+    record_continuity_canaries(recovery_canary)
+    command = {**PATIENT, "phone_raw": "01012345678", "food_allergies": recovery_canary}
+    key = str(uuid4())
+    expected = {
+        **_mutation_headers(),
+        EXPECTED_SESSION: pair.first_marker,
+        "Idempotency-Key": key,
+    }
+    before = _patient_command_effects(owner.clinic)
+    initial_watermark = _private_request_watermark(owner.clinic)
+    _continuity_denied(
+        _request(
+            "/api/patients",
+            method="POST",
+            cookie=pair.second,
+            payload=command,
+            headers=expected,
+        ),
+        pair.first_marker,
+        pair.second_marker,
+    )
+    assert _patient_command_effects(owner.clinic) == before
+    assert _private_request_watermark(owner.clinic) == initial_watermark
+    status, receipt = browser_request(
+        pair.first, method="POST", body=command, key=key, marker=pair.first_marker
+    )
+    assert status == 201
+    committed = _patient_command_effects(owner.clinic)
+    assert committed == (before[0] + 1, before[1] + 1, before[2] + 1, before[3])
+    path = f"/api/patients/{receipt['data']['id']}"
+    assert browser_request(pair.first, path, marker=pair.first_marker)[0] == 200
+    with _database(bootstrap=True) as connection:
+        signed = connection.execute(
+            "SELECT session_id, staff_id, security_revision, method, path FROM f01_private.requests "
+            "WHERE organization_id=%s AND id>%s ORDER BY id",
+            (owner.clinic, initial_watermark),
+        ).fetchall()
+    if signed != [
+        (pair.first_native, owner.staff, 0, "POST", "/v1/patients"),
+        (pair.first_native, owner.staff, 0, "GET", path.replace("/api/", "/v1/", 1)),
+    ]:
+        pytest.fail("Private request did not preserve the validated native session")
+    if discover_session_marker(pair.first) != pair.first_marker:
+        pytest.fail("Ordinary protected activity changed session marker")
+    watermark = _private_request_watermark(owner.clinic)
+    _continuity_denied(
+        _request(
+            path, cookie=pair.second, headers={EXPECTED_SESSION: pair.first_marker}
+        ),
+        pair.first_marker,
+        pair.second_marker,
+    )
+    _continuity_denied(
+        _request(
+            "/api/patients",
+            method="POST",
+            cookie=pair.second,
+            payload=command,
+            headers=expected,
+        ),
+        pair.first_marker,
+        pair.second_marker,
+    )
+    assert _private_request_watermark(owner.clinic) == watermark
+    assert _patient_command_effects(owner.clinic) == committed
+    status, headers, raw = _request(
+        path, cookie=pair.second, headers={EXPECTED_SESSION: pair.second_marker}
+    )
+    assert status == 200 and headers["Cache-Control"] == "no-store"
+    for secret in (
+        pair.first_native,
+        pair.second_native,
+        pair.first_marker,
+        pair.second_marker,
+    ):
+        if secret in str(headers) or secret.encode() in raw:
+            pytest.fail("Protected response exposed session identity or marker")
+    assert _patient_command_effects(owner.clinic) == committed
+    assert browser_request(
+        pair.first, method="POST", body=command, key=key, marker=pair.first_marker
+    ) == (201, receipt)
+    assert _patient_command_effects(owner.clinic) == committed
 
 
 def test_legacy_bulk_true_is_absent_from_receptionist_login_and_session(owner):
@@ -276,7 +578,7 @@ def test_legacy_bulk_true_is_absent_from_receptionist_login_and_session(owner):
     cookie = _login(receptionist)
     status, _, body = _request("/api/session", cookie=cookie)
     assert status == 200, body
-    assert json.loads(body)["data"] == {
+    assert session_projection(body)[0] == {
         "id": str(receptionist.staff),
         "organization_id": str(owner.clinic),
         "role": "RECEPTIONIST",
@@ -477,7 +779,7 @@ def test_two_valid_signins_share_bounded_web_pool_without_leaking_tenant(owner):
     for actor, cookie in ((owner, first_cookie), (other, second_cookie)):
         status, _, body = _request("/api/session", cookie=cookie)
         assert status == 200, body
-        assert json.loads(body)["data"] == {
+        assert session_projection(body)[0] == {
             "id": str(actor.staff),
             "organization_id": str(actor.clinic),
             "role": "DOCTOR_OWNER",

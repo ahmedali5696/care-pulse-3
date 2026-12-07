@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslations } from "next-intl";
-import { ApiError, apiRequest, createCommand, isUnknownOutcome, type ApiEnvelope, type Command } from "../../lib/api";
+import { ApiError, createCommand, isUnknownOutcome, type ApiEnvelope, type RecoveryCommand } from "../../lib/api";
 import { useProtectedSession } from "../clinic-shell";
 import type { PatientFields, ReadPatient } from "./patient-model";
 import styles from "./patients.module.css";
@@ -16,7 +16,6 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 type FieldName = keyof PatientFields;
 type FieldErrors = Partial<Record<FieldName, "required" | "invalidAge" | "futureDate">>;
 type AgeMode = "birth" | "declared";
-type UpdateBody = Partial<PatientFields> & { expected_demographic_revision: number };
 type Notice = "invalid" | "denied" | "unavailable" | "throttled" | "conflict" |
   "review" | "unknownCreate" | "unknownEdit" | "matched" | "saved" | "noChanges";
 
@@ -92,14 +91,15 @@ function evidenceMode(patient?: ReadPatient): AgeMode {
 
 type PatientFormProps = {
   patient?: ReadPatient;
-  onSaved: (patient: ReadPatient) => void;
-  onRefresh?: () => Promise<ReadPatient | null>;
+  onSaved: (patient: ReadPatient, signal: AbortSignal) => void;
+  onRefresh?: (signal: AbortSignal) => Promise<ReadPatient | null>;
   onCancel?: () => void;
 };
 
 export function PatientForm({ patient, onSaved, onRefresh, onCancel }: PatientFormProps) {
   const t = useTranslations("patientForm");
-  const { session, signal } = useProtectedSession();
+  const { session, signal, request: protectedRequest, recovery } = useProtectedSession();
+  const { begin, finish, detach, isLocked } = recovery;
   const uid = useId();
   const [mounted, setMounted] = useState(false);
   const [baseline, setBaseline] = useState(patient);
@@ -108,11 +108,12 @@ export function PatientForm({ patient, onSaved, onRefresh, onCancel }: PatientFo
   const [notice, setNotice] = useState<Notice | null>(null);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [pending, setPending] = useState(false);
-  const [receipt, setReceipt] = useState<Command | null>(null);
+  const [receipt, setReceipt] = useState<RecoveryCommand | null>(null);
   const [refreshRequired, setRefreshRequired] = useState<"conflict" | "unknownEdit" | null>(null);
   const [reviewRequired, setReviewRequired] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const request = useRef<AbortController | null>(null);
+  const activeCommand = useRef<RecoveryCommand | null>(null);
   const form = useRef<HTMLFormElement>(null);
   const summary = useRef<HTMLDivElement>(null);
   const editable = !(patient?.archived || baseline?.archived) || session.role === "DOCTOR_OWNER";
@@ -121,8 +122,11 @@ export function PatientForm({ patient, onSaved, onRefresh, onCancel }: PatientFo
 
   useEffect(() => {
     setMounted(true);
-    return () => request.current?.abort();
-  }, []);
+    return () => {
+      request.current?.abort();
+      if (activeCommand.current) detach(activeCommand.current);
+    };
+  }, [detach]);
 
   useEffect(() => {
     if (notice !== "invalid") return;
@@ -132,6 +136,7 @@ export function PatientForm({ patient, onSaved, onRefresh, onCancel }: PatientFo
   }, [errors, notice]);
 
   function editField<K extends FieldName>(field: K, entered: PatientFields[K]) {
+    if (isLocked()) return;
     setDraft(previous => ({ ...previous, [field]: entered }));
     setErrors(previous => ({ ...previous, [field]: undefined }));
     setConfirmed(false);
@@ -146,7 +151,7 @@ export function PatientForm({ patient, onSaved, onRefresh, onCancel }: PatientFo
   }
 
   function switchEvidence(next: AgeMode) {
-    if (next === mode) return;
+    if (isLocked() || next === mode) return;
     setMode(next);
     setDraft(previous => ({ ...previous, date_of_birth: null, declared_age: null, age_reference_date: null }));
     setErrors({});
@@ -166,35 +171,50 @@ export function PatientForm({ patient, onSaved, onRefresh, onCancel }: PatientFo
     setNotice(stillEdited ? "review" : reason === "unknownEdit" ? "matched" : "noChanges");
   }
 
-  async function refreshCurrent(previous: ReadPatient, reason: "conflict" | "unknownEdit", requestSignal: AbortSignal) {
+  function resolveCommand(command: RecoveryCommand) {
+    finish(command);
+    if (activeCommand.current === command) activeCommand.current = null;
+  }
+
+  async function refreshCurrent(command: RecoveryCommand, previous: ReadPatient, reason: "conflict" | "unknownEdit", requestSignal: AbortSignal) {
     setRefreshRequired(reason);
     try {
-      const fresh = onRefresh ? await onRefresh() : (await apiRequest<ApiEnvelope<ReadPatient>>(path, { signal: requestSignal })).data;
+      const fresh = onRefresh ? await onRefresh(requestSignal) : (await protectedRequest<ApiEnvelope<ReadPatient>>(command.path, { signal: requestSignal })).data;
       requestSignal.throwIfAborted();
       if (!fresh) throw new ApiError(503, "UNAVAILABLE");
-      if (fresh.id !== previous.id) throw new ApiError(404, "UNAVAILABLE");
+      if (fresh.id !== previous.id || !Array.isArray(fresh.name_parts) || typeof fresh.archived !== "boolean" ||
+          !Number.isSafeInteger(fresh.demographic_revision) || fresh.demographic_revision < previous.demographic_revision ||
+          !Number.isSafeInteger(fresh.lifecycle_revision) || fresh.lifecycle_revision < previous.lifecycle_revision) {
+        throw new ApiError(503, "UNAVAILABLE");
+      }
       acceptFresh(fresh, previous, reason);
+      resolveCommand(command);
+      onSaved(fresh, requestSignal);
     } catch (error) {
       if (!requestSignal.aborted) setNotice(noticeFor(error));
     }
   }
 
-  async function runRequest(operation: (requestSignal: AbortSignal) => Promise<void>) {
+  async function runRequest(command: RecoveryCommand, operation: (requestSignal: AbortSignal) => Promise<void>) {
     if (request.current || signal.aborted || !mounted || !editable) return;
+    const commandSignal = begin(command);
+    if (!commandSignal) return;
+    activeCommand.current = command;
     const controller = new AbortController();
     request.current = controller;
+    const requestSignal = AbortSignal.any([signal, controller.signal, commandSignal]);
     setPending(true);
     try {
-      await operation(AbortSignal.any([signal, controller.signal]));
+      await operation(requestSignal);
     } finally {
       if (request.current === controller) {
         request.current = null;
-        if (!controller.signal.aborted && !signal.aborted) setPending(false);
+        if (!requestSignal.aborted) setPending(false);
       }
     }
   }
 
-  function saveConfirmed(saved: ReadPatient) {
+  function saveConfirmed(saved: ReadPatient, command: RecoveryCommand, requestSignal: AbortSignal) {
     setBaseline(saved);
     setDraft(fieldsFrom(saved));
     setMode(evidenceMode(saved));
@@ -202,43 +222,54 @@ export function PatientForm({ patient, onSaved, onRefresh, onCancel }: PatientFo
     setReviewRequired(false);
     setConfirmed(false);
     setNotice("saved");
-    onSaved(saved);
+    resolveCommand(command);
+    onSaved(saved, requestSignal);
   }
 
-  async function createPatient(command: Command, requestSignal: AbortSignal) {
+  async function createPatient(command: RecoveryCommand, requestSignal: AbortSignal) {
     try {
-      const { data: saved } = await apiRequest<ApiEnvelope<ReadPatient>>(command.path, {
+      const { data: saved } = await protectedRequest<ApiEnvelope<ReadPatient>>(command.path, {
         method: "POST", body: command.body, idempotencyKey: command.key, signal: requestSignal,
       });
       requestSignal.throwIfAborted();
-      if (!saved || typeof saved.id !== "string" || !UUID.test(saved.id)) throw new ApiError(503, "UNAVAILABLE");
-      saveConfirmed(saved);
+      if (!saved || typeof saved.id !== "string" || !UUID.test(saved.id) || !Array.isArray(saved.name_parts) ||
+          !sameField(saved.name_parts, (command.body as PatientFields).name_parts) ||
+          saved.demographic_revision !== 0 || saved.lifecycle_revision !== 0 || saved.archived !== false) {
+        throw new ApiError(503, "UNAVAILABLE");
+      }
+      saveConfirmed(saved, command, requestSignal);
     } catch (error) {
       if (requestSignal.aborted) return;
-      if (isUnknownOutcome(error) || receipt) {
+      const unknown = !(error instanceof ApiError) || isUnknownOutcome(error);
+      if (unknown || receipt) {
         setReceipt(command);
-        setNotice(isUnknownOutcome(error) ? "unknownCreate" : noticeFor(error));
+        setNotice(unknown ? "unknownCreate" : noticeFor(error));
       } else {
+        resolveCommand(command);
         setNotice(noticeFor(error));
       }
     }
   }
 
-  async function updatePatient(previous: ReadPatient, body: UpdateBody, requestSignal: AbortSignal) {
+  async function updatePatient(command: RecoveryCommand, previous: ReadPatient, requestSignal: AbortSignal) {
     try {
-      const { data: saved } = await apiRequest<ApiEnvelope<ReadPatient>>(path, { method: "PATCH", body, signal: requestSignal });
+      const { data: saved } = await protectedRequest<ApiEnvelope<ReadPatient>>(command.path, { method: "PATCH", body: command.body, signal: requestSignal });
       requestSignal.throwIfAborted();
-      if (!saved || saved.id !== previous.id) throw new ApiError(503, "UNAVAILABLE");
-      saveConfirmed(saved);
+      if (!saved || saved.id !== previous.id || !Array.isArray(saved.name_parts) ||
+          ![previous.demographic_revision, previous.demographic_revision + 1].includes(saved.demographic_revision) ||
+          typeof saved.archived !== "boolean" || !Number.isSafeInteger(saved.lifecycle_revision) ||
+          saved.lifecycle_revision < previous.lifecycle_revision) throw new ApiError(503, "UNAVAILABLE");
+      saveConfirmed(saved, command, requestSignal);
     } catch (error) {
       if (requestSignal.aborted) return;
       if (error instanceof ApiError && error.status === 409) {
         setNotice("conflict");
-        await refreshCurrent(previous, "conflict", requestSignal);
-      } else if (isUnknownOutcome(error)) {
+        await refreshCurrent(command, previous, "conflict", requestSignal);
+      } else if (!(error instanceof ApiError) || isUnknownOutcome(error)) {
         setNotice("unknownEdit");
-        await refreshCurrent(previous, "unknownEdit", requestSignal);
+        await refreshCurrent(command, previous, "unknownEdit", requestSignal);
       } else {
+        resolveCommand(command);
         setNotice(noticeFor(error));
       }
     }
@@ -246,21 +277,23 @@ export function PatientForm({ patient, onSaved, onRefresh, onCancel }: PatientFo
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!editable || pending || receipt || refreshRequired || (reviewRequired && !confirmed)) return;
+    if (isLocked() || !editable || pending || receipt || refreshRequired || (reviewRequired && !confirmed)) return;
     const invalid = validationErrors(draft, mode);
     setErrors(invalid);
     if (Object.keys(invalid).length) { setNotice("invalid"); return; }
     if (!baseline) {
-      void runRequest(requestSignal => createPatient(createCommand(path, draft), requestSignal));
+      const command: RecoveryCommand = { ...createCommand(path, draft), method: "POST" };
+      void runRequest(command, requestSignal => createPatient(command, requestSignal));
     } else if (Object.keys(changes).length) {
-      const body = { ...changes, expected_demographic_revision: baseline.demographic_revision };
-      void runRequest(requestSignal => updatePatient(baseline, body, requestSignal));
+      const body = structuredClone({ ...changes, expected_demographic_revision: baseline.demographic_revision });
+      const command: RecoveryCommand = { path, method: "PATCH", body };
+      void runRequest(command, requestSignal => updatePatient(command, baseline, requestSignal));
     }
   }
 
   if (!mounted) return null;
   if (!editable) return <p className={styles.status} role="status">{t("archivedReadOnly")}</p>;
-  const disabled = pending || !!receipt || !!refreshRequired;
+  const disabled = recovery.locked || pending || !!receipt || !!refreshRequired;
   const fieldLabel = (field: FieldName) => t(field);
   const errorMessage = (field: FieldName) => errors[field] ? <span id={uid + "-" + field + "-error"} className={styles.error}>{t(errors[field]!)}</span> : null;
   const inputProps = (field: FieldName) => ({
@@ -319,14 +352,17 @@ export function PatientForm({ patient, onSaved, onRefresh, onCancel }: PatientFo
       <dl className={styles.details}>{fieldNames.filter(field => Object.hasOwn(changes, field)).map(field => <div key={field}>
         <dt>{fieldLabel(field)}</dt><dd>{Array.isArray(baseline[field]) ? baseline.name_parts.join(" ") : baseline[field] ?? t("notRecorded")}</dd>
       </div>)}</dl>
-      <label><input type="checkbox" checked={confirmed} disabled={disabled} onChange={event => setConfirmed(event.target.checked)} /> {t("confirmFresh")}</label>
+      <label><input type="checkbox" checked={confirmed} disabled={disabled} onChange={event => { if (!isLocked()) setConfirmed(event.target.checked); }} /> {t("confirmFresh")}</label>
     </section>}
     <div className={styles.actions}>
-      {receipt ? <button type="button" className="button-primary" disabled={pending} onClick={() => void runRequest(requestSignal => createPatient(receipt, requestSignal))}>{t("reconcileReceipt")}</button> :
-        refreshRequired && baseline ? <button type="button" className="button-primary" disabled={pending} onClick={() => void runRequest(requestSignal => refreshCurrent(baseline, refreshRequired, requestSignal))}>{t("refreshRecord")}</button> :
+      {receipt ? <button type="button" className="button-primary" disabled={pending} onClick={() => void runRequest(receipt, requestSignal => createPatient(receipt, requestSignal))}>{t("reconcileReceipt")}</button> :
+        refreshRequired && baseline ? <button type="button" className="button-primary" disabled={pending} onClick={() => {
+          const command = activeCommand.current;
+          if (command) void runRequest(command, requestSignal => refreshCurrent(command, baseline, refreshRequired, requestSignal));
+        }}>{t("refreshRecord")}</button> :
           <button type="submit" className="button-primary" disabled={disabled || (reviewRequired && !confirmed) || (!!baseline && !Object.keys(changes).length)}>{t(pending ? "saving" : baseline ? "save" : "register")}</button>}
       {pending && <span role="status">{t("saving")}</span>}
-      {onCancel && !receipt && !refreshRequired && <button type="button" className="button-secondary" disabled={pending} onClick={onCancel}>{t("cancel")}</button>}
+      {onCancel && !receipt && !refreshRequired && <button type="button" className="button-secondary" disabled={disabled} onClick={() => { if (!isLocked()) onCancel(); }}>{t("cancel")}</button>}
     </div>
   </form>;
 }

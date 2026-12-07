@@ -15,7 +15,7 @@ async function delegate(request: Request, context: RouteContext): Promise<Respon
       ["archive", "unarchive"].includes(segments[1]) ? ["POST"] : [];
   if (!allowed.includes(request.method)) return failure(403);
   const path = `/v1/patients${segments.length ? `/${segments.join("/")}` : ""}`;
-  return forwardPrivate(request, { path, purpose: "PATIENT_REGISTRY", method: request.method });
+  return forwardPrivate(request, { path, purpose: "PATIENT_REGISTRY", method: request.method, requiresSessionMarker: true });
 }
 
 export const GET = delegate;

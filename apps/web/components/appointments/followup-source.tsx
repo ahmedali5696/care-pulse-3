@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { ApiError, apiRequest, type ApiEnvelope } from "../../lib/api";
+import { ApiError, type ApiEnvelope } from "../../lib/api";
 import { formatCairoDate } from "../../lib/format";
 import { useProtectedSession } from "../clinic-shell";
 import { validateQualification, type Qualification, type SourceChoice } from "./booking-model";
@@ -20,7 +20,7 @@ type Props = {
 export function FollowupSource({ patientId, serviceDate, disabled, onSource }: Props) {
   const t = useTranslations("booking");
   const locale = useLocale();
-  const { signal } = useProtectedSession();
+  const { signal, request, recovery } = useProtectedSession();
   const uid = useId();
   const [candidates, setCandidates] = useState<SourceCandidate[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -42,7 +42,7 @@ export function FollowupSource({ patientId, serviceDate, disabled, onSource }: P
     try {
       const query = new URLSearchParams({ patient_id: patientId, status: "Completed", limit: "25" });
       if (next) query.set("cursor", next);
-      const { data: page } = await apiRequest<ApiEnvelope<SourcePage>>("/api/appointments?" + query, { signal: requestSignal });
+      const { data: page } = await request<ApiEnvelope<SourcePage>>("/api/appointments?" + query, { signal: requestSignal });
       requestSignal.throwIfAborted();
       if (!Array.isArray(page.items) || (page.next_cursor !== null && typeof page.next_cursor !== "string")) throw new ApiError(503, "UNAVAILABLE");
       const examinations = page.items.filter(candidate => candidate.patient_id === patientId &&
@@ -56,9 +56,10 @@ export function FollowupSource({ patientId, serviceDate, disabled, onSource }: P
         listRequest.current = null; setListBusy(false);
       }
     }
-  }, [patientId, signal]);
+  }, [patientId, signal, request]);
 
   async function preview(appointmentId: string) {
+    if (recovery.isLocked()) return;
     previewRequest.current?.abort();
     setSelected(appointmentId); setSource(null); onSource(null); setPreviewError(null);
     if (!appointmentId) { setPreviewBusy(false); return; }
@@ -68,7 +69,7 @@ export function FollowupSource({ patientId, serviceDate, disabled, onSource }: P
     setPreviewBusy(true);
     try {
       const query = new URLSearchParams({ intended_service_date: serviceDate });
-      const { data: detail } = await apiRequest<ApiEnvelope<SourceDetail>>("/api/appointments/" + appointmentId + "?" + query, { signal: requestSignal });
+      const { data: detail } = await request<ApiEnvelope<SourceDetail>>("/api/appointments/" + appointmentId + "?" + query, { signal: requestSignal });
       requestSignal.throwIfAborted();
       if (detail.id !== appointmentId || detail.patient_id !== patientId || detail.status !== "Completed" ||
           detail.service_type !== "NEW_EXAMINATION") throw new ApiError(503, "UNAVAILABLE");

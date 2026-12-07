@@ -36,7 +36,15 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from test_patients import PATIENT, browser_request
 from test_patients import invited_patients as invited_patients  # noqa: PLC0414
-from test_sessions import _WEB, _database, _login, _mutation_headers
+from test_sessions import (
+    _WEB,
+    EXPECTED_SESSION,
+    _database,
+    _login,
+    _mutation_headers,
+    discover_session_marker,
+    record_continuity_canaries,
+)
 from test_staff import _changes, _staff_command
 from test_w3_visit_bff import _admitted_visit
 
@@ -118,9 +126,9 @@ def _denied(response, status):
     assert reply["error"]["code"] in codes[status]
 
 
-def _patient(cookie):
+def _patient(cookie, *, marker=None):
     status, reply = browser_request(
-        cookie, method="POST", body=PATIENT, key=str(uuid4())
+        cookie, method="POST", body=PATIENT, key=str(uuid4()), marker=marker
     )
     assert status == 201
     return reply["data"]["id"]
@@ -1449,6 +1457,8 @@ class _TransportProxy(ThreadingHTTPServer):
         self.resume = Event()
         self.resume_preflights = 0
         self.errors = []
+        self.continuity_marker = None
+        self.continuity_checked = Event()
 
     def handle_error(self, request, client_address):
         self.errors.append("proxy handler failed")
@@ -1517,6 +1527,23 @@ class _TransportHandler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         path = url.path
         server = self.server
+        if server.continuity_marker is not None and (self.command, path) == (
+            "POST",
+            "/v1/patients",
+        ):
+            if (
+                EXPECTED_SESSION in self.headers
+                or "Cookie" in self.headers
+                or not self.headers.get("X-CarePulse-Session-Id")
+                or any(
+                    server.continuity_marker in value for value in self.headers.values()
+                )
+            ):
+                server.errors.append(
+                    "private Patient request leaked continuity input or lost signed identity"
+                )
+            else:
+                server.continuity_checked.set()
         interrupt = server.interrupt_target
         if not server.permits(self.command, url):
             self._drop()
@@ -1672,7 +1699,11 @@ def test_bff_transport_loss_and_interruption_reconciles_exact_progress(transport
     proxy, sessions = transport_proxy
     first, last = b"a" * CHUNK, b"b" * 29
     whole = first + last
-    patient = _patient(sessions.owner)
+    proxy.continuity_marker = discover_session_marker(sessions.owner)
+    record_continuity_canaries(proxy.continuity_marker)
+    patient = _patient(sessions.owner, marker=proxy.continuity_marker)
+    assert proxy.continuity_checked.is_set() and not proxy.errors
+    proxy.continuity_marker = None
     recovered = _init(sessions.owner, patient, len(whole))
     target = recovered["attachment_id"]
     proxy.recover_target = f"/v1/attachments/{target}"

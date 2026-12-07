@@ -4,14 +4,14 @@ import { useLocale, useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import { useTransition } from "react";
 
-export function LocaleSwitcher() {
+export function LocaleSwitcher({ onBeforeChange }: { onBeforeChange?: () => boolean } = {}) {
   const locale = useLocale();
   const t = useTranslations("locale");
   const router = useRouter();
   const [pending, startTransition] = useTransition();
 
   function choose(next: "ar" | "en") {
-    if (next === locale || pending) return;
+    if (next === locale || pending || (onBeforeChange && !onBeforeChange())) return;
     const secure = window.location.protocol === "https:" ? "; Secure" : "";
     document.cookie = `NEXT_LOCALE=${next}; Path=/; Max-Age=31536000; SameSite=Lax${secure}`;
     startTransition(() => router.refresh());

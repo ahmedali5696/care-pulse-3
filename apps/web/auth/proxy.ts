@@ -1,10 +1,10 @@
 import { loadWebConfig } from "../config.ts";
 import { isCompatEnabled, loadCompatWebConfig } from "../compat/admission.ts";
-import { currentActor } from "./session.ts";
+import { currentActor, matchesSessionMarker } from "./session.ts";
 import { failure, validMutation } from "./http.ts";
 import { canonicalPath, signRequest } from "./signing.ts";
 
-type ApprovedRoute = { path: string; purpose: string | ((body: Uint8Array) => string | null); method: string; requiredRole?: "DOCTOR_OWNER" };
+type ApprovedRoute = { path: string; purpose: string | ((body: Uint8Array) => string | null); method: string; requiredRole?: "DOCTOR_OWNER"; requiresSessionMarker?: boolean };
 const MAX_MUTATION_BODY_BYTES = 1_048_576;
 
 export async function boundedBody(request: Request): Promise<Uint8Array | null> {
@@ -58,6 +58,9 @@ export async function forwardPrivate(request: Request, route: ApprovedRoute): Pr
   if (route.requiredRole && actor.role !== route.requiredRole) return failure(403);
   try {
     const config = loadWebConfig();
+    if (route.requiresSessionMarker && !matchesSessionMarker(
+      request.headers.get("X-CarePulse-Expected-Session"), actor, config.authSecret,
+    )) return failure(401);
     const path = canonicalPath(route.path);
     const rawQuery = new URL(request.url).search.slice(1);
     const body = await boundedBody(request);

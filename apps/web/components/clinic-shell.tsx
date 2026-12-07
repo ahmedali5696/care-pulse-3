@@ -3,14 +3,15 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { LayoutGrid, CalendarCheck, CalendarDays, LogOut, ArrowRight, Users } from "lucide-react";
-import { apiRequest, ApiError, getSession, SESSION_LOST, type Session } from "../lib/api";
+import { apiRequest, ApiError, bindProtectedRequest, getSession, sameAuthority, SESSION_LOST, SESSION_UNAVAILABLE, type Session } from "../lib/api";
+import { RecoveryNotice, useCommandRecovery, type RecoveryControl } from "./command-recovery";
 import { LocaleSwitcher } from "./locale-switcher";
 import styles from "./clinic-shell.module.css";
 
 type Phase = "ready" | "checking" | "unavailable" | "lost" | "signingOut" | "logoutFailed";
-const ProtectedContext = createContext<{ session: Session; signal: AbortSignal } | null>(null);
+const ProtectedContext = createContext<{ session: Session; signal: AbortSignal; request: typeof apiRequest; recovery: RecoveryControl } | null>(null);
 
 export function useProtectedSession() {
   const scope = useContext(ProtectedContext);
@@ -23,13 +24,8 @@ function roleKey(session: Session) {
   return session.operational_manager ? "manager" : "receptionist";
 }
 
-function sameAuthority(previous: Session, current: Session): boolean {
-  return previous.id === current.id && previous.organization_id === current.organization_id &&
-    previous.role === current.role && previous.operational_manager === current.operational_manager;
-}
-
-function useLiveSession(initialSession: Session) {
-  const [session, setSession] = useState(initialSession);
+function useLiveSession(initialSession: Session, pathname: string) {
+  const [session] = useState(initialSession);
   const [phase, setPhase] = useState<Phase>("checking");
   const liveSession = useRef(initialSession);
   const scope = useRef(new AbortController());
@@ -69,12 +65,9 @@ function useLiveSession(initialSession: Session) {
       const fresh = await getSession(AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]));
       if (controller.signal.aborted || terminal.current) return;
       if (!sameAuthority(liveSession.current, fresh)) { loseSession(); return; }
-      if (fresh.revision !== liveSession.current.revision || scope.current.signal.aborted) {
-        scope.current.abort();
+      if (scope.current.signal.aborted) {
         scope.current = new AbortController();
       }
-      liveSession.current = fresh;
-      setSession(fresh);
       setPhase("ready");
     } catch (error) {
       if (controller.signal.aborted || terminal.current) return;
@@ -92,16 +85,17 @@ function useLiveSession(initialSession: Session) {
       rememberFocus();
       check.current?.abort();
       check.current = null;
+      if (shell.current) shell.current.hidden = true;
       setPhase("unavailable");
     };
     const pageHide = () => {
-      scope.current.abort();
-      check.current?.abort();
+      clearProtected();
       logoutRequest.current?.abort();
-      if (shell.current) shell.current.hidden = true;
+      setPhase("lost");
     };
     const pageShow = (event: PageTransitionEvent) => { if (event.persisted) window.location.reload(); };
     window.addEventListener(SESSION_LOST, loseSession);
+    window.addEventListener(SESSION_UNAVAILABLE, offline);
     window.addEventListener("focus", visible);
     window.addEventListener("online", revalidate);
     window.addEventListener("offline", offline);
@@ -115,6 +109,7 @@ function useLiveSession(initialSession: Session) {
       logoutRequest.current?.abort();
       check.current = null;
       window.removeEventListener(SESSION_LOST, loseSession);
+      window.removeEventListener(SESSION_UNAVAILABLE, offline);
       window.removeEventListener("focus", visible);
       window.removeEventListener("online", revalidate);
       window.removeEventListener("offline", offline);
@@ -122,7 +117,7 @@ function useLiveSession(initialSession: Session) {
       window.removeEventListener("pageshow", pageShow);
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [loseSession, revalidate, rememberFocus]);
+  }, [clearProtected, loseSession, revalidate, rememberFocus]);
 
   useEffect(() => {
     if (phase !== "ready" || !restoreFocus.current) return;
@@ -132,10 +127,10 @@ function useLiveSession(initialSession: Session) {
     focusable?.focus({ preventScroll: true });
   }, [phase]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!sameAuthority(liveSession.current, initialSession)) loseSession();
-    else if (liveSession.current.revision !== initialSession.revision) void revalidate();
-  }, [initialSession, loseSession, revalidate]);
+    else void revalidate();
+  }, [initialSession, pathname, loseSession, revalidate]);
 
   async function signOut() {
     if (logoutRequest.current) return;
@@ -166,12 +161,12 @@ function SessionNotice({ phase, retry, signOut }: { phase: Phase; retry: () => v
   </main>;
 }
 
-function ClinicNavigation({ pathname }: { pathname: string }) {
+function ClinicNavigation({ pathname, permitExit }: { pathname: string; permitExit: () => boolean }) {
   const t = useTranslations("shell");
   return <nav className={styles.nav} aria-label={t("navigation")}>
     <div className={styles.navLabel}>{t("workspace")}</div>
     {([{ href: "/", key: "workspace", Icon: LayoutGrid }, { href: "/patients", key: "patients", Icon: Users }, { href: "/appointments", key: "appointments", Icon: CalendarDays }, { href: "/reconciliation", key: "reconciliation", Icon: CalendarCheck }] as const).map(({ href, key, Icon }) => (
-      <Link key={href} href={href} prefetch={false} className={`${styles.navLink} ${pathname === href || (href !== "/" && pathname.startsWith(href + "/")) ? styles.active : ""}`} aria-current={pathname === href || (href !== "/" && pathname.startsWith(href + "/")) ? "page" : undefined}>
+      <Link key={href} href={href} prefetch={false} onNavigate={event => { if (!permitExit()) event.preventDefault(); }} className={`${styles.navLink} ${pathname === href || (href !== "/" && pathname.startsWith(href + "/")) ? styles.active : ""}`} aria-current={pathname === href || (href !== "/" && pathname.startsWith(href + "/")) ? "page" : undefined}>
         <Icon size={20} aria-hidden="true" />{t(key)}
       </Link>
     ))}
@@ -181,16 +176,39 @@ function ClinicNavigation({ pathname }: { pathname: string }) {
 export function ClinicShell({ initialSession, children }: { initialSession: Session; children: ReactNode }) {
   const t = useTranslations("shell");
   const pathname = usePathname();
-  const { session, phase, signal, shell, revalidate, signOut } = useLiveSession(initialSession);
+  const { session, phase, signal, shell, revalidate, signOut } = useLiveSession(initialSession, pathname);
+  const request = useMemo(() => bindProtectedRequest(session, signal), [session, signal]);
+  const recovery = useCommandRecovery(session, signal, pathname);
+  const notice = useRef<HTMLElement>(null);
+  const detached = recovery.pending?.detached;
+  useEffect(() => {
+    if (detached && phase === "ready") notice.current?.focus();
+  }, [detached, phase]);
+  useLayoutEffect(() => {
+    if (recovery.generation > 0 && !signal.aborted) document.getElementById("clinic-content")?.focus({ preventScroll: true });
+  }, [recovery.generation, signal]);
+
+  function permitExit() {
+    if (!recovery.isLocked()) return true;
+    notice.current?.focus();
+    return false;
+  }
+
+  function guardLink(event: MouseEvent<HTMLDivElement>) {
+    if (!recovery.isLocked() || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const anchor = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[href]") : null;
+    if (!anchor || anchor.target === "_blank" || anchor.hasAttribute("download") || anchor.getAttribute("href")?.startsWith("#")) return;
+    if (new URL(anchor.href).origin === window.location.origin && !permitExit()) event.preventDefault();
+  }
   const role = t(roleKey(session));
   const location = t(pathname === "/reconciliation" ? "reconciliation" : pathname === "/appointments" ? "appointments" : pathname === "/patients" || pathname.startsWith("/patients/") ? "patients" : "workspace");
   const cleared = phase === "lost" || phase === "signingOut" || phase === "logoutFailed" || !sameAuthority(session, initialSession);
   return <>
-    {!cleared && <div ref={shell} className={styles.shell} hidden={phase !== "ready"}>
+    {!cleared && <div ref={shell} className={styles.shell} hidden={phase !== "ready"} onClickCapture={guardLink}>
       <a href="#clinic-content" className={styles.skipLink}>{t("skipToContent")}</a>
       <aside className={styles.rail}>
-        <Link href="/" prefetch={false} className={styles.brand}>{t("brand")}</Link>
-        <ClinicNavigation pathname={pathname} />
+        <Link href="/" prefetch={false} onNavigate={event => { if (!permitExit()) event.preventDefault(); }} className={styles.brand}>{t("brand")}</Link>
+        <ClinicNavigation pathname={pathname} permitExit={permitExit} />
         <div className={styles.railFooter}>
           <strong className={styles.role}>{role}</strong>
           <button className={styles.logout} onClick={signOut}><LogOut size={18} aria-hidden="true" />{t("signOut")}</button>
@@ -199,10 +217,11 @@ export function ClinicShell({ initialSession, children }: { initialSession: Sess
       <div className={styles.mainColumn}>
         <header className={styles.header}>
           <div className={styles.location}><span className={styles.marker}>{t("currentLocation")}</span> {location}</div>
-          <div className={styles.headerTools}><LocaleSwitcher /><span className={styles.headerRole}>{role}</span></div>
+          <div className={styles.headerTools}><LocaleSwitcher onBeforeChange={permitExit} /><span className={styles.headerRole}>{role}</span></div>
         </header>
         <main id="clinic-content" tabIndex={-1} className={styles.content}>
-          <ProtectedContext.Provider key={`${session.id}:${session.organization_id}:${session.revision}`} value={{ session, signal }}>
+          <RecoveryNotice recovery={recovery} notice={notice} />
+          <ProtectedContext.Provider key={recovery.generation} value={{ session, signal, request, recovery }}>
             {children}
           </ProtectedContext.Provider>
         </main>
@@ -214,7 +233,7 @@ export function ClinicShell({ initialSession, children }: { initialSession: Sess
 
 export function ClinicWorkspace() {
   const t = useTranslations("shell");
-  const { session } = useProtectedSession();
+  const { session, recovery } = useProtectedSession();
   const permission = `${roleKey(session)}Description` as const;
   return <div className={styles.workspace}>
     <h1>{t("workspace")}</h1>
@@ -225,19 +244,19 @@ export function ClinicWorkspace() {
         <div className={styles.operationCopy}>
           <h3>{t("patients")}</h3><p>{t("patientsDescription")}</p>
         </div>
-        <Link href="/patients" prefetch={false} className={`button-primary ${styles.action}`}>{t("openPatients")} <ArrowRight size={19} aria-hidden="true" /></Link>
+        <Link href="/patients" prefetch={false} onNavigate={event => { if (recovery.isLocked()) event.preventDefault(); }} className={`button-primary ${styles.action}`}>{t("openPatients")} <ArrowRight size={19} aria-hidden="true" /></Link>
       </div>
       <div className={styles.operationRow}>
         <div className={styles.operationCopy}>
           <h3>{t("appointments")}</h3><p>{t("appointmentsDescription")}</p>
         </div>
-        <Link href="/appointments" prefetch={false} className={`button-primary ${styles.action}`}>{t("openAppointments")} <ArrowRight size={19} aria-hidden="true" /></Link>
+        <Link href="/appointments" prefetch={false} onNavigate={event => { if (recovery.isLocked()) event.preventDefault(); }} className={`button-primary ${styles.action}`}>{t("openAppointments")} <ArrowRight size={19} aria-hidden="true" /></Link>
       </div>
       <div className={styles.operationRow}>
         <div className={styles.operationCopy}>
           <h3>{t("reconciliation")}</h3><p>{t("reconciliationDescription")}</p>
         </div>
-        <Link href="/reconciliation" prefetch={false} className={`button-primary ${styles.action}`}>{t("openReconciliation")} <ArrowRight size={19} aria-hidden="true" /></Link>
+        <Link href="/reconciliation" prefetch={false} onNavigate={event => { if (recovery.isLocked()) event.preventDefault(); }} className={`button-primary ${styles.action}`}>{t("openReconciliation")} <ArrowRight size={19} aria-hidden="true" /></Link>
       </div>
     </section>
     <section className={styles.permission} aria-labelledby="permissions-title">

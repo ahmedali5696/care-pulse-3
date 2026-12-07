@@ -35,7 +35,7 @@ async function delegate(request: Request, context: RouteContext): Promise<Respon
     segments.length === 1 && UUID.test(segments[0]) ? ["GET"] : [];
   if (!allowed.includes(request.method)) return failure(403);
   const path = `/v1/appointments${segments.length ? `/${segments[0]}` : ""}`;
-  return forwardPrivate(request, { path, purpose: "APPOINTMENT_BOOKING", method: request.method });
+  return forwardPrivate(request, { path, purpose: "APPOINTMENT_BOOKING", method: request.method, requiresSessionMarker: true });
 }
 
 export const GET = delegate;

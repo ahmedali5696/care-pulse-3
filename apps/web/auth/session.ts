@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import type { PoolClient } from "pg";
 import { loadWebConfig } from "../config.ts";
 import { checkWebPoolCheckout, isCompatEnabled } from "../compat/admission.ts";
@@ -18,6 +19,18 @@ type Authority = {
 
 export type CurrentActor = Authority & { sessionId: string };
 const loginAuthority = new AsyncLocalStorage<Authority>();
+
+export function sessionMarker(actor: CurrentActor, authSecret: string): string {
+  return createHmac("sha256", authSecret).update(JSON.stringify([
+    "carepulse:session-continuity:v1", actor.organizationId, actor.staffId, actor.sessionId,
+    actor.securityRevision, actor.staffRevision, actor.role, actor.operationalManager,
+  ]), "utf8").digest("hex");
+}
+
+export function matchesSessionMarker(expected: string | null, actor: CurrentActor, authSecret: string): boolean {
+  if (expected === null || expected.length !== 64 || !/^[0-9a-f]{64}$/.test(expected)) return false;
+  return timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(sessionMarker(actor, authSecret), "hex"));
+}
 
 async function resolveTenant(userId: string): Promise<string | null> {
   const lookup = await authDatabase(loadWebConfig()).query<{ tenant: string }>(

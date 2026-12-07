@@ -81,6 +81,56 @@ Resolve live capability alongside existing session/staff authorization on each r
 
 U-01/U-08 implementation must review CurrentActor/session projection, effective Web DB read privileges and revocation tests. If a narrow function/grant is needed, use separately reviewed forward-only authorization work; never grant broad staff SELECT. This is an additive projection recommendation, not a new role or approved implementation.
 
+## PO-approved T029/R02 session continuity amendment
+
+**2026-12-06 — PO APPROVED contract and SC-01–SC-15 only; executable OPEN/UNVERIFIED.** This narrow exception to the T029 prohibition on contract changes supplements the existing session/capability projection and U-02/U-03 interfaces; it does not authorize implementation. Static review at `5c4d8c6d508e01f39e4bd518aa801bc3c1b63a22`: `auth/session.ts` already returns validated native `sessionId` on `CurrentActor`, `auth/http.ts::sessionResponse` omits it, `lib/api.ts` uses the current cookie, `clinic-shell.tsx::sameAuthority` cannot distinguish same-account sessions, and `auth/proxy.ts::forwardPrivate` signs the actual actor without checking UI expectation. A separate session preflight alone cannot close the cookie-replacement race.
+
+### Exact session projection and derivation
+
+`GET /api/session` remains no-store and returns exactly `{data:{id,organization_id,role,revision,operational_manager,session_marker}}`. The required `session_marker` is 64 lowercase hexadecimal characters, derived only on the server from the validated actor and existing server-only auth secret:
+
+```ts
+HMAC_SHA256(authSecret, JSON.stringify([
+  "carepulse:session-continuity:v1",
+  actor.organizationId, actor.staffId, actor.sessionId,
+  actor.securityRevision, actor.staffRevision, actor.role,
+  actor.operationalManager
+])).toHex()
+```
+
+This is normative derivation pseudocode: UTF-8 JSON serialization of the ordered array of actual actor values, full SHA-256 digest in lowercase hex; no truncation or browser input. Stable across unchanged native-session activity, locale, route, nonce and timestamps; distinct across native sessions and authority changes. Rotation invalidates prior markers, with no old-key or staff-ID fallback. No new secret, cookie, raw session identifier, bearer token, session table or policy timing value. The native session ID remains internal. The existing login response is unchanged. Session discovery/revalidation (`GET /api/session`, including the server layout call) does not require an expected marker: it bootstraps a fresh context or compares against an existing immutable context, never rebinds an unresolved command. Missing/malformed marker in a successful projection is unsupported/unavailable and fails closed in the frontend.
+
+### Exact affected route/method allowlist
+
+Require exactly one `X-CarePulse-Expected-Session` header containing the captured marker on **all** requests in the following 12 route/method pairs, regardless of caller, query selectors or whether the browser calls the operation a retry. `{id}` denotes the existing validated UUID path segment, not a wildcard for descendants. Preserve the existing route/method/purpose and query/body validation; this table grants no new route or role access.
+
+| Method | Browser path | Existing signed purpose | T029 dependency |
+| --- | --- | --- | --- |
+| GET | `/api/patients` | PATIENT_REGISTRY | Directory, family lookup, patient chooser |
+| POST | `/api/patients` | PATIENT_REGISTRY | Registration and exact-key recovery |
+| GET | `/api/patients/{id}` | PATIENT_REGISTRY | Detail, edit/lifecycle reconciliation and refetch |
+| PATCH | `/api/patients/{id}` | PATIENT_REGISTRY | Demographic update |
+| POST | `/api/patients/{id}/archive` | PATIENT_REGISTRY | Archive |
+| POST | `/api/patients/{id}/unarchive` | PATIENT_REGISTRY | Unarchive |
+| GET | `/api/appointments` | APPOINTMENT_BOOKING | Calendar, patient history, source lookup, booking recovery collection read |
+| POST | `/api/appointments` | APPOINTMENT_BOOKING | Booking and exact-key recovery |
+| GET | `/api/appointments/{id}` | APPOINTMENT_BOOKING | History/source detail and frozen receipt verification |
+| GET | `/api/visits/{id}` | VISIT_READ | Existing role-safe history reference |
+| GET | `/api/settings/pricing` | SETTINGS_PRICING | Booking quote and existing pricing read variants |
+| GET | `/api/slots` | SLOTS | Calendar/booking candidates and freshness |
+
+Source inventory: `apps/web/app/api/{patients,appointments,settings,visits}/[[...path]]/route.ts`, `slots/route.ts`; current U-02 patient pages/form/history/archive/chooser and U-03 calendar/booking/followup-source consumers. Bind supporting reads even before original dispatch to their initiating protected context, and recovery reads to the immutable original context. All other methods/subpaths are excluded, including appointment check-in/cancel/replace/reschedule/bulk/manual-no-show, Visit mutations, settings mutations and other settings reads, patient exports, attachments, downloads, SSE/push/notification/report routes, staff and invitation/reset/login/logout routes. Incumbent reconciliation is an R02 shell exit destination; its `/api/reconciliation` and `/api/days/*` operations are not U-02/U-03 recovery dependencies and remain unchanged. Preserve existing auth and shared shell invalidation there; no U-09 implementation or new endpoint scope. Session discovery is the exception described above, not a thirteenth mandatory-header pair.
+
+### Request-time enforcement and compatibility
+
+In the existing BFF `forwardPrivate` path, after existing route/method, origin/CSRF and compatibility checks and successful `currentActor(request)`, require the allowlisted precondition before signing/forwarding. Validate exact length/format and reject duplicate/combined values; constant-time compare with the server-derived marker. The same validated actor instance supplies comparison and existing internal signing identity; no independent lookup/substitution or browser authority. Missing, malformed, duplicate, forged or mismatched required marker: existing sanitized 401 `UNAUTHENTICATED`/no-store, no echo and no private forwarding (no domain read, receipt disclosure or mutation). No valid session remains 401, dependency failure 503, invalid CSRF/origin/prohibited operation and existing role denials retain their 403 semantics. The header is consumed only by the BFF; never forward it or let it replace trusted identity. Preserve exact canonical signed method/path/query/body/idempotency key, fresh nonce, actual native session ID/security revision, independent DB HMAC and F-01 operation/resource binding. No FastAPI, schema, RLS, domain receipt or signature changes.
+
+Existing FastAPI `identity/authorization.py::_session_is_live/protected_transaction` and `lock_native_session_authority` (0010) recheck the signed native session under live authority and session lock. Cookie replacement before dispatch or between revalidation/recovery steps must reject substitution; A remains independently usable where its native session is still valid. Revocation-first denies; authorization-first may commit under A, never reattribute to B or claim rollback. Keep password reset, grant/disable/suspension, idle/absolute expiry, throttle and logout semantics unchanged. Obsolete response handling is specified in [UI R02](ui.md#r02--route-exit-and-authority-safe-reconciliation).
+
+Current clients (including actual HTTP/browser fixtures) must discover a real marker and use it on each affected request; never fabricate one or add a test bypass. New UI + old BFF missing marker fails closed; old UI + corrected BFF missing header fails closed until compatible reload; no permissive mixed-version fallback. Preserve F-02 immutable Historical/bounded Compatibility sources, existing predecessor expectations in their own historical boundary, and exact current DTO assertions with the additive field. No blanket header requirement on unrelated routes. No raw token, ID or marker in logs, URLs, durable storage, analytics, shared cache, audit or public evidence. Synthetic test artifacts must be sanitized.
+
+See [SC-01–SC-15 acceptance](../spec.md#t029r02-session-continuity-acceptance), [transient model](../data-model.md#transient-ui-state), [assignment](../tasks.md#batch-1--functional-integrity) and [evidence](../quickstart.md#2026-12-06--t029r02-session-continuity-amendment). Implementation, review and exact-SHA proof remain separately gated.
+
 ## Supporting-contract approval boundaries
 
 These proposals resolve design shape for independent review; they do not close the execution gates in tasks.md. PRD FR-013/014/037/059a/071 and BR-036, Domain INV-09/13/25/37, the System Design's BFF/F-01 boundary and the existing B-06/07/11/17/24 contracts remain authoritative. Reuse their calculations, transactions and custody; do not introduce pricing administration for ordinary Receptionists, a second settings store or a device permission system.

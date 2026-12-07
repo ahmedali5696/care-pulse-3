@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslations } from "next-intl";
-import { apiRequest, type ApiEnvelope } from "../../../lib/api";
+import type { ApiEnvelope } from "../../../lib/api";
 import { useProtectedSession } from "../../../components/clinic-shell";
 import { PatientForm } from "../../../components/patients/patient-form";
 import type { PatientPage, ReadPatient } from "../../../components/patients/patient-model";
@@ -16,15 +16,16 @@ const activeFilters: Filters = { name: "", phone: "", archived: false };
 
 function PatientChoice({ patient }: { patient: ReadPatient }) {
   const t = useTranslations("patientRegistry");
+  const { recovery } = useProtectedSession();
   return <li className={styles.row}>
     <PatientChoiceIdentity patient={patient} />
-    <Link className="button-secondary" href={"/patients/" + patient.id} prefetch={false} aria-label={t("openNamed", { name: patient.name_parts.join(" "), id: patient.id })}>{t("openPatient")}</Link>
+    <Link className="button-secondary" href={"/patients/" + patient.id} prefetch={false} aria-disabled={recovery.locked} onNavigate={event => { if (recovery.isLocked()) event.preventDefault(); }} aria-label={t("openNamed", { name: patient.name_parts.join(" "), id: patient.id })}>{t("openPatient")}</Link>
   </li>;
 }
 
 export default function PatientDirectory() {
   const t = useTranslations("patientRegistry");
-  const { signal } = useProtectedSession();
+  const { signal, request, recovery } = useProtectedSession();
   const [mounted, setMounted] = useState(false);
   const [filters, setFilters] = useState<Filters>(activeFilters);
   const [query, setQuery] = useState<Query>(activeFilters);
@@ -45,7 +46,7 @@ export default function PatientDirectory() {
     const readSignal = AbortSignal.any([signal, controller.signal]);
     async function load() {
       try {
-        const { data: patients } = await apiRequest<ApiEnvelope<PatientPage>>(patientListPath(query), { signal: readSignal });
+        const { data: patients } = await request<ApiEnvelope<PatientPage>>(patientListPath(query), { signal: readSignal });
         if (!readSignal.aborted) setListing({ query, page: patients });
       } catch (error) {
         if (!readSignal.aborted) setListing({ query, error: patientListError(error) });
@@ -53,7 +54,7 @@ export default function PatientDirectory() {
     }
     void load();
     return () => controller.abort();
-  }, [query, signal, filtersChanged]);
+  }, [query, signal, filtersChanged, request]);
 
   useEffect(() => {
     if (registration) registrationHeading.current?.focus();
@@ -63,10 +64,12 @@ export default function PatientDirectory() {
 
   function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (recovery.isLocked()) return;
     setQuery({ ...filters });
   }
 
-  function registeredPatient(patient: ReadPatient) {
+  function registeredPatient(patient: ReadPatient, commandSignal: AbortSignal) {
+    if (signal.aborted || commandSignal.aborted) return;
     setRegistered(patient);
     setRegistration(false);
     setQuery({ ...filters });
@@ -75,31 +78,31 @@ export default function PatientDirectory() {
   return <div className={styles.page}>
     <header className={styles.heading}>
       <div><h1>{t("title")}</h1><p className={styles.intro}>{t("intro")}</p></div>
-      {mounted && !registration && <button ref={registrationButton} type="button" className="button-primary" onClick={() => { setRegistered(null); setRegistration(true); }}>{t("register")}</button>}
+      {mounted && !registration && <button ref={registrationButton} type="button" className="button-primary" disabled={recovery.locked} onClick={() => { if (!recovery.isLocked()) { setRegistered(null); setRegistration(true); } }}>{t("register")}</button>}
     </header>
     {registered && <div className={styles.status} role="status">
       <p>{t("registered", { name: registered.name_parts.join(" ") })}</p>
-      <Link ref={savedLink} href={"/patients/" + registered.id} prefetch={false}>{t("openPatient")}</Link>
+      <Link ref={savedLink} href={"/patients/" + registered.id} prefetch={false} aria-disabled={recovery.locked} onNavigate={event => { if (recovery.isLocked()) event.preventDefault(); }}>{t("openPatient")}</Link>
     </div>}
     {registration && <section ref={registrationHeading} tabIndex={-1} aria-label={t("register")}>
-      <PatientForm onSaved={registeredPatient} onCancel={() => setRegistration(false)} />
+      <PatientForm onSaved={registeredPatient} onCancel={() => { if (!recovery.isLocked()) setRegistration(false); }} />
     </section>}
     {mounted && <form method="post" className={styles.toolbar} onSubmit={search}>
-      <label className={styles.field}><span>{t("searchName")}</span><input type="search" autoComplete="off" value={filters.name} onChange={event => setFilters({ ...filters, name: event.target.value })} /></label>
-      <label className={styles.field}><span>{t("searchPhone")}</span><input type="tel" dir="ltr" autoComplete="off" value={filters.phone} onChange={event => setFilters({ ...filters, phone: event.target.value })} /></label>
-      <label className={styles.field}><span>{t("recordStatus")}</span><select value={String(filters.archived)} onChange={event => setFilters({ ...filters, archived: event.target.value === "true" })}><option value="false">{t("active")}</option><option value="true">{t("archived")}</option></select></label>
-      <button type="submit" className="button-secondary">{t("search")}</button>
+      <label className={styles.field}><span>{t("searchName")}</span><input type="search" autoComplete="off" value={filters.name} disabled={recovery.locked} onChange={event => { if (!recovery.isLocked()) setFilters({ ...filters, name: event.target.value }); }} /></label>
+      <label className={styles.field}><span>{t("searchPhone")}</span><input type="tel" dir="ltr" autoComplete="off" value={filters.phone} disabled={recovery.locked} onChange={event => { if (!recovery.isLocked()) setFilters({ ...filters, phone: event.target.value }); }} /></label>
+      <label className={styles.field}><span>{t("recordStatus")}</span><select value={String(filters.archived)} disabled={recovery.locked} onChange={event => { if (!recovery.isLocked()) setFilters({ ...filters, archived: event.target.value === "true" }); }}><option value="false">{t("active")}</option><option value="true">{t("archived")}</option></select></label>
+      <button type="submit" className="button-secondary" disabled={recovery.locked}>{t("search")}</button>
     </form>}
     <section className={styles.panel} aria-labelledby="patient-results" aria-busy={!current && !filtersChanged}>
       <h2 id="patient-results">{t("results")}</h2>
       {filtersChanged ? <p role="status" className={styles.muted}>{t("applyFilters")}</p> : !current
         ? <p role="status">{t("loading")}</p> : current.error
-        ? <div className={styles.error} role="alert"><p>{t(current.error)}</p><button className="button-secondary" onClick={() => setQuery({ ...query })}>{t("retry")}</button></div> : page && <>
+        ? <div className={styles.error} role="alert"><p>{t(current.error)}</p><button className="button-secondary" disabled={recovery.locked} onClick={() => { if (!recovery.isLocked()) setQuery({ ...query }); }}>{t("retry")}</button></div> : page && <>
           <p className={styles.muted} role="status">{t(page.items.length ? "choosePatient" : "empty")}</p>
           <ul className={styles.list}>{page.items.map(patient => <PatientChoice key={patient.id} patient={patient} />)}</ul>
           <div className={styles.actions}>
-            {query.cursor && <button className="button-secondary" onClick={() => setQuery({ ...filters })}>{t("firstPage")}</button>}
-            {page.next_cursor && <button className="button-secondary" onClick={() => setQuery({ ...filters, cursor: page.next_cursor! })}>{t("nextPage")}</button>}
+            {query.cursor && <button className="button-secondary" disabled={recovery.locked} onClick={() => { if (!recovery.isLocked()) setQuery({ ...filters }); }}>{t("firstPage")}</button>}
+            {page.next_cursor && <button className="button-secondary" disabled={recovery.locked} onClick={() => { if (!recovery.isLocked()) setQuery({ ...filters, cursor: page.next_cursor! }); }}>{t("nextPage")}</button>}
           </div>
         </>}
     </section>

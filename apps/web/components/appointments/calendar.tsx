@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { ApiError, apiRequest, type ApiEnvelope } from "../../lib/api";
+import { ApiError, type ApiEnvelope } from "../../lib/api";
 import { formatCairoDate, parseQualifiedInstant } from "../../lib/format";
 import { useProtectedSession } from "../clinic-shell";
 import styles from "./appointments.module.css";
@@ -48,35 +48,36 @@ function interval(starts: string, ends: string, locale: string) {
   return cairoTime(starts, locale) + " – " + cairoTime(ends, locale);
 }
 
-function useCalendarRead<T>(path: string | null, generation: number | string) {
-  const { signal } = useProtectedSession();
+function useCalendarRead<T>(path: string | null, generation: number | string, refreshScope: AbortSignal) {
+  const { signal, request } = useProtectedSession();
   const key = JSON.stringify([path, generation]);
   const [state, setState] = useState<ReadState<T> | null>(null);
   useEffect(() => {
-    if (!path) return;
+    if (!path || refreshScope.aborted || signal.aborted) return;
     const controller = new AbortController();
-    const requestSignal = AbortSignal.any([signal, controller.signal, AbortSignal.timeout(15_000)]);
+    const requestSignal = AbortSignal.any([signal, refreshScope, controller.signal, AbortSignal.timeout(15_000)]);
     async function load() {
       try {
-        const response = await apiRequest<ApiEnvelope<T>>(path!, { signal: requestSignal });
+        const response = await request<ApiEnvelope<T>>(path!, { signal: requestSignal });
         requestSignal.throwIfAborted();
         setState({ key, data: response.data });
       } catch (error) {
-        if (!signal.aborted && !controller.signal.aborted) setState({ key, error: readError(error) });
+        if (!signal.aborted && !refreshScope.aborted && !controller.signal.aborted) setState({ key, error: readError(error) });
       }
     }
     void load();
     return () => controller.abort();
-  }, [path, key, signal]);
+  }, [path, key, signal, request, refreshScope]);
   return state?.key === key ? state : null;
 }
 
 type CalendarProps = {
   filters: CalendarFilters; onFilters: (filters: CalendarFilters) => void;
-  patient: { id: string; name: string } | null; locked: boolean; generation: number;
+  patient: { id: string; name: string } | null; locked: boolean; generation: number; refreshScope: AbortSignal;
 };
 
-export function Calendar({ filters, onFilters, patient, locked, generation }: CalendarProps) {
+export function Calendar({ filters, onFilters, patient, locked, generation, refreshScope }: CalendarProps) {
+  const { recovery } = useProtectedSession();
   const t = useTranslations("appointments");
   const history = useTranslations("patientHistory");
   const locale = useLocale();
@@ -88,9 +89,10 @@ export function Calendar({ filters, onFilters, patient, locked, generation }: Ca
   if (filters.lane) query.set("lane", filters.lane);
   if (filters.patientId) query.set("patient_id", filters.patientId);
   if (cursor?.scope === scope) query.set("cursor", cursor.value);
-  const listing = useCalendarRead<AppointmentPage>(filters.date ? "/api/appointments?" + query : null, generation + ":" + retry);
+  const listing = useCalendarRead<AppointmentPage>(filters.date ? "/api/appointments?" + query : null, generation + ":" + retry, refreshScope);
   const page = listing && "data" in listing ? listing.data : null;
   function change(next: Partial<CalendarFilters>) {
+    if (recovery.isLocked()) return;
     setCursor(null);
     onFilters({ ...filters, ...next });
   }
@@ -114,7 +116,7 @@ export function Calendar({ filters, onFilters, patient, locked, generation }: Ca
       onChange={event => change({ patientId: event.target.checked ? patient.id : "" })} /> {t("onlyPatient", { name: patient.name })}</label>}
     <div className={styles.heading}>
       {filters.date && <p className={styles.muted}>{formatCairoDate(filters.date, locale)} · {t("cairoTime")}</p>}
-      <button className="button-secondary" disabled={locked} onClick={() => { setRetry(previous => previous + 1); change({}); }}>{t("refresh")}</button>
+      <button className="button-secondary" disabled={locked} onClick={() => { if (recovery.isLocked()) return; setRetry(previous => previous + 1); change({}); }}>{t("refresh")}</button>
     </div>
     {!filters.date ? <p role="status">{t("chooseDate")}</p> : !listing ? <p role="status">{t("loading")}</p>
       : "error" in listing ? <p role="alert" className={styles.error}>{t(listing.error)}</p>
@@ -123,14 +125,15 @@ export function Calendar({ filters, onFilters, patient, locked, generation }: Ca
           {page.items.map(appointment => <AppointmentRow key={appointment.id} appointment={appointment} />)}
         </ul>}
         <div className={styles.actions}>
-          {cursor?.scope === scope && <button className="button-secondary" onClick={() => setCursor(null)}>{t("firstPage")}</button>}
-          {page.next_cursor && <button className="button-secondary" onClick={() => setCursor({ scope, value: page.next_cursor! })}>{t("nextPage")}</button>}
+          {cursor?.scope === scope && <button className="button-secondary" disabled={locked} onClick={() => { if (!recovery.isLocked()) setCursor(null); }}>{t("firstPage")}</button>}
+          {page.next_cursor && <button className="button-secondary" disabled={locked} onClick={() => { if (!recovery.isLocked()) setCursor({ scope, value: page.next_cursor! }); }}>{t("nextPage")}</button>}
         </div>
       </>}
   </section>;
 }
 
 function AppointmentRow({ appointment }: { appointment: Appointment }) {
+  const { recovery } = useProtectedSession();
   const t = useTranslations("appointments");
   const h = useTranslations("patientHistory");
   const locale = useLocale();
@@ -142,18 +145,19 @@ function AppointmentRow({ appointment }: { appointment: Appointment }) {
       <span>{appointment.starts_at && appointment.ends_at ? <bdi>{interval(appointment.starts_at, appointment.ends_at, locale)}</bdi> : t("openDay")}</span>
       <span className={styles.muted}>{t("patientId")}: <bdi>{appointment.patient_id}</bdi></span>
     </div>
-    <Link href={"/patients/" + appointment.patient_id} prefetch={false}>{t("openPatient")}</Link>
+    <Link href={"/patients/" + appointment.patient_id} prefetch={false} aria-disabled={recovery.locked}
+      onNavigate={event => { if (recovery.isLocked()) event.preventDefault(); }}>{t("openPatient")}</Link>
   </li>;
 }
 
-type SlotProps = { date: string; generation: number; selection: SlotSelection | null;
+type SlotProps = { date: string; generation: number; refreshScope: AbortSignal; selection: SlotSelection | null;
   locked: boolean; onSelect: (selection: SlotSelection | null) => void; onRefresh: () => void };
 
-export function SlotPicker({ date, generation, selection, locked, onSelect, onRefresh }: SlotProps) {
+export function SlotPicker({ date, generation, refreshScope, selection, locked, onSelect, onRefresh }: SlotProps) {
   const t = useTranslations("appointments");
   const h = useTranslations("patientHistory");
   const locale = useLocale();
-  const slots = useCalendarRead<Slots>(date ? "/api/slots?" + new URLSearchParams({ service_date: date }) : null, generation);
+  const slots = useCalendarRead<Slots>(date ? "/api/slots?" + new URLSearchParams({ service_date: date }) : null, generation, refreshScope);
   const facts = slots && "data" in slots && slots.data.service_date === date ? slots.data : null;
   function choose(candidate?: Candidate) {
     if (!facts || locked) return;

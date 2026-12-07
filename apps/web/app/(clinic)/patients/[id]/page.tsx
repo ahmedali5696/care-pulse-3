@@ -10,50 +10,57 @@ import { PatientHistory } from "../../../../components/patients/history";
 import { PatientForm } from "../../../../components/patients/patient-form";
 import type { ReadPatient } from "../../../../components/patients/patient-model";
 import styles from "../../../../components/patients/patients.module.css";
-import { ApiError, apiRequest, type ApiEnvelope } from "../../../../lib/api";
+import { ApiError, type ApiEnvelope } from "../../../../lib/api";
 import { formatCairoDate } from "../../../../lib/format";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function usePatient(id: string) {
-  const { signal: sessionSignal } = useProtectedSession();
+  const { signal: sessionSignal, request: protectedRequest, recovery } = useProtectedSession();
+  const { isLocked } = recovery;
   const request = useRef<AbortController | null>(null);
   const [patient, setPatient] = useState<ReadPatient | null>(null);
   const [phase, setPhase] = useState<"loading" | "ready" | "unavailable">("loading");
 
-  const refreshPatient = useCallback(async () => {
+  const refreshPatient = useCallback(async (commandSignal?: AbortSignal) => {
+    if (sessionSignal.aborted || commandSignal?.aborted || (!commandSignal && isLocked())) return null;
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
-    const signal = AbortSignal.any([controller.signal, sessionSignal]);
+    const signal = AbortSignal.any(commandSignal ? [controller.signal, sessionSignal, commandSignal] : [controller.signal, sessionSignal]);
     try {
       if (!UUID.test(id)) throw new ApiError(404, "UNAVAILABLE");
-      const { data: fresh } = await apiRequest<ApiEnvelope<ReadPatient>>(`/api/patients/${id}`, { signal });
+      const { data: fresh } = await protectedRequest<ApiEnvelope<ReadPatient>>(`/api/patients/${id}`, { signal });
       if (fresh.id.toLowerCase() !== id.toLowerCase()) throw new ApiError(404, "UNAVAILABLE");
       if (signal.aborted) return null;
-      setPatient(fresh);
-      setPhase("ready");
+      if (!commandSignal && !isLocked()) {
+        setPatient(fresh);
+        setPhase("ready");
+      }
       return fresh;
     } catch (error) {
-      if (!signal.aborted) {
+      if (!signal.aborted && !commandSignal && !isLocked()) {
         if (error instanceof ApiError && [401, 403, 404].includes(error.status)) setPatient(null);
         setPhase("unavailable");
       }
       return null;
     }
-  }, [id, sessionSignal]);
+  }, [id, sessionSignal, protectedRequest, isLocked]);
 
   useEffect(() => {
     void refreshPatient();
     return () => request.current?.abort();
   }, [refreshPatient]);
 
-  function acceptSavedPatient(saved: ReadPatient) {
-    if (sessionSignal.aborted || saved.id.toLowerCase() !== id.toLowerCase()) return;
+  function acceptSavedPatient(saved: ReadPatient, commandSignal: AbortSignal) {
+    if (sessionSignal.aborted || commandSignal.aborted || saved.id.toLowerCase() !== id.toLowerCase()) return;
     request.current?.abort();
     setPatient(previous => previous && (saved.demographic_revision < previous.demographic_revision || saved.lifecycle_revision < previous.lifecycle_revision) ? previous : saved);
     setPhase("ready");
-    void refreshPatient();
+    void refreshPatient(commandSignal).then(fresh => {
+      if (!fresh || commandSignal.aborted || sessionSignal.aborted || isLocked()) return;
+      setPatient(previous => previous && (fresh.demographic_revision < previous.demographic_revision || fresh.lifecycle_revision < previous.lifecycle_revision) ? previous : fresh);
+    });
   }
 
   return { patient, phase, refreshPatient, acceptSavedPatient };
@@ -94,17 +101,17 @@ function ReadOnlyIntake({ patient }: { patient: ReadPatient }) {
 
 function PatientDetail({ id }: { id: string }) {
   const t = useTranslations("patientDetail");
-  const { session } = useProtectedSession();
+  const { session, recovery } = useProtectedSession();
   const { patient, phase, refreshPatient, acceptSavedPatient } = usePatient(id);
   return <div className={styles.page}>
     <header className={styles.heading}>
       <div><h1>{t("title")}</h1><p className={styles.intro}>{t("intro")}</p></div>
-      <Link href="/patients" prefetch={false} className="button-secondary">{t("back")}</Link>
+      <Link href="/patients" prefetch={false} className="button-secondary" aria-disabled={recovery.locked} onNavigate={event => { if (recovery.isLocked()) event.preventDefault(); }}>{t("back")}</Link>
     </header>
     {phase === "loading" && <p role="status" className={styles.status}>{t("loading")}</p>}
     {phase === "unavailable" && <div className={styles.error} role="alert">
       <p>{t("unavailable")}</p>
-      <button type="button" className="button-secondary" onClick={() => void refreshPatient()}>{t("retry")}</button>
+      <button type="button" className="button-secondary" disabled={recovery.locked} onClick={() => { if (!recovery.isLocked()) void refreshPatient(); }}>{t("retry")}</button>
     </div>}
     {patient && <div hidden={phase !== "ready"}>
       <div className={styles.page}>

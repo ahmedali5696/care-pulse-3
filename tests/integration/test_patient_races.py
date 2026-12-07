@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 import pytest
 from carepulse.identity.contracts import ContractError
 from carepulse.patients.lifecycle import lock_patient_for_new_appointment
+from postgres_locks import wait_for_postgres_lock
 from runtime_identity_fixture import signed_test_transaction
 from sqlalchemy import text
 from test_patients import PATIENT, create_patient, effects, private_request
@@ -33,13 +34,14 @@ def _wait_for_blocker(observer, holder_pid):
     deadline = monotonic() + 5
     while monotonic() < deadline:
         observer.execute(text("SELECT pg_stat_clear_snapshot()"))
-        if observer.scalar(
+        waiter = observer.scalar(
             text(
-                "SELECT count(*) FROM pg_stat_activity WHERE :holder = ANY(pg_blocking_pids(pid))"
+                "SELECT pid FROM pg_stat_activity WHERE :holder = ANY(pg_blocking_pids(pid))"
             ),
             {"holder": holder_pid},
-        ):
-            return
+        )
+        if waiter is not None:
+            return waiter
     pytest.fail("No real PostgreSQL lock waiter observed")
 
 
@@ -270,6 +272,89 @@ def test_committed_revocation_prevents_waiting_patient_write_and_any_success_eff
         status, denied = pending.result(timeout=10)
     assert status in (401, 403) and "data" not in denied
     assert effects(clinic) == before
+
+
+@pytest.mark.parametrize("order", ["authorization-first", "revocation-first"])
+def test_signed_native_session_deletion_serializes_with_patient_patch(
+    patient_backend, order
+):
+    clinic = patient_backend
+    actor = clinic.receptionist
+    patient = create_patient(clinic)
+    path = f"/v1/patients/{patient['id']}"
+    before = effects(clinic)
+    command = {"expected_demographic_revision": 0, "phone_raw": "01012345678"}
+
+    def patch():
+        return private_request(clinic, actor, path, method="PATCH", body=command)
+
+    def delete_session(connection):
+        assert (
+            connection.execute(
+                text('DELETE FROM public."session" WHERE id=:session'),
+                {"session": actor.session_id},
+            ).rowcount
+            == 1
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        if order == "authorization-first":
+            revoker_ready = Barrier(2)
+            revoker_pid = []
+
+            def revoke():
+                with clinic.migration.begin() as revoker:
+                    revoker_pid.append(revoker.scalar(text("SELECT pg_backend_pid()")))
+                    revoker_ready.wait(timeout=5)
+                    delete_session(revoker)
+
+            with clinic.migration.begin() as guard:
+                lock_patient_for_new_appointment(
+                    guard, clinic.tenant, UUID(patient["id"])
+                )
+                guard_pid = guard.scalar(text("SELECT pg_backend_pid()"))
+                pending = pool.submit(patch)
+                with clinic.migration.connect() as observer:
+                    request_pid = _wait_for_blocker(observer, guard_pid)
+                    revoked = pool.submit(revoke)
+                    revoker_ready.wait(timeout=5)
+                    wait_for_postgres_lock(
+                        observer, revoker_pid[0], request_pid, timeout=4
+                    )
+            status, reply = pending.result(timeout=10)
+            revoked.result(timeout=10)
+            assert status == 200 and reply["revision"] == 1
+            assert effects(clinic) == (before[0], before[1] + 1, *before[2:])
+        else:
+            with clinic.migration.begin() as revoker:
+                delete_session(revoker)
+                revoker_pid = revoker.scalar(text("SELECT pg_backend_pid()"))
+                pending = pool.submit(patch)
+                with clinic.migration.connect() as observer:
+                    _wait_for_blocker(observer, revoker_pid)
+            status, reply = pending.result(timeout=10)
+            assert status == 401 and "data" not in reply
+            assert effects(clinic) == before
+
+    assert private_request(clinic, actor, path)[0] == 401
+    status, current = private_request(clinic, clinic.owner, path)
+    assert status == 200
+    assert current["data"]["demographic_revision"] == (order == "authorization-first")
+    assert current["data"]["phone_raw"] == (
+        command["phone_raw"] if order == "authorization-first" else patient["phone_raw"]
+    )
+    with clinic.migration.connect() as observer:
+        audit_actors = observer.execute(
+            text("""
+                SELECT actor_staff_id, actor_role FROM public.sensitive_audit
+                WHERE organization_id=:tenant AND action='patients.update'
+                  AND after_state->>'patient_id'=:patient
+            """),
+            {"tenant": clinic.tenant, "patient": patient["id"]},
+        ).all()
+    assert audit_actors == (
+        [(UUID(actor.staff_id), actor.role)] if order == "authorization-first" else []
+    )
 
 
 def test_failed_audit_rolls_back_patient_and_receipt_but_keeps_accepted_nonce(

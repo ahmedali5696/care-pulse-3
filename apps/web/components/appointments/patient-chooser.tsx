@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslations } from "next-intl";
-import { apiRequest, type ApiEnvelope } from "../../lib/api";
+import { type ApiEnvelope } from "../../lib/api";
 import { useProtectedSession } from "../clinic-shell";
 import { PatientChoiceIdentity, patientListPath, patientListError, type PatientQuery, type PatientListError } from "../patients/patient-choice";
 import type { ReadPatient, PatientPage } from "../patients/patient-model";
@@ -14,7 +14,7 @@ type Listing = { query: PatientQuery; page?: PatientPage; error?: PatientListErr
 export function PatientChooser({ patient, locked, onPatient }: Props) {
   const t = useTranslations("appointments");
   const registry = useTranslations("patientRegistry");
-  const { signal } = useProtectedSession();
+  const { signal, request, recovery } = useProtectedSession();
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [query, setQuery] = useState<PatientQuery | null>(null);
@@ -29,7 +29,7 @@ export function PatientChooser({ patient, locked, onPatient }: Props) {
     const requestSignal = AbortSignal.any([controller.signal, signal, AbortSignal.timeout(15_000)]);
     async function load() {
       try {
-        const { data: page } = await apiRequest<ApiEnvelope<PatientPage>>(patientListPath(query!), { signal: requestSignal });
+        const { data: page } = await request<ApiEnvelope<PatientPage>>(patientListPath(query!), { signal: requestSignal });
         requestSignal.throwIfAborted();
         setListing({ query: query!, page });
       } catch (error) {
@@ -38,11 +38,12 @@ export function PatientChooser({ patient, locked, onPatient }: Props) {
     }
     void load();
     return () => controller.abort();
-  }, [query, patient, changed, signal]);
+  }, [query, patient, changed, signal, request]);
   useEffect(() => { if (patient) selectedHeading.current?.focus(); }, [patient]);
 
   function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (recovery.isLocked()) return;
     setQuery({ name, phone, archived: false });
   }
   return <section className={styles.section} aria-labelledby="chooser-title">
@@ -50,6 +51,7 @@ export function PatientChooser({ patient, locked, onPatient }: Props) {
     {patient ? <>
       <PatientChoiceIdentity patient={patient} />
       <button type="button" className="button-secondary" disabled={locked} onClick={() => {
+        if (recovery.isLocked()) return;
         onPatient(null);
         requestAnimationFrame(() => nameField.current?.focus());
       }}>{t("changePatient")}</button>

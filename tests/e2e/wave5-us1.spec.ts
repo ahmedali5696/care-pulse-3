@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 const origin = "http://127.0.0.1:3000";
 const repository = resolve(__dirname, "../..");
@@ -180,19 +180,26 @@ async function login(page: Page, email: string, credential: string) {
 }
 
 async function readStatus(page: Page, path: string): Promise<number> {
-  return page.evaluate(async (route) => (await fetch(route, { credentials: "same-origin", cache: "no-store" })).status, path);
+  const marker = path === "/api/patients" ? (await currentSession(page)).session_marker : null;
+  return page.evaluate(async ({ route, marker }) => (await fetch(route, {
+    credentials: "same-origin", cache: "no-store",
+    ...(marker ? { headers: { "X-CarePulse-Expected-Session": marker } } : {}),
+  })).status, { route: path, marker });
 }
 
-async function oldCookie(context: BrowserContext): Promise<string> {
-  const cookies = await context.cookies(origin);
+type OldSession = { cookie: string; marker: string };
+
+async function oldCookie(page: Page): Promise<OldSession> {
+  const marker = (await currentSession(page)).session_marker;
+  const cookies = await page.context().cookies(origin);
   if (!cookies.some((cookie) => cookie.name.endsWith("session_token"))) throw new Error("Missing authenticated session cookie");
-  return cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join("; ");
+  return { cookie: cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join("; "), marker };
 }
 
-async function deniedOldCookie(cookie: string) {
+async function deniedOldCookie({ cookie, marker }: OldSession) {
   const statuses = await Promise.all(["/api/session", "/api/patients"].map(async (path) => {
     try {
-      return (await fetch(origin + path, { headers: { cookie }, redirect: "manual", cache: "no-store" })).status;
+      return (await fetch(origin + path, { headers: { cookie, ...(path === "/api/patients" ? { "X-CarePulse-Expected-Session": marker } : {}) }, redirect: "manual", cache: "no-store" })).status;
     } catch { throw new Error("Old-session witness unavailable"); }
   }));
   expect(statuses).toEqual([401, 401]);
@@ -206,7 +213,7 @@ async function focusAndDeny(page: Page) {
 }
 
 type Staff = { id: string; revision: number; security_revision: number; operational_manager: boolean };
-type Session = { id: string; organization_id: string; role: "DOCTOR_OWNER" | "RECEPTIONIST"; operational_manager: boolean };
+type Session = { id: string; organization_id: string; role: "DOCTOR_OWNER" | "RECEPTIONIST"; operational_manager: boolean; revision: number; session_marker: string };
 
 async function currentSession(page: Page): Promise<Session> {
   const session = await page.evaluate(async () => {
@@ -214,7 +221,56 @@ async function currentSession(page: Page): Promise<Session> {
     return { status: response.status, session: (await response.json()).data };
   });
   expect(session.status).toBe(200);
+  expect(typeof session.session?.session_marker === "string" && /^[0-9a-f]{64}$/.test(session.session.session_marker)).toBe(true);
   return session.session as Session;
+}
+
+async function sameAccountReplacement(page: Page, original: Session) {
+  const held = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const patientList = (url: URL) => url.pathname === "/api/patients";
+  await page.route(patientList, async route => {
+    try {
+      // Hold an actual response authorized under A, then deliver it after B replaces the cookie.
+      const response = await route.fetch();
+      if (response.status() !== 200 || (await route.request().headerValue("x-carepulse-expected-session")) !== original.session_marker) {
+        throw new Error("Original patient read was not authorized");
+      }
+      held.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    } catch {
+      held.reject(new Error("Controlled patient response unavailable"));
+      await route.abort().catch(() => {});
+    }
+  }, { times: 1 });
+  try {
+    await Promise.all([
+      page.getByRole("link", { name: "Open patient directory", exact: true }).click(),
+      held.promise,
+    ]);
+    const status = await page.evaluate(async ({ email, password }) => (await fetch("/api/auth/login", {
+      method: "POST", credentials: "same-origin", cache: "no-store",
+      headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
+      body: JSON.stringify({ email, password }),
+    })).status, { email: ownerEmail, password: initialPassword });
+    expect(status).toBe(200);
+    const replacement = await currentSession(page);
+    expect(replacement.id === original.id && replacement.organization_id === original.organization_id &&
+      replacement.role === original.role && replacement.revision === original.revision &&
+      replacement.operational_manager === original.operational_manager &&
+      replacement.session_marker !== original.session_marker).toBe(true);
+    release.resolve();
+    // The response belongs to A; a fresh continuity check must reject it without exposing the list.
+    await expect(page.getByRole("heading", { name: "Sign in to your clinic" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Register patient", exact: true })).toHaveCount(0);
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Workspace", exact: true })).toBeVisible();
+    expect((await currentSession(page)).session_marker === replacement.session_marker).toBe(true);
+  } finally {
+    release.resolve();
+    await page.unroute(patientList);
+  }
 }
 
 async function staffRequest(page: Page, path: string, method: "GET" | "POST" | "PATCH", options: { body?: object; key?: string; status?: number } = {}): Promise<Staff> {
@@ -268,9 +324,9 @@ async function ownerInvitation(page: Page, privateLink: string) {
   await page.getByRole("link", { name: "Back to sign in" }).click();
 }
 
-async function delegation(owner: Page, reception: Page, context: BrowserContext, staffId: string) {
+async function delegation(owner: Page, reception: Page, staffId: string) {
   const route = `/api/staff/receptionists/${staffId}`;
-  const ordinaryCookie = await oldCookie(context);
+  const ordinaryCookie = await oldCookie(reception);
   const current = await staffRequest(owner, route, "GET");
   const granted = await staffRequest(owner, `${route}/permissions`, "PATCH", { body: { ...revisions(current), operational_manager: true } });
   expect(granted.operational_manager).toBe(true);
@@ -282,7 +338,7 @@ async function delegation(owner: Page, reception: Page, context: BrowserContext,
   expect((await currentSession(reception)).operational_manager).toBe(true);
   expect(await readStatus(reception, "/api/patients")).toBe(200);
   expect(await readStatus(reception, "/api/settings/queue")).toBe(200);
-  const managerCookie = await oldCookie(context);
+  const managerCookie = await oldCookie(reception);
   const revoked = await staffRequest(owner, `${route}/permissions`, "PATCH", { body: { ...revisions(granted), operational_manager: false } });
   expect(revoked.operational_manager).toBe(false);
   await deniedOldCookie(managerCookie);
@@ -293,7 +349,7 @@ async function delegation(owner: Page, reception: Page, context: BrowserContext,
   expect((await currentSession(reception)).operational_manager).toBe(false);
   expect(await readStatus(reception, "/api/patients")).toBe(200);
   expect(await readStatus(reception, "/api/settings/queue")).toBe(403);
-  const beforeLogout = await oldCookie(context);
+  const beforeLogout = await oldCookie(reception);
   await submit(reception, reception.getByRole("button", { name: "Sign out", exact: true }), "/api/auth/logout", 200);
   await expect(reception.getByRole("heading", { name: "Sign in to your clinic" })).toBeVisible();
   await deniedOldCookie(beforeLogout);
@@ -350,6 +406,7 @@ test("localized authentication preserves intent and enforces live session author
       await expect(owner.getByRole("heading", { name: "Workspace", exact: true })).toBeHidden();
     } finally { await ownerContext.setOffline(false); }
     await expect(owner.getByRole("heading", { name: "Workspace", exact: true })).toBeVisible();
+    await sameAccountReplacement(owner, ownerSession);
 
     const expired = await createReceptionist(owner, expiredEmail);
     const expiredPage = await receptionistContext.newPage();
@@ -370,10 +427,10 @@ test("localized authentication preserves intent and enforces live session author
     await expect(serviceDate).toBeVisible();
     await serviceDate.fill("2026-10-23");
     await expect(serviceDate).toHaveValue("2026-10-23");
-    await delegation(owner, reception, receptionistContext, receptionist.id);
+    await delegation(owner, reception, receptionist.id);
 
     clearSourceThrottle();
-    const priorOwner = await oldCookie(ownerContext);
+    const priorOwner = await oldCookie(owner);
     await recoveryRequest(publicPage, "wave5-missing@example.invalid");
     await recoveryRequest(publicPage, ownerEmail);
     const reset = await unsupported.newPage();

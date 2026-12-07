@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import type { ReadPatient } from "../../apps/web/components/patients/patient-model";
+import { holdMutationDispatch } from "./session-continuity";
 
 const origin = "http://127.0.0.1:3000";
 const repository = resolve(__dirname, "../..");
@@ -40,13 +41,25 @@ function clearSourceThrottle() {
   if (reset !== "SOURCE_RESET") throw new Error("Synthetic source isolation unavailable");
 }
 
-type Session = { organization_id: string; role: string; operational_manager: boolean };
+type Session = { id: string; organization_id: string; role: string; operational_manager: boolean; revision: number; session_marker: string };
 type Staff = { id: string; revision: number; security_revision: number; operational_manager: boolean };
 type Envelope<T> = { data: T; revision: number };
 
 async function request<T>(page: Page, path: string, method: "GET" | "POST" | "PATCH" = "GET", body?: object, expected = 200): Promise<Envelope<T>> {
   const reply = await page.evaluate(async ({ path, method, body, key }) => {
     const headers: Record<string, string> = { "X-Requested-With": "XMLHttpRequest" };
+    const route = new URL(path, location.origin).pathname;
+    if ((route === "/api/patients" && ["GET", "POST"].includes(method)) ||
+        (/^\/api\/patients\/[^/]+$/.test(route) && ["GET", "PATCH"].includes(method)) ||
+        (/^\/api\/patients\/[^/]+\/(archive|unarchive)$/.test(route) && method === "POST") ||
+        (route === "/api/appointments" && ["GET", "POST"].includes(method)) ||
+        (method === "GET" && (/^\/api\/(appointments|visits)\/[^/]+$/.test(route) || ["/api/settings/pricing", "/api/slots"].includes(route)))) {
+      const session = await fetch("/api/session", { cache: "no-store" });
+      if (session.status !== 200) throw new Error("Synthetic session discovery failed");
+      const marker = (await session.json()).data.session_marker;
+      if (typeof marker !== "string" || !/^[0-9a-f]{64}$/.test(marker)) throw new Error("Invalid session projection");
+      headers["X-CarePulse-Expected-Session"] = marker;
+    }
     if (body) headers["Content-Type"] = "application/json";
     if (method !== "GET") headers["Idempotency-Key"] = key;
     const response = await fetch(path, { method, headers, credentials: "same-origin", cache: "no-store",
@@ -94,7 +107,7 @@ async function inviteReceptionist(owner: Page, reception: Page, password: string
   return staff.id;
 }
 
-async function registerPatient(page: Page, name: string, evidence: "declared" | "birth") {
+async function registrationForm(page: Page, name: string, evidence: "declared" | "birth") {
   await page.getByRole("button", { name: "Register patient", exact: true }).click();
   const form = page.locator("form").filter({ has: page.getByRole("heading", { name: "Patient registration" }) });
   const [first, second, third] = name.split(" ");
@@ -109,6 +122,11 @@ async function registerPatient(page: Page, name: string, evidence: "declared" | 
   } else {
     await form.getByLabel("Date of birth", { exact: true }).fill("1990-01-01");
   }
+  return form;
+}
+
+async function registerPatient(page: Page, name: string, evidence: "declared" | "birth") {
+  const form = await registrationForm(page, name, evidence);
   const [response] = await Promise.all([
     page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/patients" && reply.request().method() === "POST"),
     form.getByRole("button", { name: "Register patient", exact: true }).click(),
@@ -117,6 +135,288 @@ async function registerPatient(page: Page, name: string, evidence: "declared" | 
   const { data: patient } = await response.json() as Envelope<ReadPatient>;
   await expect(page.getByText("Patient registered: " + name, { exact: true })).toBeVisible();
   return patient;
+}
+
+async function assertPrivateState(page: Page, protectedValues: string[]) {
+  expect(await page.evaluate(async values => {
+    const variants = values.flatMap(value => [value, encodeURIComponent(value), new URLSearchParams({ q: value }).toString().slice(2)]);
+    const clean = (content: string) => variants.every(value => !content.includes(value));
+    if (!clean(JSON.stringify(history.state) + location.href + JSON.stringify(localStorage) + JSON.stringify(sessionStorage))) return false;
+    for (const key of await caches.keys()) {
+      if (!clean(key)) return false;
+      const cache = await caches.open(key);
+      for (const request of await cache.keys()) {
+        const response = await cache.match(request);
+        if (!clean(request.url + JSON.stringify(Array.from(request.headers)))) return false;
+        if (!response || !clean(JSON.stringify(Array.from(response.headers)) + await response.text())) return false;
+      }
+    }
+    return true;
+  }, protectedValues)).toBe(true);
+}
+
+async function lostRegistrationAcrossHistory(page: Page) {
+  await page.getByRole("link", { name: "CarePulse", exact: true }).click();
+  await expect(page).toHaveURL(origin + "/");
+  await page.getByRole("link", { name: "Open day reconciliation", exact: true }).click();
+  await expect(page).toHaveURL(origin + "/reconciliation");
+  await page.getByRole("navigation", { name: "Clinic navigation" }).getByRole("link", { name: "Patients", exact: true }).click();
+  await expect(page).toHaveURL(origin + "/patients");
+  const form = await registrationForm(page, firstName, "declared");
+  const path = origin + "/api/patients";
+  let original: { body: string | null; key: string; marker: string; patient: ReadPatient } | undefined;
+  let replayMatched = false;
+  await page.route(path, async route => {
+    if (route.request().method() !== "POST") return route.continue();
+    const request = route.request();
+    const key = await request.headerValue("Idempotency-Key");
+    const marker = await request.headerValue("X-CarePulse-Expected-Session");
+    const response = await route.fetch();
+    if (response.status() !== 201 || !key || !marker) { await route.fulfill({ response }); return; }
+    expect(response.headers()["cache-control"]).toContain("no-store");
+    const { data: patient } = await response.json() as Envelope<ReadPatient>;
+    if (!original) {
+      original = { body: request.postData(), key, marker, patient };
+      await route.abort();
+    } else {
+      replayMatched = original.body === request.postData() && original.key === key && original.marker === marker && original.patient.id === patient.id;
+      await route.fulfill({ response });
+    }
+  });
+  try {
+    await form.getByRole("button", { name: "Register patient", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Reconcile original registration" })).toBeVisible();
+    await expect(form.getByRole("button", { name: "Cancel registration" })).toHaveCount(0);
+    await expect(form.getByLabel("First name", { exact: true })).toBeDisabled();
+    await expect(page.getByLabel("Search by phone", { exact: true })).toBeDisabled();
+    const brand = page.getByRole("link", { name: "CarePulse", exact: true });
+    await brand.focus();
+    await page.keyboard.press("Enter");
+    const recovery = page.getByRole("region", { name: "Unresolved clinic request" });
+    await expect(recovery).toBeFocused();
+    await expect(page).toHaveURL(origin + "/patients");
+    await page.getByRole("button", { name: "العربية", exact: true }).click();
+    await expect(page.locator("html")).toHaveAttribute("lang", "en");
+    for (const [direction, destination] of [["back", "/reconciliation"], ["back", "/"], ["forward", "/reconciliation"], ["forward", "/patients"]] as const) {
+      if (direction === "back") await page.goBack(); else await page.goForward();
+      await expect(page).toHaveURL(origin + destination);
+      await expect(recovery.getByRole("button", { name: "Check original request" })).toBeVisible();
+      if (!original) throw new Error("Original committed registration unavailable");
+      await assertPrivateState(page, [original.marker, original.key, firstName, JSON.stringify(original.patient.name_parts), sharedPhone]);
+    }
+    await recovery.getByRole("button", { name: "Check original request" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(recovery.getByText("The original request has a verified result.")).toBeVisible();
+    expect(replayMatched).toBe(true);
+    if (!original) throw new Error("Original committed registration unavailable");
+    await assertPrivateState(page, [original.marker, original.key, firstName, JSON.stringify(original.patient.name_parts), sharedPhone]);
+    await recovery.getByRole("button", { name: "Review complete — continue" }).click();
+    await expect(recovery).toHaveCount(0);
+    await brand.click();
+    await expect(page).toHaveURL(origin + "/");
+    await page.getByRole("link", { name: "Open patient directory" }).click();
+    await expect(page).toHaveURL(origin + "/patients");
+    const patients = (await request<{ items: ReadPatient[] }>(page, "/api/patients?phone=" + sharedPhone)).data.items;
+    expect(patients.map(patient => patient.id)).toEqual([original.patient.id]);
+    return original.patient;
+  } finally { await page.unroute(path); }
+}
+
+async function replacementBeforeRegistration(page: Page, password: string) {
+  await page.goto("/patients");
+  const original = (await request<Session>(page, "/api/session")).data;
+  const family = await familySearch(page);
+  expect(family.length).toBeGreaterThan(0);
+  const row = choosePatient(page, family[0]);
+  const form = await registrationForm(page, "Synthetic Replacement Denied", "birth");
+  const gate = await holdMutationDispatch(page, "/api/patients");
+  try {
+    await form.getByRole("button", { name: "Register patient", exact: true }).click();
+    await gate.wait();
+    await expect(row).toHaveAttribute("aria-disabled", "true");
+    await row.focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(origin + "/patients");
+    await expect(page.getByRole("region", { name: "Unresolved clinic request" })).toBeFocused();
+    await page.getByRole("navigation", { name: "Clinic navigation" }).getByRole("link", { name: "Appointments", exact: true }).click();
+    await expect(page).toHaveURL(origin + "/patients");
+    await expect(form.getByRole("button", { name: "Cancel registration" })).toBeDisabled();
+    clearSourceThrottle();
+    await request(page, "/api/auth/login", "POST", { email: ownerEmail, password });
+    const replacement = (await request<Session>(page, "/api/session")).data;
+    expect(replacement.id === original.id && replacement.organization_id === original.organization_id &&
+      replacement.revision === original.revision && replacement.session_marker !== original.session_marker).toBe(true);
+    const denial = page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/patients" && reply.request().method() === "POST");
+    await gate.release();
+    const response = await denial;
+    expect(response.status()).toBe(401);
+    expect((await response.request().headerValue("X-CarePulse-Expected-Session")) === original.session_marker).toBe(true);
+    await expect(page.getByRole("heading", { name: "Sign in to your clinic" })).toBeVisible();
+    await page.goto("/patients");
+    const current = (await request<{ items: ReadPatient[] }>(page, "/api/patients?phone=" + sharedPhone)).data;
+    expect(current.items.some(patient => patient.name_parts.join(" ") === "Synthetic Replacement Denied")).toBe(false);
+    await expect(page.getByRole("region", { name: "Unresolved clinic request" })).toHaveCount(0);
+  } finally { await gate.release().catch(() => {}); }
+}
+
+async function fullDocumentExitClearsRegistration(page: Page) {
+  await page.goto("/patients");
+  const name = "Synthetic Document Exit";
+  const form = await registrationForm(page, name, "birth");
+  const path = origin + "/api/patients";
+  let committed: ReadPatient | undefined;
+  let mutations = 0;
+  await page.route(path, async route => {
+    if (route.request().method() !== "POST") return route.continue();
+    mutations++;
+    const response = await route.fetch();
+    if (response.status() !== 201) return route.fulfill({ response });
+    committed = (await response.json() as Envelope<ReadPatient>).data;
+    await route.abort();
+  });
+  try {
+    await form.getByRole("button", { name: "Register patient", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Reconcile original registration" })).toBeVisible();
+    await page.reload();
+    await expect(page.getByRole("button", { name: "Register patient", exact: true })).toBeEnabled();
+    await expect(page.getByRole("region", { name: "Unresolved clinic request" })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Patient registration" })).toHaveCount(0);
+    const current = (await request<{ items: ReadPatient[] }>(page, "/api/patients?phone=" + sharedPhone)).data.items;
+    if (!committed) throw new Error("Committed registration unavailable");
+    expect(current.filter(patient => patient.name_parts.join(" ") === name).map(patient => patient.id)).toEqual([committed.id]);
+    expect(mutations).toBe(1);
+  } finally { await page.unroute(path); }
+}
+
+// Retain the actual completed fetch until the test orders a subsequent UI/session transition.
+type ResponseGate = { patient?: ReadPatient; status?: number; release: () => Promise<void> };
+type ResponseGateWindow = Window & { __patientResponseGate?: ResponseGate };
+
+async function holdPatientResponse(page: Page, path: string, method: "POST" | "PATCH") {
+  await page.evaluate(({ path, method }) => {
+    const host = window as ResponseGateWindow;
+    if (host.__patientResponseGate) throw new Error("Patient response gate already installed");
+    const nativeFetch = window.fetch;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const delivered = Promise.withResolvers<void>();
+    const gate: ResponseGate = { release: async () => {
+      window.fetch = nativeFetch;
+      delete host.__patientResponseGate;
+      resolve();
+      if (gate.status !== undefined) await delivered.promise;
+    } };
+    host.__patientResponseGate = gate;
+    window.fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), location.origin);
+      if (url.pathname !== path || init?.method !== method) return nativeFetch.call(window, input, init);
+      window.fetch = nativeFetch;
+      const response = await nativeFetch.call(window, input, init);
+      if (response.ok) gate.patient = (await response.clone().json() as Envelope<ReadPatient>).data;
+      gate.status = response.status;
+      await promise;
+      delivered.resolve();
+      return response;
+    };
+  }, { path, method });
+  return {
+    committed: async (status: number) => {
+      await page.waitForFunction(() => (window as ResponseGateWindow).__patientResponseGate?.status !== undefined);
+      const witness = await page.evaluate(() => {
+        const gate = (window as ResponseGateWindow).__patientResponseGate;
+        return { status: gate?.status, patient: gate?.patient };
+      });
+      expect(witness.status).toBe(status);
+      if (!witness.patient) throw new Error("Missing committed patient witness");
+      return witness.patient;
+    },
+    release: async () => {
+      expect(await page.evaluate(async () => {
+        const gate = (window as ResponseGateWindow).__patientResponseGate;
+        if (!gate) return false;
+        await gate.release();
+        return true;
+      })).toBe(true);
+    },
+  };
+}
+
+async function lateRegistrationAfterReplacement(page: Page, password: string) {
+  const original = (await request<Session>(page, "/api/session")).data;
+  const name = "Synthetic Late Replacement";
+  const form = await registrationForm(page, name, "birth");
+  const gate = await holdPatientResponse(page, "/api/patients", "POST");
+  let committed: ReadPatient;
+  let originalKey: string;
+  try {
+    const [sent] = await Promise.all([
+      page.waitForRequest(outgoing => new URL(outgoing.url()).pathname === "/api/patients" && outgoing.method() === "POST"),
+      form.getByRole("button", { name: "Register patient", exact: true }).click(),
+    ]);
+    const key = await sent.headerValue("Idempotency-Key");
+    if (!key) throw new Error("Original registration key unavailable");
+    originalKey = key;
+    expect((await sent.headerValue("X-CarePulse-Expected-Session")) === original.session_marker).toBe(true);
+    committed = await gate.committed(201);
+    clearSourceThrottle();
+    await request(page, "/api/auth/login", "POST", { email: ownerEmail, password });
+    const replacement = (await request<Session>(page, "/api/session")).data;
+    expect(replacement.id === original.id && replacement.organization_id === original.organization_id &&
+      replacement.role === original.role && replacement.operational_manager === original.operational_manager &&
+      replacement.revision === original.revision && replacement.session_marker !== original.session_marker).toBe(true);
+  } finally { await gate.release(); }
+  await expect(page.getByRole("heading", { name: "Sign in to your clinic" })).toBeVisible();
+  await expect(page.locator("#clinic-content")).toHaveCount(0);
+  await expect(page.getByText("Patient registered: " + name, { exact: true })).toHaveCount(0);
+  await assertPrivateState(page, [original.session_marker, originalKey, name, JSON.stringify(committed.name_parts)]);
+  await page.goto("/patients");
+  await expect(page.getByRole("heading", { name: "Patient directory" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Unresolved clinic request" })).toHaveCount(0);
+  const current = (await request<{ items: ReadPatient[] }>(page, "/api/patients?phone=" + sharedPhone)).data.items;
+  expect(current.filter(patient => patient.name_parts.join(" ") === name).map(patient => patient.id)).toEqual([committed.id]);
+  await assertPrivateState(page, [original.session_marker, originalKey, name, JSON.stringify(committed.name_parts)]);
+}
+
+async function lateRegistrationAfterFailedLogout(page: Page, observer: Page) {
+  await page.goto("/patients");
+  const original = (await request<Session>(page, "/api/session")).data;
+  const name = "Synthetic Late Logout";
+  const form = await registrationForm(page, name, "birth");
+  const gate = await holdPatientResponse(page, "/api/patients", "POST");
+  let committed: ReadPatient;
+  let originalKey: string;
+  let logoutStatus: number | undefined;
+  await page.route(origin + "/api/auth/logout", async route => {
+    const response = await route.fetch();
+    logoutStatus = response.status();
+    await route.abort();
+  });
+  try {
+    const [sent] = await Promise.all([
+      page.waitForRequest(outgoing => new URL(outgoing.url()).pathname === "/api/patients" && outgoing.method() === "POST"),
+      form.getByRole("button", { name: "Register patient", exact: true }).click(),
+    ]);
+    const key = await sent.headerValue("Idempotency-Key");
+    if (!key) throw new Error("Original registration key unavailable");
+    originalKey = key;
+    expect((await sent.headerValue("X-CarePulse-Expected-Session")) === original.session_marker).toBe(true);
+    committed = await gate.committed(201);
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    await expect(page.getByRole("alert")).toHaveText("Sign-out could not be confirmed. Try again.");
+    expect(logoutStatus).toBe(200);
+  } finally {
+    await gate.release();
+    await page.unroute(origin + "/api/auth/logout");
+  }
+  await expect(page.getByRole("alert")).toHaveText("Sign-out could not be confirmed. Try again.");
+  await expect(page.locator("#clinic-content")).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Unresolved clinic request" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Patient registration" })).toHaveCount(0);
+  await expect(page.getByText("Patient registered: " + name, { exact: true })).toHaveCount(0);
+  expect(await page.evaluate(() => !document.activeElement?.closest("#clinic-content"))).toBe(true);
+  await assertPrivateState(page, [original.session_marker, originalKey, name, JSON.stringify(committed.name_parts), sharedPhone]);
+  await request(page, "/api/session", "GET", undefined, 401);
+  const current = (await request<{ items: ReadPatient[] }>(observer, "/api/patients?phone=" + sharedPhone)).data.items;
+  expect(current.filter(patient => patient.name_parts.join(" ") === name).map(patient => patient.id)).toEqual([committed.id]);
 }
 
 async function familySearch(page: Page, archived = false) {
@@ -145,6 +445,55 @@ async function saveEdit(page: Page, id: string, status: number) {
   expect(response.status()).toBe(status);
 }
 
+async function loseRevisionResponse(page: Page, path: string, method: "PATCH" | "POST", buttonName: string, notice: string) {
+  const detailPath = method === "PATCH" ? path : path.slice(0, path.lastIndexOf("/"));
+  const session = (await request<Session>(page, "/api/session")).data;
+  const matches = (url: URL) => url.origin === origin && [path, detailPath].includes(url.pathname);
+  const revisionField = method === "PATCH" ? "demographic_revision" : "lifecycle_revision";
+  const refreshButton = method === "PATCH" ? "Refresh current record" : "Refresh patient status";
+  let expectedRevision: number | undefined;
+  let matchingMarker = false;
+  let refreshLost = false;
+  let mutations = 0;
+  let committed: ReadPatient | undefined;
+  await page.route(matches, async route => {
+    const incoming = route.request();
+    if (incoming.method() === "GET" && new URL(incoming.url()).pathname === detailPath && committed && !refreshLost) {
+      refreshLost = true;
+      await route.abort();
+      return;
+    }
+    if (incoming.method() !== method || new URL(incoming.url()).pathname !== path) return route.continue();
+    mutations++;
+    expectedRevision = incoming.postDataJSON()["expected_" + revisionField];
+    matchingMarker = (await incoming.headerValue("X-CarePulse-Expected-Session")) === session.session_marker;
+    const response = await route.fetch();
+    if (response.status() !== 200) { await route.fulfill({ response }); return; }
+    committed = (await response.json() as Envelope<ReadPatient>).data;
+    await route.abort();
+  });
+  try {
+    await page.getByRole("button", { name: buttonName, exact: true }).click();
+    const refresh = page.getByRole("button", { name: refreshButton, exact: true });
+    await expect(refresh).toBeEnabled();
+    expect(refreshLost).toBe(true);
+    await expect(page.getByLabel("Reason", { exact: true })).toBeDisabled();
+    const currentUrl = page.url();
+    await page.getByRole("link", { name: "Back to patients" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("region", { name: "Unresolved clinic request" })).toBeFocused();
+    await expect(page).toHaveURL(currentUrl);
+    await refresh.click();
+    await expect(page.getByText(notice, { exact: true })).toBeVisible();
+    expect(mutations).toBe(1);
+    expect(matchingMarker).toBe(true);
+    if (!committed) throw new Error("Missing committed revision witness");
+    if (expectedRevision === undefined) throw new Error("Missing original revision expectation");
+    expect(committed[revisionField]).toBe(expectedRevision + 1);
+    return committed;
+  } finally { await page.unroute(matches); }
+}
+
 async function conflictProof(owner: Page, reception: Page, patient: ReadPatient) {
   await owner.getByRole("textbox", { name: "Drug allergies", exact: true }).fill("Synthetic preserved draft");
   await reception.goto("/patients/" + patient.id);
@@ -155,10 +504,81 @@ async function conflictProof(owner: Page, reception: Page, patient: ReadPatient)
   await expect(owner.getByRole("textbox", { name: "Food allergies", exact: true })).toHaveValue("Synthetic concurrent edit");
   await expect(owner.getByRole("button", { name: "Save changes", exact: true })).toBeDisabled();
   await owner.getByLabel("I have reviewed the current record and confirm these edits.").check();
-  await saveEdit(owner, patient.id, 200);
+  const committed = await loseRevisionResponse(owner, "/api/patients/" + patient.id, "PATCH", "Save changes",
+    "The current record matches your intended changes. No further update was sent.");
   const current = (await request<ReadPatient>(owner, "/api/patients/" + patient.id)).data;
+  expect(current.demographic_revision).toBe(committed.demographic_revision);
   expect(current.drug_allergies).toBe("Synthetic preserved draft");
   expect(current.food_allergies).toBe("Synthetic concurrent edit");
+}
+
+async function revisionAcrossPatientHistory(page: Page, observer: Page, first: ReadPatient, second: ReadPatient) {
+  const path = "/api/patients/" + first.id;
+  const before = (await request<ReadPatient>(page, path)).data;
+  const session = (await request<Session>(page, "/api/session")).data;
+  const intended = "Synthetic history-bound edit";
+  const intervening = "Synthetic later authorized edit";
+  const recovery = page.getByRole("region", { name: "Unresolved clinic request" });
+  await page.getByLabel("Drug allergies", { exact: true }).fill(intended);
+  const gate = await holdPatientResponse(page, path, "PATCH");
+  let committed: ReadPatient;
+  try {
+    await page.getByRole("button", { name: "Save changes", exact: true }).click();
+    committed = await gate.committed(200);
+    await expect(page.getByRole("button", { name: "Archive patient", exact: true })).toBeDisabled();
+    await expect(page.getByLabel("Reason", { exact: true })).toBeDisabled();
+    await page.getByRole("link", { name: "Back to patients" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(recovery).toBeFocused();
+    await expect(page).toHaveURL(origin + "/patients/" + first.id);
+    // These history entries were created by actual directory links in the scenario.
+    for (const [delta, patient] of [[-2, second], [2, first]] as const) {
+      await page.evaluate(step => history.go(step), delta);
+      await expect(page).toHaveURL(origin + "/patients/" + patient.id);
+      await expect(recovery.getByRole("button", { name: "Check original request" })).toBeVisible();
+      await expect(page.getByText("Loading patient…", { exact: true })).toBeVisible();
+      await expect(page.getByRole("heading", { name: patient.name_parts.join(" "), exact: true })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Save changes", exact: true })).toHaveCount(0);
+      await assertPrivateState(page, [session.session_marker, intended]);
+    }
+  } finally { await gate.release(); }
+  expect(committed.demographic_revision).toBe(before.demographic_revision + 1);
+  expect(committed.drug_allergies).toBe(intended);
+  const changed = (await request<ReadPatient>(observer, path, "PATCH", {
+    expected_demographic_revision: committed.demographic_revision, drug_allergies: intervening,
+  })).data;
+  expect(changed.demographic_revision).toBe(committed.demographic_revision + 1);
+  const [facts] = await Promise.all([
+    page.waitForResponse(reply => new URL(reply.url()).pathname === path && reply.request().method() === "GET"),
+    recovery.getByRole("button", { name: "Check original request" }).click(),
+  ]);
+  expect(facts.status()).toBe(200);
+  expect((await facts.request().headerValue("X-CarePulse-Expected-Session")) === session.session_marker).toBe(true);
+  await expect(recovery.getByText("Current record verified. This does not prove who made the original change.", { exact: true })).toBeVisible();
+  await expect(recovery.getByText("The current record differs from the requested change. Review these facts and deliberately confirm any new change using the current record.", { exact: true })).toBeVisible();
+  await expect(recovery.getByText("Requested: " + intended, { exact: true })).toBeVisible();
+  await expect(recovery.getByText("Current: " + intervening, { exact: true })).toBeVisible();
+  await assertPrivateState(page, [session.session_marker, intended, intervening]);
+  await recovery.getByRole("button", { name: "Review complete — continue" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(recovery).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: firstName, exact: true })).toBeVisible();
+  await expect(page.getByLabel("Drug allergies", { exact: true })).toHaveValue(intervening);
+  await expect(page.getByRole("button", { name: "Save changes", exact: true })).toBeDisabled();
+  const current = (await request<ReadPatient>(page, path)).data;
+  expect(current.demographic_revision).toBe(changed.demographic_revision);
+  expect(current.drug_allergies).toBe(intervening);
+  await page.getByLabel("Drug allergies", { exact: true }).fill(intended);
+  await saveEdit(page, first.id, 200);
+  await expect(page.getByText("Patient changes saved.", { exact: true })).toBeVisible();
+  const confirmed = (await request<ReadPatient>(page, path)).data;
+  expect(confirmed.demographic_revision).toBe(changed.demographic_revision + 1);
+  expect(confirmed.drug_allergies).toBe(intended);
+  await page.evaluate(() => history.go(-2));
+  await expect(page.getByRole("heading", { name: secondName, exact: true })).toBeVisible();
+  await expect(page.getByLabel("Drug allergies", { exact: true })).toHaveValue(second.drug_allergies ?? "");
+  await page.evaluate(() => history.go(2));
+  await expect(page.getByRole("heading", { name: firstName, exact: true })).toBeVisible();
 }
 
 type Appointment = { id: string; patient_id: string; service_date: string; status: string; revision: number };
@@ -220,6 +640,18 @@ async function transition(page: Page, patientId: string, archived: boolean) {
   await expect(page.getByText("Patient status updated.", { exact: true })).toBeVisible();
 }
 
+async function lostLifecycle(page: Page, patientId: string, archived: boolean) {
+  const path = "/api/patients/" + patientId;
+  await page.getByLabel("Reason", { exact: true }).fill("Synthetic T029 lifecycle recovery");
+  const before = (await request<ReadPatient>(page, path)).data;
+  const committed = await loseRevisionResponse(page, path + (archived ? "/archive" : "/unarchive"), "POST",
+    archived ? "Archive patient" : "Restore patient",
+    "The result of the previous request could not be confirmed. The current state has been refreshed; review it before taking another action.");
+  const current = (await request<ReadPatient>(page, path)).data;
+  expect(current).toMatchObject({ id: patientId, archived, lifecycle_revision: before.lifecycle_revision + 1 });
+  expect(current.lifecycle_revision).toBe(committed.lifecycle_revision);
+}
+
 async function historyProof(page: Page, patientId: string, history: { appointmentId: string; visitId: string }) {
   // Leave the prior detail document before observing the new one: lifecycle saves refetch both resources.
   await page.goto("/patients");
@@ -259,7 +691,7 @@ async function historyProof(page: Page, patientId: string, history: { appointmen
 async function lifecycleProof(owner: Page, reception: Page, patient: ReadPatient, staffId: string, password: string) {
   const history = await seedHistory(owner, patient.id);
   const before = await historyProof(reception, patient.id, history);
-  await transition(owner, patient.id, true);
+  await lostLifecycle(owner, patient.id, true);
   await reception.goto("/patients");
   expect((await familySearch(reception)).map(record => record.id)).not.toContain(patient.id);
   const archived = await familySearch(reception, true);
@@ -267,7 +699,7 @@ async function lifecycleProof(owner: Page, reception: Page, patient: ReadPatient
   await choosePatient(reception, patient).click();
   await expect(reception.getByText("This archived record is read-only for reception staff. The clinic owner can edit it.", { exact: true })).toBeVisible();
   expect(await historyProof(reception, patient.id, history)).toEqual(before);
-  await transition(reception, patient.id, false);
+  await lostLifecycle(reception, patient.id, false);
   await transition(reception, patient.id, true);
   await owner.goto("/patients/" + patient.id);
   await transition(owner, patient.id, false);
@@ -304,12 +736,12 @@ test("family registry preserves distinct identity, revision intent and role-safe
     await activate(owner, readFileSync(file, "utf8").trim(), ownerEmail, password);
     expect((await request<Session>(owner, "/api/session")).data.role).toBe("DOCTOR_OWNER");
     const staffId = await inviteReceptionist(owner, reception, password);
-    const first = await registerPatient(owner, firstName, "declared");
+    const first = await lostRegistrationAcrossHistory(owner);
     const second = await registerPatient(owner, secondName, "birth");
     expect(first.id).not.toBe(second.id);
     const family = await familySearch(owner);
     expect(family.map(patient => patient.id).sort()).toEqual([first.id, second.id].sort());
-    await choosePatient(owner, second).click();
+    await owner.getByRole("link", { name: "Open patient", exact: true }).click();
     await expect(owner).toHaveURL(origin + "/patients/" + second.id);
     await expect(owner.getByRole("heading", { name: secondName, exact: true })).toBeVisible();
     await owner.getByRole("link", { name: "Back to patients" }).click();
@@ -322,10 +754,15 @@ test("family registry preserves distinct identity, revision intent and role-safe
     await expect(owner.getByLabel("Date of birth", { exact: true })).toHaveCount(0);
     expect(first.date_of_birth).toBeNull();
     await conflictProof(owner, reception, first);
+    await revisionAcrossPatientHistory(owner, reception, first, second);
     await lifecycleProof(owner, reception, first, staffId, password);
     await reception.goto("/patients/" + second.id);
     await expect(reception.getByRole("heading", { name: secondName, exact: true })).toBeVisible();
     await expect(reception.getByText("No appointments are recorded for this patient.", { exact: true })).toBeVisible();
+    await replacementBeforeRegistration(owner, password);
+    await lateRegistrationAfterReplacement(owner, password);
+    await fullDocumentExitClearsRegistration(owner);
+    await lateRegistrationAfterFailedLogout(reception, owner);
   } finally {
     await Promise.all([ownerContext.close(), receptionContext.close()]);
   }

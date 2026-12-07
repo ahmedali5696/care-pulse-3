@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslations } from "next-intl";
-import { ApiError, apiRequest, createCommand, isUnknownOutcome, type ApiEnvelope, type Command } from "../../lib/api";
+import { ApiError, createCommand, isUnknownOutcome, type ApiEnvelope, type Command } from "../../lib/api";
 import { useProtectedSession } from "../clinic-shell";
 import type { ReadPatient } from "../patients/patient-model";
 import type { SlotSelection } from "./calendar";
@@ -15,11 +15,12 @@ import styles from "./appointments.module.css";
 
 type Props = {
   patient: ReadPatient | null; selection: SlotSelection | null;
-  onBooked: () => void; onRefresh: () => void; onLockedChange: (locked: boolean) => void;
+  onRefresh: (scope: AbortSignal) => void;
 };
 type Notice = "unknown" | "conflict" | "invalid" | "unavailable" | "denied" | "staleQuote" | "throttled";
 type Quoted = { key: string; quote: PriceQuote };
-type UnknownBooking = { command: Command; receipt?: BookingReceipt };
+type BookingCommand = Command & { method: "POST" };
+type UnknownBooking = { command: BookingCommand; receipt?: BookingReceipt };
 
 function errorNotice(error: unknown): Notice {
   if (error instanceof ApiError) {
@@ -35,9 +36,10 @@ export function BookingForm(props: Props) {
   return <BookingDraft key={props.patient?.id ?? "none"} {...props} />;
 }
 
-function BookingDraft({ patient, selection, onBooked, onRefresh, onLockedChange }: Props) {
+function BookingDraft({ patient, selection, onRefresh }: Props) {
   const t = useTranslations("booking");
-  const { session, signal } = useProtectedSession();
+  const { session, signal, request, recovery } = useProtectedSession();
+  const { begin, finish, detach, rememberReceipt, isLocked } = recovery;
   const uid = useId();
   const [service, setService] = useState<ServiceType>("NEW_EXAMINATION");
   const [selectedSource, setSelectedSource] = useState<SourceChoice | null>(null);
@@ -54,6 +56,7 @@ function BookingDraft({ patient, selection, onBooked, onRefresh, onLockedChange 
   const [notice, setNotice] = useState<Notice | null>(null);
   const quoteRequest = useRef<AbortController | null>(null);
   const bookingRequest = useRef<AbortController | null>(null);
+  const activeCommand = useRef<BookingCommand | null>(null);
   const reasonScope = useRef("");
   const summary = useRef<HTMLParagraphElement | null>(null);
   const date = selection?.serviceDate;
@@ -66,7 +69,7 @@ function BookingDraft({ patient, selection, onBooked, onRefresh, onLockedChange 
   const latestQuoteKey = useRef(quoteKey);
   latestQuoteKey.current = quoteKey;
   const quote = quoted?.key === quoteKey ? quoted.quote : null;
-  const locked = pending || !!unknownBooking;
+  const locked = pending || !!unknownBooking || recovery.locked;
   const canQuote = !!patient && !patient.archived && !!selection && !!intent &&
     (!source || !!source.qualification.price_quote) && discountReady(discount);
   const exceptionReady = intent !== "exception" || (
@@ -75,7 +78,10 @@ function BookingDraft({ patient, selection, onBooked, onRefresh, onLockedChange 
   );
   const canSubmit = canQuote && !!quote && exceptionReady && (intent !== "fallback" || fallbackAck);
 
-  useEffect(() => () => { quoteRequest.current?.abort(); bookingRequest.current?.abort(); }, []);
+  useEffect(() => () => {
+    quoteRequest.current?.abort(); bookingRequest.current?.abort();
+    if (activeCommand.current) detach(activeCommand.current);
+  }, [detach]);
   useEffect(() => {
     setSelectedSource(null); setChoice(null); setFallbackAck(false);
     setQuoted(null);
@@ -83,6 +89,7 @@ function BookingDraft({ patient, selection, onBooked, onRefresh, onLockedChange 
   useEffect(() => { if (notice) summary.current?.focus(); }, [notice]);
 
   function editSource(next: SourceChoice | null) {
+    if (isLocked()) return;
     setSelectedSource(next); setChoice(null); setFallbackAck(false);
     if (next) {
       const scope = next.appointmentId + ":" + next.qualification.intended_service_date;
@@ -93,44 +100,49 @@ function BookingDraft({ patient, selection, onBooked, onRefresh, onLockedChange 
   }
 
   function editService(next: ServiceType) {
+    if (isLocked()) return;
     setService(next); editSource(null); setExceptionReason(""); reasonScope.current = "";
   }
 
   function editDiscount(next: Discount) {
+    if (isLocked()) return;
     setDiscount(next); setFallbackAck(false); setQuoted(null); setNotice(null);
   }
 
   function editIntent(next: "fallback" | "exception") {
+    if (isLocked()) return;
     setChoice(next); setFallbackAck(false); setQuoted(null); setNotice(null);
   }
 
-  function refreshFacts() {
+  function refreshFacts(scope: AbortSignal) {
+    if (scope.aborted) return;
     setQuoted(null); setSelectedSource(null); setChoice(null); setFallbackAck(false);
     setSourceGeneration(previous => previous + 1);
-    onRefresh();
+    onRefresh(scope);
   }
 
   async function requestQuote() {
-    if (!intent || !selection || !canQuote || quoteRequest.current || locked || signal.aborted) return;
+    if (!intent || !selection || !canQuote || quoteRequest.current || isLocked() || locked || signal.aborted) return;
     const controller = new AbortController();
     quoteRequest.current = controller; setQuoteBusy(true); setQuoted(null); setNotice(null); setFallbackAck(false);
     const timeout = AbortSignal.timeout(15_000);
-    const requestSignal = AbortSignal.any([controller.signal, signal, timeout]);
+    const quoteScope = AbortSignal.any([controller.signal, signal]);
+    const requestSignal = AbortSignal.any([quoteScope, timeout]);
     try {
       const quotedService = quoteService(intent);
       const query = new URLSearchParams({ service_type: quotedService,
         discount_type: discount.discount_type, discount_value: discount.discount_value });
-      const { data: pricing } = await apiRequest<ApiEnvelope<{ price_quote: PriceQuote }>>("/api/settings/pricing?" + query, { signal: requestSignal });
+      const { data: pricing } = await request<ApiEnvelope<{ price_quote: PriceQuote }>>("/api/settings/pricing?" + query, { signal: requestSignal });
       requestSignal.throwIfAborted();
-      if (latestQuoteKey.current !== quoteKey) return;
+      if (latestQuoteKey.current !== quoteKey || isLocked()) return;
       const currentQuote = validateQuote(pricing.price_quote, quotedService, discount);
       if (!quoteMatchesSource(currentQuote, source, selection)) {
-        refreshFacts(); setNotice("staleQuote"); return;
+        refreshFacts(quoteScope); setNotice("staleQuote"); return;
       }
       setQuoted({ key: quoteKey, quote: currentQuote });
     } catch (error) {
-      if (!controller.signal.aborted && !signal.aborted && latestQuoteKey.current === quoteKey) {
-        if (error instanceof ApiError && error.status === 409) refreshFacts();
+      if (!controller.signal.aborted && !signal.aborted && !isLocked() && latestQuoteKey.current === quoteKey) {
+        if (error instanceof ApiError && error.status === 409) refreshFacts(quoteScope);
         setNotice(errorNotice(error));
       }
     } finally {
@@ -141,68 +153,75 @@ function BookingDraft({ patient, selection, onBooked, onRefresh, onLockedChange 
     }
   }
 
-  async function sendBooking(command: Command, recovery?: UnknownBooking) {
+  async function sendBooking(command: BookingCommand, retry?: UnknownBooking) {
     if (bookingRequest.current || signal.aborted) return;
+    const attempt = begin(command);
+    if (!attempt) return;
+    activeCommand.current = command;
     const controller = new AbortController();
-    bookingRequest.current = controller; setPending(true); onLockedChange(true); setNotice(null);
+    bookingRequest.current = controller; setPending(true); setNotice(null);
     const timeout = AbortSignal.timeout(20_000);
-    const requestSignal = AbortSignal.any([controller.signal, signal, timeout]);
-    let retainLock = !!recovery;
-    let receipt = recovery?.receipt;
+    const commandScope = AbortSignal.any([controller.signal, signal, attempt]);
+    const requestSignal = AbortSignal.any([commandScope, timeout]);
+    let retainLock = !!retry;
+    let receipt = retry?.receipt;
     try {
-      if (recovery && !receipt) {
+      if (retry && !receipt) {
         // A matching row is not proof of this command. Read current scope before the
         // identical-key replay, which resolves the authoritative stored receipt.
         const body = command.body as BookingBody;
         const query = new URLSearchParams({ patient_id: body.patient_id, service_date: body.service_date, limit: "25" });
-        await apiRequest<ApiEnvelope<{ items: BookingReceipt[]; next_cursor: string | null }>>("/api/appointments?" + query, { signal: requestSignal });
+        await request<ApiEnvelope<{ items: BookingReceipt[]; next_cursor: string | null }>>("/api/appointments?" + query, { signal: requestSignal });
       }
       if (!receipt) {
-        const { data: booked } = await apiRequest<ApiEnvelope<BookingReceipt>>(command.path, {
+        const { data: booked } = await request<ApiEnvelope<BookingReceipt>>(command.path, {
           method: "POST", body: command.body, idempotencyKey: command.key, signal: requestSignal,
         });
         retainLock = true;
         receipt = validateReceipt(booked, command.body as BookingBody);
+        rememberReceipt(command, receipt);
       }
-      const { data: current } = await apiRequest<ApiEnvelope<BookingReceipt>>("/api/appointments/" + receipt.id, { signal: requestSignal });
+      const { data: current } = await request<ApiEnvelope<BookingReceipt>>("/api/appointments/" + receipt.id, { signal: requestSignal });
       requestSignal.throwIfAborted();
       verifyFrozenSnapshot(current, receipt);
       setConfirmed(receipt); setUnknownBooking(null); setQuoted(null); retainLock = false;
-      onBooked();
+      onRefresh(commandScope);
     } catch (error) {
-      if (controller.signal.aborted || signal.aborted) return;
+      if (controller.signal.aborted || signal.aborted || attempt.aborted) return;
       if (retainLock || timeout.aborted || isUnknownOutcome(error) ||
           (error instanceof ApiError && error.code === "IDEMPOTENCY_CONFLICT")) {
         retainLock = true; setUnknownBooking({ command, receipt }); setNotice("unknown");
       } else {
-        if (error instanceof ApiError && error.status === 409) refreshFacts();
+        if (error instanceof ApiError && error.status === 409) refreshFacts(commandScope);
         setNotice(errorNotice(error));
       }
     } finally {
       if (bookingRequest.current === controller) bookingRequest.current = null;
-      if (!controller.signal.aborted && !signal.aborted) {
-        setPending(false); onLockedChange(retainLock);
+      if (!controller.signal.aborted && !signal.aborted && !attempt.aborted) {
+        if (!retainLock) { finish(command); activeCommand.current = null; }
+        setPending(false);
       }
     }
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canSubmit || !patient || !selection || !quote || !intent || locked || quoteBusy || confirmed) return;
+    if (!canSubmit || !patient || !selection || !quote || !intent || isLocked() || locked || quoteBusy || confirmed) return;
     const body = bookingBody({ patientId: patient.id, selection, intent, discount: {
       ...discount, discount_reason: discount.discount_reason?.trim() ?? null,
     }, quote, source, exceptionReason });
-    void sendBooking(createCommand("/api/appointments", body));
+    void sendBooking({ ...createCommand("/api/appointments", body), method: "POST" });
   }
 
   function startAnother() {
+    if (isLocked()) return;
     setConfirmed(null); setDiscount(noDiscount); editService("NEW_EXAMINATION");
   }
 
   if (confirmed) return <section className={styles.section}>
     <p role="status" className={styles.status}>{t("booked")}</p>
     <ServiceSnapshot receipt={confirmed} />
-    <button type="button" className="button-secondary" onClick={startAnother}>{t("newBooking")}</button>
+    <button type="button" className="button-secondary" disabled={recovery.locked} onClick={startAnother}>{t("newBooking")}</button>
   </section>;
 
   if (!patient || !selection || patient.archived) return <section className={styles.section}>
