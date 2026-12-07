@@ -14,6 +14,15 @@ const sharedPhone = "01012345678";
 const firstName = "Synthetic Family One";
 const secondName = "Synthetic Family Two";
 
+// Keep failure checkpoints useful after browser teardown without logging request data.
+async function observeAwait<T>(stage: string, run: () => Promise<T>): Promise<T> {
+  const started = performance.now();
+  console.log("US2_AWAIT begin " + stage);
+  const completed = await run();
+  console.log("US2_AWAIT end " + stage + " ms=" + Math.round(performance.now() - started));
+  return completed;
+}
+
 function disposableProject() {
   const project = process.env.CP_CI_PROJECT ?? "";
   if (process.env.CI !== "true" || !/^carepulse-ci-[0-9]+-[0-9]+$/.test(project) ||
@@ -46,7 +55,7 @@ type Staff = { id: string; revision: number; security_revision: number; operatio
 type Envelope<T> = { data: T; revision: number };
 
 async function request<T>(page: Page, path: string, method: "GET" | "POST" | "PATCH" = "GET", body?: object, expected = 200): Promise<Envelope<T>> {
-  const reply = await page.evaluate(async ({ path, method, body, key }) => {
+  const reply = await observeAwait("bff-request", () => page.evaluate(async ({ path, method, body, key }) => {
     const headers: Record<string, string> = { "X-Requested-With": "XMLHttpRequest" };
     const route = new URL(path, location.origin).pathname;
     if ((route === "/api/patients" && ["GET", "POST"].includes(method)) ||
@@ -65,7 +74,7 @@ async function request<T>(page: Page, path: string, method: "GET" | "POST" | "PA
     const response = await fetch(path, { method, headers, credentials: "same-origin", cache: "no-store",
       ...(body ? { body: JSON.stringify(body) } : {}) });
     return { status: response.status, payload: await response.json() };
-  }, { path, method, body, key: randomUUID() });
+  }, { path, method, body, key: randomUUID() }));
   expect(reply.status).toBe(expected);
   return reply.payload as Envelope<T>;
 }
@@ -128,7 +137,7 @@ async function registrationForm(page: Page, name: string, evidence: "declared" |
 async function registerPatient(page: Page, name: string, evidence: "declared" | "birth") {
   const form = await registrationForm(page, name, evidence);
   const [response] = await Promise.all([
-    page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/patients" && reply.request().method() === "POST"),
+    observeAwait("register-response", () => page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/patients" && reply.request().method() === "POST")),
     form.getByRole("button", { name: "Register patient", exact: true }).click(),
   ]);
   expect(response.status()).toBe(201);
@@ -138,7 +147,7 @@ async function registerPatient(page: Page, name: string, evidence: "declared" | 
 }
 
 async function assertPrivateState(page: Page, protectedValues: string[]) {
-  expect(await page.evaluate(async values => {
+  expect(await observeAwait("browser-privacy-read", () => page.evaluate(async values => {
     const variants = values.flatMap(value => [value, encodeURIComponent(value), new URLSearchParams({ q: value }).toString().slice(2)]);
     const clean = (content: string) => variants.every(value => !content.includes(value));
     if (!clean(JSON.stringify(history.state) + location.href + JSON.stringify(localStorage) + JSON.stringify(sessionStorage))) return false;
@@ -152,7 +161,7 @@ async function assertPrivateState(page: Page, protectedValues: string[]) {
       }
     }
     return true;
-  }, protectedValues)).toBe(true);
+  }, protectedValues))).toBe(true);
 }
 
 async function lostRegistrationAcrossHistory(page: Page) {
@@ -171,7 +180,7 @@ async function lostRegistrationAcrossHistory(page: Page) {
     const request = route.request();
     const key = await request.headerValue("Idempotency-Key");
     const marker = await request.headerValue("X-CarePulse-Expected-Session");
-    const response = await route.fetch();
+    const response = await observeAwait("registration-transport", () => route.fetch());
     if (response.status() !== 201 || !key || !marker) { await route.fulfill({ response }); return; }
     expect(response.headers()["cache-control"]).toContain("no-store");
     const { data: patient } = await response.json() as Envelope<ReadPatient>;
@@ -198,7 +207,8 @@ async function lostRegistrationAcrossHistory(page: Page) {
     await page.getByRole("button", { name: "العربية", exact: true }).click();
     await expect(page.locator("html")).toHaveAttribute("lang", "en");
     for (const [direction, destination] of [["back", "/reconciliation"], ["back", "/"], ["forward", "/reconciliation"], ["forward", "/patients"]] as const) {
-      if (direction === "back") await page.goBack(); else await page.goForward();
+      if (direction === "back") await observeAwait("registration-history-back", () => page.goBack());
+      else await observeAwait("registration-history-forward", () => page.goForward());
       await expect(page).toHaveURL(origin + destination);
       await expect(recovery.getByRole("button", { name: "Check original request" })).toBeVisible();
       if (!original) throw new Error("Original committed registration unavailable");
@@ -232,7 +242,7 @@ async function replacementBeforeRegistration(page: Page, password: string) {
   const gate = await holdMutationDispatch(page, "/api/patients");
   try {
     await form.getByRole("button", { name: "Register patient", exact: true }).click();
-    await gate.wait();
+    await observeAwait("replacement-dispatch-held", () => gate.wait());
     await expect(row).toHaveAttribute("aria-disabled", "true");
     await row.focus();
     await page.keyboard.press("Enter");
@@ -246,7 +256,7 @@ async function replacementBeforeRegistration(page: Page, password: string) {
     const replacement = (await request<Session>(page, "/api/session")).data;
     expect(replacement.id === original.id && replacement.organization_id === original.organization_id &&
       replacement.revision === original.revision && replacement.session_marker !== original.session_marker).toBe(true);
-    const denial = page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/patients" && reply.request().method() === "POST");
+    const denial = observeAwait("replacement-denial-response", () => page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/patients" && reply.request().method() === "POST"));
     await gate.release();
     const response = await denial;
     expect(response.status()).toBe(401);
@@ -269,7 +279,7 @@ async function fullDocumentExitClearsRegistration(page: Page) {
   await page.route(path, async route => {
     if (route.request().method() !== "POST") return route.continue();
     mutations++;
-    const response = await route.fetch();
+    const response = await observeAwait("document-exit-transport", () => route.fetch());
     if (response.status() !== 201) return route.fulfill({ response });
     committed = (await response.json() as Envelope<ReadPatient>).data;
     await route.abort();
@@ -277,7 +287,7 @@ async function fullDocumentExitClearsRegistration(page: Page) {
   try {
     await form.getByRole("button", { name: "Register patient", exact: true }).click();
     await expect(page.getByRole("button", { name: "Reconcile original registration" })).toBeVisible();
-    await page.reload();
+    await observeAwait("document-exit-reload", () => page.reload());
     await expect(page.getByRole("button", { name: "Register patient", exact: true })).toBeEnabled();
     await expect(page.getByRole("region", { name: "Unresolved clinic request" })).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "Patient registration" })).toHaveCount(0);
@@ -320,7 +330,7 @@ async function holdPatientResponse(page: Page, path: string, method: "POST" | "P
   }, { path, method });
   return {
     committed: async (status: number) => {
-      await page.waitForFunction(() => (window as ResponseGateWindow).__patientResponseGate?.status !== undefined);
+      await observeAwait("patient-response-committed", () => page.waitForFunction(() => (window as ResponseGateWindow).__patientResponseGate?.status !== undefined));
       const witness = await page.evaluate(() => {
         const gate = (window as ResponseGateWindow).__patientResponseGate;
         return { status: gate?.status, patient: gate?.patient };
@@ -330,12 +340,12 @@ async function holdPatientResponse(page: Page, path: string, method: "POST" | "P
       return witness.patient;
     },
     release: async () => {
-      expect(await page.evaluate(async () => {
+      expect(await observeAwait("patient-response-release", () => page.evaluate(async () => {
         const gate = (window as ResponseGateWindow).__patientResponseGate;
         if (!gate) return false;
         await gate.release();
         return true;
-      })).toBe(true);
+      }))).toBe(true);
     },
   };
 }
@@ -349,7 +359,7 @@ async function lateRegistrationAfterReplacement(page: Page, password: string) {
   let originalKey: string;
   try {
     const [sent] = await Promise.all([
-      page.waitForRequest(outgoing => new URL(outgoing.url()).pathname === "/api/patients" && outgoing.method() === "POST"),
+      observeAwait("late-replacement-request", () => page.waitForRequest(outgoing => new URL(outgoing.url()).pathname === "/api/patients" && outgoing.method() === "POST")),
       form.getByRole("button", { name: "Register patient", exact: true }).click(),
     ]);
     const key = await sent.headerValue("Idempotency-Key");
@@ -386,13 +396,13 @@ async function lateRegistrationAfterFailedLogout(page: Page, observer: Page) {
   let originalKey: string;
   let logoutStatus: number | undefined;
   await page.route(origin + "/api/auth/logout", async route => {
-    const response = await route.fetch();
+    const response = await observeAwait("logout-transport", () => route.fetch());
     logoutStatus = response.status();
     await route.abort();
   });
   try {
     const [sent] = await Promise.all([
-      page.waitForRequest(outgoing => new URL(outgoing.url()).pathname === "/api/patients" && outgoing.method() === "POST"),
+      observeAwait("late-logout-request", () => page.waitForRequest(outgoing => new URL(outgoing.url()).pathname === "/api/patients" && outgoing.method() === "POST")),
       form.getByRole("button", { name: "Register patient", exact: true }).click(),
     ]);
     const key = await sent.headerValue("Idempotency-Key");
@@ -423,9 +433,9 @@ async function familySearch(page: Page, archived = false) {
   await page.getByLabel("Search by phone", { exact: true }).fill(sharedPhone);
   await page.getByRole("combobox", { name: "Record status", exact: true }).selectOption(String(archived));
   const [response] = await Promise.all([
-    page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/patients" && reply.request().method() === "GET" &&
+    observeAwait("family-search-response", () => page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/patients" && reply.request().method() === "GET" &&
       new URL(reply.url()).searchParams.get("phone") === sharedPhone &&
-      new URL(reply.url()).searchParams.get("archived") === String(archived)),
+      new URL(reply.url()).searchParams.get("archived") === String(archived))),
     page.getByRole("button", { name: "Search", exact: true }).click(),
   ]);
   expect(response.status()).toBe(200);
@@ -439,7 +449,7 @@ function choosePatient(page: Page, patient: ReadPatient) {
 
 async function saveEdit(page: Page, id: string, status: number) {
   const [response] = await Promise.all([
-    page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/patients/" + id && reply.request().method() === "PATCH"),
+    observeAwait("edit-response", () => page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/patients/" + id && reply.request().method() === "PATCH")),
     page.getByRole("button", { name: "Save changes", exact: true }).click(),
   ]);
   expect(response.status()).toBe(status);
@@ -467,7 +477,7 @@ async function loseRevisionResponse(page: Page, path: string, method: "PATCH" | 
     mutations++;
     expectedRevision = incoming.postDataJSON()["expected_" + revisionField];
     matchingMarker = (await incoming.headerValue("X-CarePulse-Expected-Session")) === session.session_marker;
-    const response = await route.fetch();
+    const response = await observeAwait("revision-transport", () => route.fetch());
     if (response.status() !== 200) { await route.fulfill({ response }); return; }
     committed = (await response.json() as Envelope<ReadPatient>).data;
     await route.abort();
@@ -549,7 +559,7 @@ async function revisionAcrossPatientHistory(page: Page, observer: Page, first: R
   })).data;
   expect(changed.demographic_revision).toBe(committed.demographic_revision + 1);
   const [facts] = await Promise.all([
-    page.waitForResponse(reply => new URL(reply.url()).pathname === path && reply.request().method() === "GET"),
+    observeAwait("current-facts-response", () => page.waitForResponse(reply => new URL(reply.url()).pathname === path && reply.request().method() === "GET")),
     recovery.getByRole("button", { name: "Check original request" }).click(),
   ]);
   expect(facts.status()).toBe(200);
@@ -630,7 +640,7 @@ async function transition(page: Page, patientId: string, archived: boolean) {
   const action = archived ? "archive" : "unarchive";
   await page.getByLabel("Reason", { exact: true }).fill("Synthetic U-02 lifecycle proof");
   const [response] = await Promise.all([
-    page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/patients/" + patientId + "/" + action && reply.request().method() === "POST"),
+    observeAwait("lifecycle-response", () => page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/patients/" + patientId + "/" + action && reply.request().method() === "POST")),
     page.getByRole("button", { name: archived ? "Archive patient" : "Restore patient", exact: true }).click(),
   ]);
   expect(response.status()).toBe(200);
@@ -656,10 +666,10 @@ async function historyProof(page: Page, patientId: string, history: { appointmen
   // Leave the prior detail document before observing the new one: lifecycle saves refetch both resources.
   await page.goto("/patients");
   const [patientReply, listReply] = await Promise.all([
-    page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/patients/" + patientId && reply.request().method() === "GET"),
-    page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/appointments" &&
-      new URL(reply.url()).searchParams.get("patient_id") === patientId),
-    page.goto("/patients/" + patientId),
+    observeAwait("history-patient-response", () => page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/patients/" + patientId && reply.request().method() === "GET")),
+    observeAwait("history-list-response", () => page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/appointments" &&
+      new URL(reply.url()).searchParams.get("patient_id") === patientId)),
+    observeAwait("history-detail-navigation", () => page.goto("/patients/" + patientId)),
   ]);
   expect(patientReply.status()).toBe(200);
   assertNoNarrative(await patientReply.json());
@@ -668,8 +678,8 @@ async function historyProof(page: Page, patientId: string, history: { appointmen
   assertNoNarrative(list);
   expect(list.data.items.map(entry => [entry.id, entry.status])).toEqual([[history.appointmentId, "In Examination"]]);
   const [detailReply, visitReply] = await Promise.all([
-    page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/appointments/" + history.appointmentId),
-    page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/visits/" + history.visitId),
+    observeAwait("history-appointment-response", () => page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/appointments/" + history.appointmentId)),
+    observeAwait("history-visit-response", () => page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/visits/" + history.visitId)),
     page.getByRole("button", { name: "Open appointment", exact: true }).click(),
   ]);
   expect(detailReply.status()).toBe(200);
@@ -727,43 +737,43 @@ test("family registry preserves distinct identity, revision intent and role-safe
   const file = process.env.CP_WAVE5_US2_INVITE_LINK_FILE;
   if (!file) throw new Error("Missing private U-02 Owner invitation");
   const password = "Synthetic!" + randomBytes(24).toString("base64url");
-  const ownerContext = await browser.newContext({ baseURL: origin, locale: "en-US" });
-  const receptionContext = await browser.newContext({ baseURL: origin, locale: "en-US" });
+  const ownerContext = await observeAwait("owner-context", () => browser.newContext({ baseURL: origin, locale: "en-US" }));
+  const receptionContext = await observeAwait("reception-context", () => browser.newContext({ baseURL: origin, locale: "en-US" }));
   try {
-    const owner = await ownerContext.newPage();
-    const reception = await receptionContext.newPage();
+    const owner = await observeAwait("owner-page", () => ownerContext.newPage());
+    const reception = await observeAwait("reception-page", () => receptionContext.newPage());
     clearSourceThrottle();
-    await activate(owner, readFileSync(file, "utf8").trim(), ownerEmail, password);
+    await observeAwait("owner-activation", () => activate(owner, readFileSync(file, "utf8").trim(), ownerEmail, password));
     expect((await request<Session>(owner, "/api/session")).data.role).toBe("DOCTOR_OWNER");
-    const staffId = await inviteReceptionist(owner, reception, password);
-    const first = await lostRegistrationAcrossHistory(owner);
-    const second = await registerPatient(owner, secondName, "birth");
+    const staffId = await observeAwait("receptionist-invitation", () => inviteReceptionist(owner, reception, password));
+    const first = await observeAwait("registration-history-recovery", () => lostRegistrationAcrossHistory(owner));
+    const second = await observeAwait("second-registration", () => registerPatient(owner, secondName, "birth"));
     expect(first.id).not.toBe(second.id);
-    const family = await familySearch(owner);
+    const family = await observeAwait("distinct-family-search", () => familySearch(owner));
     expect(family.map(patient => patient.id).sort()).toEqual([first.id, second.id].sort());
-    await owner.getByRole("link", { name: "Open patient", exact: true }).click();
+    await observeAwait("open-saved-patient", () => owner.getByRole("link", { name: "Open patient", exact: true }).click());
     await expect(owner).toHaveURL(origin + "/patients/" + second.id);
     await expect(owner.getByRole("heading", { name: secondName, exact: true })).toBeVisible();
-    await owner.getByRole("link", { name: "Back to patients" }).click();
+    await observeAwait("back-to-family-directory", () => owner.getByRole("link", { name: "Back to patients" }).click());
     await familySearch(owner);
-    await choosePatient(owner, first).click();
+    await observeAwait("open-first-patient", () => choosePatient(owner, first).click());
     await expect(owner).toHaveURL(origin + "/patients/" + first.id);
     await expect(owner.getByRole("heading", { name: firstName, exact: true })).toBeVisible();
     await expect(owner.getByLabel("Use declared age")).toBeChecked();
     await expect(owner.getByLabel("Declared age (years)", { exact: true })).toHaveValue(first.declared_age!);
     await expect(owner.getByLabel("Date of birth", { exact: true })).toHaveCount(0);
     expect(first.date_of_birth).toBeNull();
-    await conflictProof(owner, reception, first);
-    await revisionAcrossPatientHistory(owner, reception, first, second);
-    await lifecycleProof(owner, reception, first, staffId, password);
-    await reception.goto("/patients/" + second.id);
+    await observeAwait("revision-conflict", () => conflictProof(owner, reception, first));
+    await observeAwait("revision-patient-history", () => revisionAcrossPatientHistory(owner, reception, first, second));
+    await observeAwait("role-safe-lifecycle", () => lifecycleProof(owner, reception, first, staffId, password));
+    await observeAwait("receptionist-second-patient", () => reception.goto("/patients/" + second.id));
     await expect(reception.getByRole("heading", { name: secondName, exact: true })).toBeVisible();
     await expect(reception.getByText("No appointments are recorded for this patient.", { exact: true })).toBeVisible();
-    await replacementBeforeRegistration(owner, password);
-    await lateRegistrationAfterReplacement(owner, password);
-    await fullDocumentExitClearsRegistration(owner);
-    await lateRegistrationAfterFailedLogout(reception, owner);
+    await observeAwait("replacement-before-registration", () => replacementBeforeRegistration(owner, password));
+    await observeAwait("late-registration-replacement", () => lateRegistrationAfterReplacement(owner, password));
+    await observeAwait("full-document-exit", () => fullDocumentExitClearsRegistration(owner));
+    await observeAwait("late-registration-logout", () => lateRegistrationAfterFailedLogout(reception, owner));
   } finally {
-    await Promise.all([ownerContext.close(), receptionContext.close()]);
+    await observeAwait("context-cleanup", () => Promise.all([ownerContext.close(), receptionContext.close()]));
   }
 });
