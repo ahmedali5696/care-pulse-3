@@ -529,7 +529,12 @@ async function revisionAcrossPatientHistory(page: Page, observer: Page, first: R
   const intended = "Synthetic history-bound edit";
   const intervening = "Synthetic later authorized edit";
   const recovery = page.getByRole("region", { name: "Unresolved clinic request" });
-  await page.getByLabel("Drug allergies", { exact: true }).fill(intended);
+  const allergies = page.getByRole("textbox", { name: "Drug allergies", exact: true });
+  await expect(recovery).toHaveCount(0);
+  await expect(allergies).toBeEditable();
+  await allergies.fill(intended);
+  await expect(allergies).toHaveValue(intended);
+  await expect(page.getByRole("button", { name: "Save changes", exact: true })).toBeEnabled();
   const gate = await holdPatientResponse(page, path, "PATCH");
   let committed: ReadPatient;
   try {
@@ -573,12 +578,12 @@ async function revisionAcrossPatientHistory(page: Page, observer: Page, first: R
   await page.keyboard.press("Enter");
   await expect(recovery).toHaveCount(0);
   await expect(page.getByRole("heading", { name: firstName, exact: true })).toBeVisible();
-  await expect(page.getByLabel("Drug allergies", { exact: true })).toHaveValue(intervening);
+  await expect(allergies).toHaveValue(intervening);
   await expect(page.getByRole("button", { name: "Save changes", exact: true })).toBeDisabled();
   const current = (await request<ReadPatient>(page, path)).data;
   expect(current.demographic_revision).toBe(changed.demographic_revision);
   expect(current.drug_allergies).toBe(intervening);
-  await page.getByLabel("Drug allergies", { exact: true }).fill(intended);
+  await allergies.fill(intended);
   await saveEdit(page, first.id, 200);
   await expect(page.getByText("Patient changes saved.", { exact: true })).toBeVisible();
   const confirmed = (await request<ReadPatient>(page, path)).data;
@@ -586,7 +591,7 @@ async function revisionAcrossPatientHistory(page: Page, observer: Page, first: R
   expect(confirmed.drug_allergies).toBe(intended);
   await page.evaluate(() => history.go(-2));
   await expect(page.getByRole("heading", { name: secondName, exact: true })).toBeVisible();
-  await expect(page.getByLabel("Drug allergies", { exact: true })).toHaveValue(second.drug_allergies ?? "");
+  await expect(allergies).toHaveValue(second.drug_allergies ?? "");
   await page.evaluate(() => history.go(2));
   await expect(page.getByRole("heading", { name: firstName, exact: true })).toBeVisible();
 }
