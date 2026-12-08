@@ -411,13 +411,13 @@ async function lateRegistrationAfterFailedLogout(page: Page, observer: Page) {
     expect((await sent.headerValue("X-CarePulse-Expected-Session")) === original.session_marker).toBe(true);
     committed = await gate.committed(201);
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
-    await expect(page.getByRole("alert")).toHaveText("Sign-out could not be confirmed. Try again.");
+    await expect(page.getByRole("main").getByRole("alert")).toHaveText("Sign-out could not be confirmed. Try again.");
     expect(logoutStatus).toBe(200);
   } finally {
     await gate.release();
     await page.unroute(origin + "/api/auth/logout");
   }
-  await expect(page.getByRole("alert")).toHaveText("Sign-out could not be confirmed. Try again.");
+  await expect(page.getByRole("main").getByRole("alert")).toHaveText("Sign-out could not be confirmed. Try again.");
   await expect(page.locator("#clinic-content")).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Unresolved clinic request" })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Patient registration" })).toHaveCount(0);
