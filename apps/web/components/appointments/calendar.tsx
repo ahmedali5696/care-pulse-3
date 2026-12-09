@@ -112,7 +112,10 @@ export function Calendar({ filters, onFilters, patient, locked, generation, refr
       <div className={styles.field}>
         <label className={styles.field}><span>{t("date")}</span><input type="date" dir="ltr" required
           aria-describedby={filters.date ? "calendar-cairo-day" : undefined}
-          disabled={locked} value={filters.date} onChange={event => change({ date: event.target.value })} /></label>
+          disabled={locked} value={filters.date} onChange={event => {
+            const value = event.currentTarget.value;
+            change({ date: /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : "" });
+          }} /></label>
         {filters.date && <p id="calendar-cairo-day" className={styles.muted}>{t("cairoDay", { date: formatCalendarDay(filters.date, locale) })}</p>}
       </div>
       <label className={styles.field}><span>{history("status")}</span><select disabled={locked}

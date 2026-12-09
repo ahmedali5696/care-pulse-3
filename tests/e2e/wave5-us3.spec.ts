@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Request } from "@playwright/test";
 import { holdMutationDispatch } from "./session-continuity";
 
 const origin = "http://127.0.0.1:3000";
@@ -279,7 +279,7 @@ function snapshot(appointment: Appointment) {
 
 function displayMessages(locale: "en" | "ar") {
   return JSON.parse(readFileSync(resolve(repository, "apps/web/i18n/messages", locale + ".json"), "utf8")) as {
-    appointments: { daily: string; date: string; cairoDay: string; refresh: string; nextPage: string; firstPage: string; openPatient: string; unavailable: string; openDay: string };
+    appointments: { daily: string; date: string; cairoDay: string; chooseDate: string; refresh: string; nextPage: string; firstPage: string; openPatient: string; unavailable: string; openDay: string };
     booking: { snapshot: string; readback: string; net: string; service: string; newExamination: string; followUp: string };
     patientHistory: { appointmentDetail: string; openDetail: string; starts: string; ends: string };
   };
@@ -299,6 +299,17 @@ function calendarResponse(page: Page, date: string) {
     const url = new URL(reply.url());
     return url.pathname === "/api/appointments" && url.searchParams.get("service_date") === date && reply.request().method() === "GET";
   });
+}
+
+async function collectionOnly(page: Page, exercise: () => Promise<void>) {
+  let forbiddenReads = 0;
+  const observe = (entry: Request) => {
+    const path = new URL(entry.url()).pathname;
+    if (entry.method() === "GET" && (/^\/api\/patients(?:\/|$)/.test(path) || /^\/api\/appointments\//.test(path))) forbiddenReads++;
+  };
+  page.on("request", observe);
+  try { await exercise(); } finally { page.off("request", observe); }
+  expect(forbiddenReads).toBe(0);
 }
 
 async function calendarDay(page: Page, date: string, locale: "en" | "ar") {
@@ -376,6 +387,30 @@ async function malformedCalendar(page: Page, date: string) {
   }
 }
 
+async function invalidCalendarDate(page: Page, date: string) {
+  const labels = displayMessages("en").appointments;
+  const region = page.getByRole("region", { name: labels.daily, exact: true });
+  const field = region.getByLabel(labels.date, { exact: true });
+  let invalidReads = 0;
+  const observe = (entry: Request) => {
+    const url = new URL(entry.url());
+    if (["/api/appointments", "/api/slots"].includes(url.pathname) && !/^\d{4}-\d{2}-\d{2}$/.test(url.searchParams.get("service_date") ?? "")) invalidReads++;
+  };
+  page.on("request", observe);
+  try {
+    for (const value of ["", "10000-01-01"]) {
+      await field.fill(value);
+      await expect(field).toHaveValue("");
+      await expect(region.getByText(labels.chooseDate, { exact: true })).toBeVisible();
+      await expect(region.getByRole("listitem")).toHaveCount(0);
+      await expect(region.locator("#calendar-cairo-day")).toHaveCount(0);
+      await calendarDay(page, date, "en");
+      await expect(region.getByRole("listitem")).toHaveCount(25);
+    }
+  } finally { page.off("request", observe); }
+  expect(invalidReads).toBe(0);
+}
+
 async function calendarIdentityProof(owner: Page, reception: Page, existing: Patient, booking: { date: string; slots: Slots; quote: Quote }) {
   const expected = new Map([[existing.id, existing.name_parts.join(" ")]]);
   const duplicate = await patient(owner, "Ordinary");
@@ -392,8 +427,8 @@ async function calendarIdentityProof(owner: Page, reception: Page, existing: Pat
   }
   await owner.goto("/appointments");
   await reception.goto("/appointments");
-  await pagedCalendar(owner, booking.date, "en", expected);
-  await pagedCalendar(reception, booking.date, "ar", expected);
+  await collectionOnly(owner, () => pagedCalendar(owner, booking.date, "en", expected));
+  await collectionOnly(reception, () => pagedCalendar(reception, booking.date, "ar", expected));
   const path = "/api/patients/" + duplicate.id;
   const before = (await request<Patient & { demographic_revision: number; lifecycle_revision: number }>(owner, path)).data;
   const renamed = (await request<typeof before>(owner, path, "PATCH", {
@@ -404,13 +439,16 @@ async function calendarIdentityProof(owner: Page, reception: Page, existing: Pat
   expect(archived.data.archived).toBe(true);
   expected.set(duplicate.id, renamed.name_parts.join(" "));
   for (const page of [owner, reception]) {
-    for (const locale of ["en", "ar"] as const) await pagedCalendar(page, booking.date, locale, expected);
+    for (const locale of ["en", "ar"] as const) await collectionOnly(page, () => pagedCalendar(page, booking.date, locale, expected));
     const detail = (await request<Appointment>(page, "/api/appointments/" + duplicateReceipt.id)).data;
     expect(detail).toMatchObject({ id: duplicateReceipt.id, patient_id: duplicate.id, status: "Booked", ...snapshot(duplicateReceipt) });
     expect(detail).not.toHaveProperty("patient_name");
     await switchLocale(page, "en");
   }
-  await malformedCalendar(owner, booking.date);
+  await collectionOnly(owner, async () => {
+    await malformedCalendar(owner, booking.date);
+    await invalidCalendarDate(owner, booking.date);
+  });
 }
 
 async function commitmentReadback(page: Page, commitment: { record: Patient; date: string; quote: Quote; service: string; candidate?: Candidate }) {
@@ -860,6 +898,11 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     let candidate = await chooseExact(reception, slots, 0);
     let evidence = await chooseSource(reception, source, day7, true);
     let current = await quote(reception, "FOLLOW_UP");
+    await chooseExact(reception, slots, 1);
+    await expect(reception.getByRole("region", { name: "Review booking details" })).toHaveCount(0);
+    await expect(confirm(reception)).toBeDisabled();
+    candidate = await chooseExact(reception, slots, 0);
+    current = await quote(reception, "FOLLOW_UP");
     // Change the real policy after quote but before the browser command.
     await pricing(owner, "120.00");
     await conflict(reception, preferential, day7, followupTerms(terms(preferential, day7, slots, current, candidate), evidence));
@@ -913,6 +956,14 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     await reception.getByRole("textbox", { name: "Discount reason", exact: true }).fill(reason);
     current = await quote(reception, "NEW_EXAMINATION", "PERCENT", "25");
     await commitmentReadback(reception, { record: fallback, date: day7, quote: current, service: "NEW_EXAMINATION", candidate });
+    await expect(confirm(reception)).toBeDisabled();
+    await reception.getByRole("checkbox", { name: "I confirm New Examination and reaffirm the selected discount." }).check();
+    await reception.getByRole("textbox", { name: "Discount value (%)", exact: true }).fill("20");
+    await expect(reception.getByRole("region", { name: "Review booking details" })).toHaveCount(0);
+    await expect(confirm(reception)).toBeDisabled();
+    await expect(reception.getByRole("checkbox", { name: "I confirm New Examination and reaffirm the selected discount." })).not.toBeChecked();
+    await reception.getByRole("textbox", { name: "Discount value (%)", exact: true }).fill("25");
+    current = await quote(reception, "NEW_EXAMINATION", "PERCENT", "25");
     await expect(confirm(reception)).toBeDisabled();
     await reception.getByRole("checkbox", { name: "I confirm New Examination and reaffirm the selected discount." }).check();
     const fallbackReceipt = await booked(reception, session.organization_id, {
