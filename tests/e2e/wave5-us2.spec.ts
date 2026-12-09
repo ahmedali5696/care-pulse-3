@@ -677,11 +677,13 @@ async function historyProof(page: Page, patientId: string, history: { appointmen
     observeAwait("history-detail-navigation", () => page.goto("/patients/" + patientId)),
   ]);
   expect(patientReply.status()).toBe(200);
-  assertNoNarrative(await patientReply.json());
+  const patientEnvelope = await patientReply.json() as Envelope<ReadPatient>;
+  assertNoNarrative(patientEnvelope);
   expect(listReply.status()).toBe(200);
-  const list = await listReply.json() as Envelope<{ items: Appointment[] }>;
+  const list = await listReply.json() as Envelope<{ items: (Appointment & { patient_name: string })[] }>;
   assertNoNarrative(list);
   expect(list.data.items.map(entry => [entry.id, entry.status])).toEqual([[history.appointmentId, "In Examination"]]);
+  expect(list.data.items[0].patient_name).toBe(patientEnvelope.data.name_parts.join(" "));
   const [detailReply, visitReply] = await Promise.all([
     observeAwait("history-appointment-response", () => page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/appointments/" + history.appointmentId)),
     observeAwait("history-visit-response", () => page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/visits/" + history.visitId)),
@@ -693,6 +695,7 @@ async function historyProof(page: Page, patientId: string, history: { appointmen
   const visit = await visitReply.json() as Envelope<Visit>;
   assertNoNarrative(detail);
   assertNoNarrative(visit);
+  expect(detail.data).not.toHaveProperty("patient_name");
   expect(detail.data.history.length).toBeGreaterThan(0);
   expect(detail.data.decision_control.source_visit_id).toBe(history.visitId);
   expect(visit.data.appointment_id).toBe(history.appointmentId);

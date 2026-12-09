@@ -24,6 +24,7 @@ type Appointment = {
   discount_value: string; discount_reason: string | null; is_free: boolean; pricing_version: number;
   decision_control?: { source_visit_id: string };
 };
+type CalendarPage = { items: (Appointment & { patient_name: string })[]; next_cursor: string | null };
 type Qualification = {
   preferential_available: boolean; actual_service_type: string; source_visit_id: string;
   source_decision_revision: number; visit_revision: number; followup_revision: number;
@@ -219,6 +220,7 @@ async function selectDate(page: Page, date: string) {
   await expect(slotRegion(page).getByText("Booking mode:", { exact: false })).toBeVisible();
   await expect(page.locator('input[name="booking-slot"]:checked')).toHaveCount(0);
   await expect(confirm(page)).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Review booking details" })).toHaveCount(0);
   return slots;
 }
 
@@ -245,7 +247,7 @@ async function quote(page: Page, service: string, kind = "NONE", value = "0.00")
   ]);
   expect(response.status()).toBe(200);
   const { data } = await response.json() as Envelope<{ price_quote: Quote }>;
-  await expect(page.getByText("Net service value", { exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Review booking details" }).getByText("Net service value", { exact: true })).toBeVisible();
   return data.price_quote;
 }
 
@@ -277,7 +279,9 @@ function snapshot(appointment: Appointment) {
 
 function displayMessages(locale: "en" | "ar") {
   return JSON.parse(readFileSync(resolve(repository, "apps/web/i18n/messages", locale + ".json"), "utf8")) as {
-    booking: { snapshot: string }; patientHistory: { appointmentDetail: string; openDetail: string; starts: string; ends: string };
+    appointments: { daily: string; date: string; cairoDay: string; refresh: string; nextPage: string; firstPage: string; openPatient: string; unavailable: string; openDay: string };
+    booking: { snapshot: string; readback: string; net: string; service: string; newExamination: string; followUp: string };
+    patientHistory: { appointmentDetail: string; openDetail: string; starts: string; ends: string };
   };
 }
 
@@ -288,6 +292,150 @@ async function switchLocale(page: Page, locale: "en" | "ar") {
   await expect(page.locator("html")).toHaveAttribute("lang", locale);
   await expect(page.locator("html")).toHaveAttribute("dir", locale === "ar" ? "rtl" : "ltr");
   await expect(page.locator(".locale-switcher")).toHaveAttribute("aria-busy", "false");
+}
+
+function calendarResponse(page: Page, date: string) {
+  return page.waitForResponse(reply => {
+    const url = new URL(reply.url());
+    return url.pathname === "/api/appointments" && url.searchParams.get("service_date") === date && reply.request().method() === "GET";
+  });
+}
+
+async function calendarDay(page: Page, date: string, locale: "en" | "ar") {
+  await switchLocale(page, locale);
+  const labels = displayMessages(locale).appointments;
+  const region = page.getByRole("region", { name: labels.daily, exact: true });
+  const field = region.getByLabel(labels.date, { exact: true });
+  const same = await field.inputValue() === date;
+  const [response] = await Promise.all([calendarResponse(page, date),
+    same ? region.getByRole("button", { name: labels.refresh }).click() : field.fill(date)]);
+  expect(response.status()).toBe(200);
+  expect(response.headers()["cache-control"]).toContain("no-store");
+  const localized = await page.evaluate(({ date, locale }) => new Intl.DateTimeFormat(locale, {
+    dateStyle: "long", timeZone: "Africa/Cairo", calendar: "gregory",
+  }).format(new Date(date + "T12:00:00Z")), { date, locale });
+  await expect(field).toHaveAttribute("type", "date");
+  await expect(field).toHaveValue(date);
+  await expect(field).toHaveAccessibleDescription(labels.cairoDay.replace("{date}", localized));
+  return (await response.json() as Envelope<CalendarPage>).data;
+}
+
+async function calendarRows(page: Page, listed: CalendarPage, locale: "en" | "ar") {
+  const labels = displayMessages(locale).appointments;
+  const region = page.getByRole("region", { name: labels.daily, exact: true });
+  const rows = region.getByRole("listitem");
+  await expect(rows).toHaveCount(listed.items.length);
+  await expect(rows.getByRole("heading", { level: 3 })).toHaveText(listed.items.map(appointment => appointment.patient_name));
+  await expect(rows.locator("h3 bdi")).toHaveText(listed.items.map(appointment => appointment.patient_name));
+  await expect(rows.locator('bdi[dir="ltr"]')).toHaveText(listed.items.map(appointment => appointment.patient_id));
+  const links = rows.getByRole("link", { name: labels.openPatient, exact: true });
+  await expect(links).toHaveCount(listed.items.length);
+  expect(await links.evaluateAll(nodes => nodes.map(node => node.getAttribute("href")))).toEqual(listed.items.map(appointment => "/patients/" + appointment.patient_id));
+}
+
+async function pagedCalendar(page: Page, date: string, locale: "en" | "ar", expected: Map<string, string>) {
+  const labels = displayMessages(locale).appointments;
+  const region = page.getByRole("region", { name: labels.daily, exact: true });
+  const first = await calendarDay(page, date, locale);
+  expect(first.items).toHaveLength(25);
+  expect(Boolean(first.next_cursor)).toBe(true);
+  await calendarRows(page, first, locale);
+  const [reply] = await Promise.all([calendarResponse(page, date), region.getByRole("button", { name: labels.nextPage, exact: true }).click()]);
+  expect(reply.status()).toBe(200);
+  const next = (await reply.json() as Envelope<CalendarPage>).data;
+  expect(next.items).toHaveLength(1);
+  expect(next.next_cursor).toBeNull();
+  await calendarRows(page, next, locale);
+  expect(new Map([...first.items, ...next.items].map(row => [row.patient_id, row.patient_name]))).toEqual(expected);
+  const [back] = await Promise.all([calendarResponse(page, date), region.getByRole("button", { name: labels.firstPage, exact: true }).click()]);
+  expect((await back.json() as Envelope<CalendarPage>).data.items.map(row => row.id)).toEqual(first.items.map(row => row.id));
+  await calendarRows(page, first, locale);
+}
+
+async function malformedCalendar(page: Page, date: string) {
+  const labels = displayMessages("en").appointments;
+  const region = page.getByRole("region", { name: labels.daily, exact: true });
+  const match = (url: URL) => url.pathname === "/api/appointments" && url.searchParams.get("service_date") === date;
+  for (const invalid of [undefined, null, 123, " "]) {
+    await page.route(match, async route => {
+      const response = await route.fetch();
+      const envelope = await response.json() as Envelope<CalendarPage>;
+      // Corrupt one row at the HTTP boundary; all other rows are real and valid.
+      const rows = envelope.data.items.map((row, index) => index === 1 ? { ...row, patient_name: invalid } : row);
+      await route.fulfill({ response, json: { ...envelope, data: { ...envelope.data, items: rows } } });
+    });
+    try {
+      await region.getByRole("button", { name: labels.refresh }).click();
+      await expect(region.getByRole("alert")).toHaveText(labels.unavailable);
+      await expect(region.getByRole("listitem")).toHaveCount(0);
+      await expect(region.getByRole("link", { name: labels.openPatient })).toHaveCount(0);
+      await expect(region.getByRole("button", { name: labels.nextPage })).toHaveCount(0);
+    } finally { await page.unroute(match); }
+    await calendarDay(page, date, "en");
+    await expect(region.getByRole("listitem")).toHaveCount(25);
+  }
+}
+
+async function calendarIdentityProof(owner: Page, reception: Page, existing: Patient, booking: { date: string; slots: Slots; quote: Quote }) {
+  const expected = new Map([[existing.id, existing.name_parts.join(" ")]]);
+  const duplicate = await patient(owner, "Ordinary");
+  expect(duplicate.name_parts).toEqual(existing.name_parts);
+  expect(duplicate.id).not.toBe(existing.id);
+  const duplicateReceipt = (await request<Appointment>(owner, "/api/appointments", "POST", terms(duplicate, booking.date, booking.slots, booking.quote), 201)).data;
+  expected.set(duplicate.id, duplicate.name_parts.join(" "));
+  for (let i = 0; i < 24; i++) {
+    const record = (await request<Patient>(owner, "/api/patients", "POST", {
+      name_parts: ["Synthetic", "Calendar", `Record${i}`], phone_raw: "01087654321", date_of_birth: "1990-01-01",
+    }, 201)).data;
+    await request(owner, "/api/appointments", "POST", terms(record, booking.date, booking.slots, booking.quote), 201);
+    expected.set(record.id, record.name_parts.join(" "));
+  }
+  await owner.goto("/appointments");
+  await reception.goto("/appointments");
+  await pagedCalendar(owner, booking.date, "en", expected);
+  await pagedCalendar(reception, booking.date, "ar", expected);
+  const path = "/api/patients/" + duplicate.id;
+  const before = (await request<Patient & { demographic_revision: number; lifecycle_revision: number }>(owner, path)).data;
+  const renamed = (await request<typeof before>(owner, path, "PATCH", {
+    name_parts: ["Synthetic", "Booking", "ليلى"], expected_demographic_revision: before.demographic_revision,
+  })).data;
+  expect(renamed.name_parts).toEqual(["Synthetic", "Booking", "ليلى"]);
+  const archived = await request<{ archived: boolean }>(owner, path + "/archive", "POST", { reason, expected_lifecycle_revision: renamed.lifecycle_revision });
+  expect(archived.data.archived).toBe(true);
+  expected.set(duplicate.id, renamed.name_parts.join(" "));
+  for (const page of [owner, reception]) {
+    for (const locale of ["en", "ar"] as const) await pagedCalendar(page, booking.date, locale, expected);
+    const detail = (await request<Appointment>(page, "/api/appointments/" + duplicateReceipt.id)).data;
+    expect(detail).toMatchObject({ id: duplicateReceipt.id, patient_id: duplicate.id, status: "Booked", ...snapshot(duplicateReceipt) });
+    expect(detail).not.toHaveProperty("patient_name");
+    await switchLocale(page, "en");
+  }
+  await malformedCalendar(owner, booking.date);
+}
+
+async function commitmentReadback(page: Page, commitment: { record: Patient; date: string; quote: Quote; service: string; candidate?: Candidate }) {
+  for (const locale of ["en", "ar"] as const) {
+    await switchLocale(page, locale);
+    const labels = displayMessages(locale);
+    const region = page.getByRole("region", { name: labels.booking.readback, exact: true });
+    await expect(region).toBeVisible();
+    await expect(region.locator("bdi").filter({ hasText: commitment.record.name_parts.join(" ") })).toHaveCount(1);
+    await expect(region.locator('bdi[dir="ltr"]')).toHaveText(commitment.record.id);
+    const localized = await page.evaluate(({ date, quote, candidate, locale }) => {
+      const clock = new Intl.DateTimeFormat(locale, { timeZone: "Africa/Cairo", hour: "2-digit", minute: "2-digit", timeZoneName: "shortOffset" });
+      return {
+        date: new Intl.DateTimeFormat(locale, { dateStyle: "long", timeZone: "Africa/Cairo", calendar: "gregory" }).format(new Date(date + "T12:00:00Z")),
+        net: new Intl.NumberFormat(locale, { style: "currency", currency: "EGP", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(quote.net_egp)),
+        slot: candidate ? clock.format(new Date(candidate.starts_at)) + " – " + clock.format(new Date(candidate.ends_at)) : null,
+      };
+    }, { ...commitment, locale });
+    await expect(region.locator("time")).toHaveText(localized.date);
+    await expect(region.locator("time")).toHaveAttribute("datetime", commitment.date);
+    await expect(region.getByText(localized.slot ?? labels.appointments.openDay, { exact: true })).toBeVisible();
+    await expect(region.getByText(commitment.service === "FOLLOW_UP" ? labels.booking.followUp : labels.booking.newExamination, { exact: true })).toBeVisible();
+    await expect(region.getByText(labels.booking.net, { exact: true }).locator("xpath=following-sibling::dd")).toHaveText(localized.net);
+  }
+  await switchLocale(page, "en");
 }
 
 async function intervalDisplay(page: Page, appointment: Appointment, surface: "receipt" | "history") {
@@ -409,9 +557,11 @@ async function booked(page: Page, organization: string, body: object, service: s
     await Promise.all([loseResponse ? replay() : bookingReply(page, body, 201), detail()]);
   if (loseResponse) await page.unroute(routePath);
   const { data: receipt } = await response.json() as Envelope<Appointment>;
+  expect(receipt).not.toHaveProperty("patient_name");
   expect(new URL(refetched.url()).pathname).toBe("/api/appointments/" + receipt.id);
   expect(refetched.status()).toBe(200);
   const { data: current } = await refetched.json() as Envelope<Appointment>;
+  expect(current).not.toHaveProperty("patient_name");
   expect(current).toMatchObject({ id: receipt.id, status: "Booked", service_type: service, ...snapshot(receipt) });
   expect(current.decision_control).toBeUndefined();
   await expect(page.getByText("Appointment booked. No attendance is recorded by booking.", { exact: true })).toBeVisible();
@@ -536,6 +686,7 @@ async function conflict(page: Page, record: Patient, date: string, body: object)
   await expect(page.getByText("Booking not confirmed. Refresh current facts, reselect the slot and request a new quote.", { exact: true })).toBeVisible();
   await expect(page.locator('input[name="booking-slot"]:checked')).toHaveCount(0);
   await expect(confirm(page)).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Review booking details" })).toHaveCount(0);
   const { data } = await request<{ items: Appointment[] }>(page, "/api/appointments?patient_id=" + record.id + "&service_date=" + date);
   expect(data.items).toEqual([]);
 }
@@ -690,10 +841,12 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     await expect(slotRadios(reception)).toHaveCount(1);
     await slotRegion(reception).getByRole("radio", { name: "Open day · no fixed time" }).check();
     const openQuote = await quote(reception, "NEW_EXAMINATION");
+    await commitmentReadback(reception, { record: ordinary, date: openDate, quote: openQuote, service: "NEW_EXAMINATION" });
     const openReceipt = await booked(reception, session.organization_id, terms(ordinary, openDate, openSlots, openQuote), "NEW_EXAMINATION", "post");
     expect(openReceipt).toMatchObject({ booking_mode: "OPEN", starts_at: null, ends_at: null, base_egp: "100.00", net_egp: "100.00" });
     await expect(reception.getByRole("region", { name: "Frozen booking price snapshot" }).getByText("Starts (Cairo time)", { exact: true })).toHaveCount(0);
     await intervalDisplay(reception, openReceipt, "receipt");
+    await calendarIdentityProof(owner, reception, ordinary, { date: openDate, slots: openSlots, quote: openQuote });
 
     await schedule(owner, "EXACT_TIME", holiday);
     await choosePatient(reception, preferential);
@@ -721,6 +874,7 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     const ownerCandidate = await chooseExact(owner, ownerSlots, 0);
     expect(ownerCandidate).toMatchObject({ starts_at: candidate.starts_at, ends_at: candidate.ends_at });
     const competingQuote = await quote(owner, "NEW_EXAMINATION");
+    await commitmentReadback(owner, { record: ordinary, date: day7, quote: competingQuote, service: "NEW_EXAMINATION", candidate: ownerCandidate });
     const ownerReceipt = await booked(owner, session.organization_id, terms(ordinary, day7, ownerSlots, competingQuote, ownerCandidate), "NEW_EXAMINATION", "detail");
     await intervalDisplay(owner, ownerReceipt, "receipt");
     await conflict(reception, preferential, day7, followupTerms(terms(preferential, day7, slots, current, candidate), evidence));
@@ -729,6 +883,7 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     candidate = await chooseExact(reception, slots, 1);
     evidence = await chooseSource(reception, source, day7, true);
     current = await quote(reception, "FOLLOW_UP");
+    await commitmentReadback(reception, { record: preferential, date: day7, quote: current, service: "FOLLOW_UP", candidate });
     const exactReceipt = await booked(reception, session.organization_id,
       followupTerms(terms(preferential, day7, slots, current, candidate), evidence), "FOLLOW_UP");
     expect(exactReceipt).toMatchObject({ booking_mode: "EXACT_TIME", base_egp: "40.00", net_egp: "40.00", creation_standard_base_egp: "120.00" });
@@ -757,6 +912,7 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     await reception.getByRole("textbox", { name: "Discount value (%)", exact: true }).fill("25");
     await reception.getByRole("textbox", { name: "Discount reason", exact: true }).fill(reason);
     current = await quote(reception, "NEW_EXAMINATION", "PERCENT", "25");
+    await commitmentReadback(reception, { record: fallback, date: day7, quote: current, service: "NEW_EXAMINATION", candidate });
     await expect(confirm(reception)).toBeDisabled();
     await reception.getByRole("checkbox", { name: "I confirm New Examination and reaffirm the selected discount." }).check();
     const fallbackReceipt = await booked(reception, session.organization_id, {

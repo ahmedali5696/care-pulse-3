@@ -57,6 +57,9 @@
   min-inline-size: 0;
 }
 .identity { display: grid; gap: .25rem; min-inline-size: 0; overflow-wrap: anywhere; }
+.page .calendarPatientName { font-size: 1.125rem; white-space: pre-wrap; }
+.calendarPatientId { color: var(--color-muted); font-size: .875rem; }
+.calendarRefresh { justify-content: flex-end; }
 .slotList { display: grid; gap: .5rem; }
 .slotList legend { margin-block-end: .5rem; }
 .slot {

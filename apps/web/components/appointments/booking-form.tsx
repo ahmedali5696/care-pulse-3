@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { ApiError, createCommand, isUnknownOutcome, type ApiEnvelope, type Command } from "../../lib/api";
+import { formatEGP } from "../../lib/format";
 import { useProtectedSession } from "../clinic-shell";
 import type { ReadPatient } from "../patients/patient-model";
-import type { SlotSelection } from "./calendar";
+import { formatCalendarDay, formatSlotInterval, type SlotSelection } from "./calendar";
 import { bookingBody, canRequestException, discountReady, noDiscount, quoteMatchesSource, quoteService,
   validateQuote, validateReceipt, verifyFrozenSnapshot, type BookingBody, type BookingIntent,
   type BookingReceipt, type Discount, type PriceQuote, type ServiceType, type SourceChoice } from "./booking-model";
@@ -30,6 +31,26 @@ function errorNotice(error: unknown): Notice {
     if (error.status === 429) return "throttled";
   }
   return "unavailable";
+}
+
+function BookingReadback({ patient, selection, quote }: { patient: ReadPatient; selection: SlotSelection; quote: PriceQuote }) {
+  const t = useTranslations("booking");
+  const appointments = useTranslations("appointments");
+  const history = useTranslations("patientHistory");
+  const locale = useLocale();
+  const uid = useId();
+  return <section className={styles.section} aria-labelledby={uid + "-readback"}>
+    <h3 id={uid + "-readback"}>{t("readback")}</h3>
+    <dl className={styles.details}>
+      <div className={styles.full}><dt>{appointments("selectedPatient")}</dt><dd><bdi>{patient.name_parts.join(" ")}</bdi></dd></div>
+      <div className={styles.full}><dt>{appointments("patientId")}</dt><dd><bdi dir="ltr" className={styles.numeric}>{patient.id}</bdi></dd></div>
+      <div><dt>{appointments("date")}</dt><dd><time dateTime={selection.serviceDate}>{formatCalendarDay(selection.serviceDate, locale)}</time></dd></div>
+      <div><dt>{history("bookingMode")}</dt><dd>{selection.startsAt && selection.endsAt
+        ? <bdi>{formatSlotInterval(selection.startsAt, selection.endsAt, locale)}</bdi> : appointments("openDay")}</dd></div>
+      <div><dt>{t("service")}</dt><dd>{t(quote.service_type === "FOLLOW_UP" ? "followUp" : "newExamination")}</dd></div>
+      <div><dt>{t("net")}</dt><dd className={styles.numeric}><bdi>{formatEGP(quote.net_egp, locale)}</bdi></dd></div>
+    </dl>
+  </section>;
 }
 
 export function BookingForm(props: Props) {
@@ -259,6 +280,7 @@ function BookingDraft({ patient, selection, onRefresh }: Props) {
       disabled={locked || quoteBusy} canQuote={canQuote} quoteBusy={quoteBusy} onQuote={() => void requestQuote()} />
     {intent === "fallback" && <label><input type="checkbox" checked={fallbackAck} disabled={locked || quoteBusy || !quote}
       onChange={event => setFallbackAck(event.target.checked)} /> {t("fallbackAck")}</label>}
+    {quote && <BookingReadback patient={patient} selection={selection} quote={quote} />}
     <div className={styles.actions}>
       <button type="submit" className="button-primary" disabled={!canSubmit || locked || quoteBusy}>{t(pending ? "pending" : "submit")}</button>
       {unknownBooking && <button type="button" className="button-secondary" disabled={pending}
