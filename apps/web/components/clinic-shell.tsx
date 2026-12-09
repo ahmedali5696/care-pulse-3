@@ -162,8 +162,10 @@ function SessionNotice({ phase, retry, signOut }: { phase: Phase; retry: () => v
   }, [phase, unavailable]);
   if (phase === "ready") return null;
   const retryPending = retrying && (phase === "checking" || phase === "signingOut");
+  const failed = unavailable || phase === "lost";
   return <main id="session-notice" className={styles.status}>
-    <div role="status"><h1>{t(phase === "logoutFailed" ? "signOutFailed" : phase === "unavailable" || phase === "lost" ? "sessionUnavailable" : phase === "signingOut" ? "signingOut" : "checkingSession")}</h1></div>
+    <div role="status">{!failed && <h1>{t(phase === "signingOut" ? "signingOut" : "checkingSession")}</h1>}</div>
+    <div role="alert">{failed && <h1>{t(phase === "logoutFailed" ? "signOutFailed" : "sessionUnavailable")}</h1>}</div>
     {(unavailable || retryPending) && <button ref={retryButton} type="button" className="button-primary" aria-disabled={retryPending} onClick={() => {
       if (!unavailable) return;
       setRetrying(true);
