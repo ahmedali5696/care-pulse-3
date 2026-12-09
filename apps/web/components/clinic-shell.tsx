@@ -38,6 +38,7 @@ function useLiveSession(initialSession: Session, pathname: string) {
   const rememberFocus = useCallback(() => {
     const focused = document.activeElement;
     if (focused instanceof HTMLElement && shell.current?.contains(focused)) restoreFocus.current = focused;
+    else if (!restoreFocus.current && focused?.closest("#session-notice")) restoreFocus.current = document.getElementById("clinic-content");
   }, []);
 
   const clearProtected = useCallback(() => {
@@ -152,11 +153,22 @@ function useLiveSession(initialSession: Session, pathname: string) {
 
 function SessionNotice({ phase, retry, signOut }: { phase: Phase; retry: () => void; signOut: () => void }) {
   const t = useTranslations("shell");
-  if (phase === "ready") return null;
+  const [retrying, setRetrying] = useState(false);
+  const retryButton = useRef<HTMLButtonElement>(null);
   const unavailable = phase === "unavailable" || phase === "logoutFailed";
-  return <main className={styles.status}>
-    <h1 role={unavailable || phase === "lost" ? "alert" : "status"}>{t(phase === "logoutFailed" ? "signOutFailed" : phase === "unavailable" || phase === "lost" ? "sessionUnavailable" : phase === "signingOut" ? "signingOut" : "checkingSession")}</h1>
-    {unavailable && <button className="button-primary" onClick={phase === "logoutFailed" ? signOut : retry}>{t("retry")}</button>}
+  useEffect(() => {
+    if (phase === "ready") setRetrying(false);
+    if (unavailable && document.activeElement === document.body) retryButton.current?.focus();
+  }, [phase, unavailable]);
+  if (phase === "ready") return null;
+  const retryPending = retrying && (phase === "checking" || phase === "signingOut");
+  return <main id="session-notice" className={styles.status}>
+    <div role="status"><h1>{t(phase === "logoutFailed" ? "signOutFailed" : phase === "unavailable" || phase === "lost" ? "sessionUnavailable" : phase === "signingOut" ? "signingOut" : "checkingSession")}</h1></div>
+    {(unavailable || retryPending) && <button ref={retryButton} type="button" className="button-primary" aria-disabled={retryPending} onClick={() => {
+      if (!unavailable) return;
+      setRetrying(true);
+      if (phase === "logoutFailed") signOut(); else retry();
+    }}>{t("retry")}</button>}
     {phase === "unavailable" && <button className={`button-secondary ${styles.statusExit}`} onClick={signOut}>{t("signOut")}</button>}
   </main>;
 }

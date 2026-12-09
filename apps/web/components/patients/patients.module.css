@@ -94,6 +94,14 @@
 .details dd { overflow-wrap: anywhere; white-space: pre-wrap; }
 .history { display: grid; gap: .75rem; }
 .numeric { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.quietStatus {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.page button[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
 .status, .error {
   padding: .75rem 1rem;
   border: 1px solid var(--color-border-strong);

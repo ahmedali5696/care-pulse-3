@@ -19,6 +19,7 @@ type Candidate = { starts_at: string; ends_at: string; available: boolean; origi
 type Slots = { booking_mode: string; open_eligible: boolean; candidates: Candidate[]; schedule_revision: number };
 type Appointment = {
   id: string; patient_id: string; service_date: string; status: string; service_type: string;
+  number: number;
   booking_mode: string; starts_at: string | null; ends_at: string | null;
   base_egp: string; net_egp: string; creation_standard_base_egp: string; discount_type: string;
   discount_value: string; discount_reason: string | null; is_free: boolean; pricing_version: number;
@@ -279,9 +280,9 @@ function snapshot(appointment: Appointment) {
 
 function displayMessages(locale: "en" | "ar") {
   return JSON.parse(readFileSync(resolve(repository, "apps/web/i18n/messages", locale + ".json"), "utf8")) as {
-    appointments: { daily: string; date: string; cairoDay: string; chooseDate: string; refresh: string; nextPage: string; firstPage: string; openPatient: string; unavailable: string; openDay: string };
-    booking: { snapshot: string; readback: string; net: string; service: string; newExamination: string; followUp: string };
-    patientHistory: { appointmentDetail: string; openDetail: string; starts: string; ends: string };
+    appointments: { daily: string; date: string; cairoDay: string; chooseDate: string; refresh: string; nextPage: string; previousPage: string; openNamed: string; unavailable: string; openDay: string; pageResults: string };
+    booking: { snapshot: string; readback: string; net: string; service: string; newExamination: string; followUp: string; booked: string; newBooking: string; quoteNeedsChoice: string; quoteNeedsDiscount: string; discountPercentFormat: string; discountReasonRequired: string; confirmNeedsFallback: string };
+    patientHistory: { appointmentDetail: string; openNamed: string; starts: string; ends: string; date: string };
   };
 }
 
@@ -339,8 +340,11 @@ async function calendarRows(page: Page, listed: CalendarPage, locale: "en" | "ar
   await expect(rows.getByRole("heading", { level: 3 })).toHaveText(listed.items.map(appointment => appointment.patient_name));
   await expect(rows.locator("h3 bdi")).toHaveText(listed.items.map(appointment => appointment.patient_name));
   await expect(rows.locator('bdi[dir="ltr"]')).toHaveText(listed.items.map(appointment => appointment.patient_id));
-  const links = rows.getByRole("link", { name: labels.openPatient, exact: true });
+  const links = rows.getByRole("link");
   await expect(links).toHaveCount(listed.items.length);
+  for (const [index, appointment] of listed.items.entries()) {
+    await expect(links.nth(index)).toHaveAccessibleName(labels.openNamed.replace("{name}", appointment.patient_name).replace("{id}", appointment.patient_id));
+  }
   expect(await links.evaluateAll(nodes => nodes.map(node => node.getAttribute("href")))).toEqual(listed.items.map(appointment => "/patients/" + appointment.patient_id));
 }
 
@@ -351,16 +355,32 @@ async function pagedCalendar(page: Page, date: string, locale: "en" | "ar", expe
   expect(first.items).toHaveLength(25);
   expect(Boolean(first.next_cursor)).toBe(true);
   await calendarRows(page, first, locale);
-  const [reply] = await Promise.all([calendarResponse(page, date), region.getByRole("button", { name: labels.nextPage, exact: true }).click()]);
+  const previous = region.getByRole("button", { name: labels.previousPage, exact: true });
+  const forward = region.getByRole("button", { name: labels.nextPage, exact: true });
+  const status = region.getByRole("status");
+  await expect(status).toHaveText(labels.pageResults.replace("{count}", "25"));
+  await region.getByRole("button", { name: labels.refresh, exact: true }).focus();
+  await page.keyboard.press("Tab");
+  await expect(previous).toBeFocused();
+  await expect(previous).toBeDisabled();
+  await page.keyboard.press("Tab");
+  await expect(forward).toBeFocused();
+  const [reply] = await Promise.all([calendarResponse(page, date), page.keyboard.press("Enter")]);
   expect(reply.status()).toBe(200);
   const next = (await reply.json() as Envelope<CalendarPage>).data;
   expect(next.items).toHaveLength(1);
   expect(next.next_cursor).toBeNull();
   await calendarRows(page, next, locale);
+  await expect(forward).toBeFocused();
+  await expect(forward).toBeDisabled();
+  await expect(status).toHaveText(labels.pageResults.replace("{count}", "1"));
   expect(new Map([...first.items, ...next.items].map(row => [row.patient_id, row.patient_name]))).toEqual(expected);
-  const [back] = await Promise.all([calendarResponse(page, date), region.getByRole("button", { name: labels.firstPage, exact: true }).click()]);
+  await page.keyboard.press("Shift+Tab");
+  await expect(previous).toBeFocused();
+  const [back] = await Promise.all([calendarResponse(page, date), page.keyboard.press("Enter")]);
   expect((await back.json() as Envelope<CalendarPage>).data.items.map(row => row.id)).toEqual(first.items.map(row => row.id));
   await calendarRows(page, first, locale);
+  await expect(previous).toBeFocused();
 }
 
 async function malformedCalendar(page: Page, date: string) {
@@ -377,13 +397,15 @@ async function malformedCalendar(page: Page, date: string) {
     });
     try {
       await region.getByRole("button", { name: labels.refresh }).click();
-      await expect(region.getByRole("alert")).toHaveText(labels.unavailable);
+      await expect(region.getByRole("status")).toHaveText(labels.unavailable);
+      await expect(region.getByRole("button", { name: labels.refresh, exact: true })).toBeFocused();
       await expect(region.getByRole("listitem")).toHaveCount(0);
-      await expect(region.getByRole("link", { name: labels.openPatient })).toHaveCount(0);
-      await expect(region.getByRole("button", { name: labels.nextPage })).toHaveCount(0);
+      await expect(region.getByRole("link")).toHaveCount(0);
+      await expect(region.getByRole("button", { name: labels.nextPage })).toBeDisabled();
     } finally { await page.unroute(match); }
     await calendarDay(page, date, "en");
     await expect(region.getByRole("listitem")).toHaveCount(25);
+    await expect(region.getByRole("button", { name: labels.refresh, exact: true })).toBeFocused();
   }
 }
 
@@ -482,9 +504,12 @@ async function intervalDisplay(page: Page, appointment: Appointment, surface: "r
     const { booking, patientHistory: h } = displayMessages(locale);
     if (surface === "history") {
       const row = page.getByRole("listitem").filter({ has: page.getByText(appointment.id, { exact: true }) });
+      const date = await page.evaluate(({ date, locale }) => new Intl.DateTimeFormat(locale, {
+        dateStyle: "medium", timeZone: "Africa/Cairo", calendar: "gregory",
+      }).format(new Date(date + "T12:00:00Z")), { date: appointment.service_date, locale });
       const [detail] = await Promise.all([
         page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/appointments/" + appointment.id && reply.request().method() === "GET"),
-        row.getByRole("button", { name: h.openDetail, exact: true }).click(),
+        row.getByRole("button", { name: h.openNamed.replace("{date}", date).replace("{number}", String(appointment.number)).replace("{id}", appointment.id), exact: true }).click(),
       ]);
       expect(detail.status()).toBe(200);
       const { data } = await detail.json() as Envelope<Appointment>;
@@ -514,6 +539,36 @@ async function intervalDisplay(page: Page, appointment: Appointment, surface: "r
     }
   }
   await switchLocale(page, "en");
+}
+
+async function receiptContinuity(page: Page, original: Patient, receipt: Appointment, other: Patient) {
+  const labels = displayMessages("en");
+  const summary = page.getByRole("region", { name: labels.booking.booked, exact: true });
+  const snapshot = summary.getByRole("region", { name: labels.booking.snapshot, exact: true });
+  const verifyReceipt = async () => {
+    await expect(summary.getByText(original.name_parts.join(" "), { exact: true })).toBeVisible();
+    await expect(summary.getByText(original.id, { exact: true })).toBeVisible();
+    await expect(summary.getByRole("heading", { name: labels.booking.booked, exact: true })).toHaveAccessibleDescription(new RegExp(original.id));
+    const formatted = await page.evaluate(({ receipt }) => ({
+      date: new Intl.DateTimeFormat("en", { dateStyle: "medium", timeZone: "Africa/Cairo", calendar: "gregory" }).format(new Date(receipt.service_date + "T12:00:00Z")),
+      net: new Intl.NumberFormat("en", { style: "currency", currency: "EGP", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(receipt.net_egp)),
+    }), { receipt });
+    await expect(snapshot.getByText(labels.patientHistory.date, { exact: true }).locator("xpath=following-sibling::dd")).toHaveText(formatted.date);
+    await expect(snapshot.getByText(labels.booking.net, { exact: true }).locator("xpath=following-sibling::dd")).toHaveText(formatted.net);
+  };
+  await verifyReceipt();
+  await calendarDay(page, dayAfter(receipt.service_date, 1), "en");
+  await page.getByRole("button", { name: "Change patient", exact: true }).click();
+  await page.getByLabel("Search by phone", { exact: true }).fill("01012345678");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await page.getByRole("button", { name: "Select patient " + other.name_parts.join(" ") + ", record " + other.id, exact: true }).click();
+  await verifyReceipt();
+  await expect(confirm(page)).toHaveCount(0);
+  await summary.getByRole("button", { name: labels.booking.newBooking, exact: true }).click();
+  await expect(summary).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "New booking", exact: true })).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Selected patient", exact: true })).toHaveCount(0);
+  await expect(confirm(page)).toHaveCount(0);
 }
 
 async function lostReceiptRead(page: Page, body: object) {
@@ -603,6 +658,7 @@ async function booked(page: Page, organization: string, body: object, service: s
   expect(current).toMatchObject({ id: receipt.id, status: "Booked", service_type: service, ...snapshot(receipt) });
   expect(current.decision_control).toBeUndefined();
   await expect(page.getByText("Appointment booked. No attendance is recorded by booking.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Appointment booked. No attendance is recorded by booking.", exact: true })).toBeFocused();
   await expect(page.getByRole("heading", { name: "Frozen booking price snapshot" })).toBeVisible();
   const queue = await request<Queue>(page, "/api/queue?date=" + receipt.service_date + "&lane=MAIN");
   expect(queue.data.entries.some(entry => entry.appointment_id === receipt.id)).toBe(false);
@@ -688,7 +744,7 @@ async function bookingAcrossHistory(page: Page, record: Patient, date: string, o
     await confirm(page).click();
     const committed = await gate.committed;
     await bookingExitGuards(page);
-    const rowLink = page.getByRole("link", { name: "Open patient record", exact: true }).first();
+    const rowLink = page.getByRole("region", { name: "Daily appointments", exact: true }).getByRole("listitem").first().getByRole("link");
     await expect(rowLink).toHaveAttribute("aria-disabled", "true");
     await rowLink.focus();
     await page.keyboard.press("Enter");
@@ -884,6 +940,7 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     expect(openReceipt).toMatchObject({ booking_mode: "OPEN", starts_at: null, ends_at: null, base_egp: "100.00", net_egp: "100.00" });
     await expect(reception.getByRole("region", { name: "Frozen booking price snapshot" }).getByText("Starts (Cairo time)", { exact: true })).toHaveCount(0);
     await intervalDisplay(reception, openReceipt, "receipt");
+    await receiptContinuity(reception, ordinary, openReceipt, preferential);
     await calendarIdentityProof(owner, reception, ordinary, { date: openDate, slots: openSlots, quote: openQuote });
 
     await schedule(owner, "EXACT_TIME", holiday);
@@ -920,6 +977,7 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     await commitmentReadback(owner, { record: ordinary, date: day7, quote: competingQuote, service: "NEW_EXAMINATION", candidate: ownerCandidate });
     const ownerReceipt = await booked(owner, session.organization_id, terms(ordinary, day7, ownerSlots, competingQuote, ownerCandidate), "NEW_EXAMINATION", "detail");
     await intervalDisplay(owner, ownerReceipt, "receipt");
+    await receiptContinuity(owner, ordinary, ownerReceipt, preferential);
     await conflict(reception, preferential, day7, followupTerms(terms(preferential, day7, slots, current, candidate), evidence));
     slots = await selectDate(reception, day7);
     expect(slots.candidates[0].available).toBe(false);
@@ -950,13 +1008,25 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     expect(evidence.decision_control).toMatchObject({ kind: "OPTED_OUT", actor_role: "DOCTOR_OWNER" });
     await expect(reception.getByRole("radio", { name: "Request NEW-date exception" })).toHaveCount(0);
     await expect(quoteButton(reception)).toBeDisabled();
+    await expect(quoteButton(reception)).toHaveAccessibleDescription(displayMessages("en").booking.quoteNeedsChoice);
     await reception.getByRole("radio", { name: "New Examination fallback" }).check();
     await reception.getByRole("combobox", { name: "Discount", exact: true }).selectOption("PERCENT");
-    await reception.getByRole("textbox", { name: "Discount value (%)", exact: true }).fill("25");
-    await reception.getByRole("textbox", { name: "Discount reason", exact: true }).fill(reason);
+    const discountValue = reception.getByRole("textbox", { name: "Discount value (%)", exact: true });
+    const discountReason = reception.getByRole("textbox", { name: "Discount reason", exact: true });
+    await discountValue.fill("100.00000000000000000001");
+    await expect(discountValue).toHaveAttribute("aria-invalid", "true");
+    await expect(discountValue).toHaveAccessibleDescription(displayMessages("en").booking.discountPercentFormat);
+    await expect(quoteButton(reception)).toHaveAccessibleDescription(displayMessages("en").booking.quoteNeedsDiscount);
+    await expect(quoteButton(reception)).toBeDisabled();
+    await discountValue.fill("25");
+    await expect(discountReason).toHaveAttribute("aria-invalid", "true");
+    await expect(discountReason).toHaveAccessibleDescription(displayMessages("en").booking.discountReasonRequired);
+    await expect(quoteButton(reception)).toBeDisabled();
+    await discountReason.fill(reason);
     current = await quote(reception, "NEW_EXAMINATION", "PERCENT", "25");
     await commitmentReadback(reception, { record: fallback, date: day7, quote: current, service: "NEW_EXAMINATION", candidate });
     await expect(confirm(reception)).toBeDisabled();
+    await expect(confirm(reception)).toHaveAccessibleDescription(displayMessages("en").booking.confirmNeedsFallback);
     await reception.getByRole("checkbox", { name: "I confirm New Examination and reaffirm the selected discount." }).check();
     await reception.getByRole("textbox", { name: "Discount value (%)", exact: true }).fill("20");
     await expect(reception.getByRole("region", { name: "Review booking details" })).toHaveCount(0);

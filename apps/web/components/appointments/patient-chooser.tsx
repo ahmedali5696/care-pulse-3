@@ -19,6 +19,7 @@ export function PatientChooser({ patient, locked, onPatient }: Props) {
   const [phone, setPhone] = useState("");
   const [query, setQuery] = useState<PatientQuery | null>(null);
   const [listing, setListing] = useState<Listing | null>(null);
+  const [priorCursors, setPriorCursors] = useState<(string | undefined)[]>([]);
   const selectedHeading = useRef<HTMLHeadingElement>(null);
   const nameField = useRef<HTMLInputElement>(null);
   const changed = !!query && (name !== query.name || phone !== query.phone);
@@ -44,8 +45,23 @@ export function PatientChooser({ patient, locked, onPatient }: Props) {
   function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (recovery.isLocked()) return;
+    setPriorCursors([]);
     setQuery({ name, phone, archived: false });
   }
+  function nextPage() {
+    if (recovery.isLocked() || !query || !current?.page?.next_cursor) return;
+    setPriorCursors(previous => [...previous, query.cursor]);
+    setQuery({ ...query, cursor: current.page.next_cursor });
+  }
+  function previousPage() {
+    if (recovery.isLocked() || !query || !current || !priorCursors.length) return;
+    setQuery({ ...query, cursor: priorCursors[priorCursors.length - 1] });
+    setPriorCursors(previous => previous.slice(0, -1));
+  }
+  const activePatients = current?.page?.items.filter(record => !record.archived) ?? [];
+  const resultsStatus = !query ? t("patientPrompt") : changed ? registry("applyFilters") :
+    !current ? registry("loading") : current.error ? registry(current.error) :
+      activePatients.length ? t("patientPageResults", { count: activePatients.length }) : registry("empty");
   return <section className={styles.section} aria-labelledby="chooser-title">
     <h3 id="chooser-title" tabIndex={-1} ref={selectedHeading}>{t(patient ? "selectedPatient" : "choosePatient")}</h3>
     {patient ? <>
@@ -57,28 +73,28 @@ export function PatientChooser({ patient, locked, onPatient }: Props) {
       }}>{t("changePatient")}</button>
     </> : <>
       <form className={styles.fields} method="post" onSubmit={search}>
-        <label className={styles.field}><span>{registry("searchName")}</span><input ref={nameField} type="search" autoComplete="off" value={name} disabled={locked} onChange={event => setName(event.target.value)} /></label>
+        <label className={styles.field}><span>{registry("searchName")}</span><input ref={nameField} type="search" dir="auto" autoComplete="off" value={name} disabled={locked} onChange={event => setName(event.target.value)} /></label>
         <label className={styles.field}><span>{registry("searchPhone")}</span><input type="tel" dir="ltr" autoComplete="off" value={phone} disabled={locked} onChange={event => setPhone(event.target.value)} /></label>
         <div className={styles.actions}><button className="button-secondary" type="submit" disabled={locked}>{registry("search")}</button></div>
       </form>
-      {!query ? <p className={styles.muted}>{t("patientPrompt")}</p>
-        : changed ? <p role="status">{registry("applyFilters")}</p>
-        : !current ? <p role="status">{registry("loading")}</p>
-        : current.error ? <div role="alert" className={styles.error}><p>{registry(current.error)}</p>
-          <button className="button-secondary" onClick={() => setQuery({ ...query })}>{registry("retry")}</button></div>
-        : current.page && <>
-          <p className={styles.muted}>{registry(current.page.items.length ? "choosePatient" : "empty")}</p>
+      <p role="status" className={current?.error ? styles.error : styles.muted}>{resultsStatus}</p>
+      {query && <div className={styles.actions}>
+        <button className="button-secondary" disabled={locked} aria-disabled={changed || !current || !priorCursors.length}
+          onClick={previousPage}>{t("previousPage")}</button>
+        <button className="button-secondary" disabled={locked} aria-disabled={changed || !current?.page?.next_cursor}
+          onClick={nextPage}>{t("nextPage")}</button>
+        <button className="button-secondary" disabled={locked} aria-disabled={changed || !current?.error}
+          onClick={() => { if (!recovery.isLocked() && current?.error) setQuery({ ...query }); }}>{registry("retry")}</button>
+      </div>}
+      {activePatients.length > 0 && <>
+          <p className={styles.muted}>{registry("choosePatient")}</p>
           <ul className={styles.list}>
-            {current.page.items.filter(record => !record.archived).map(record => <li className={styles.row} key={record.id}>
+            {activePatients.map(record => <li className={styles.row} key={record.id}>
               <PatientChoiceIdentity patient={record} />
               <button className="button-secondary" disabled={locked} onClick={() => onPatient(record)}
                 aria-label={t("selectNamed", { name: record.name_parts.join(" "), id: record.id })}>{t("selectPatient")}</button>
             </li>)}
           </ul>
-          <div className={styles.actions}>
-            {query.cursor && <button className="button-secondary" onClick={() => setQuery({ name, phone, archived: false })}>{registry("firstPage")}</button>}
-            {current.page.next_cursor && <button className="button-secondary" onClick={() => setQuery({ ...query, cursor: current.page!.next_cursor! })}>{registry("nextPage")}</button>}
-          </div>
         </>}
     </>}
   </section>;

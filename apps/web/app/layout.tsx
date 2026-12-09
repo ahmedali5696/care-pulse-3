@@ -7,7 +7,7 @@ import { proofBootstrap } from "./auth/proof-bootstrap";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "CarePulse",
+  title: { default: "CarePulse", template: "%s | CarePulse" },
   description: "CarePulse application foundation",
 };
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslations } from "next-intl";
 import { ApiError, isUnknownOutcome, type ApiEnvelope, type RecoveryCommand } from "../../lib/api";
 import { useProtectedSession } from "../clinic-shell";
@@ -25,10 +25,15 @@ export function ArchiveAction({ patient, onSaved, onRefresh }: Props) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [recovery, setRecovery] = useState<Recovery | null>(null);
+  const reasonId = useId();
+  const reasonField = useRef<HTMLInputElement>(null);
   useEffect(() => () => {
     request.current?.abort();
     if (activeCommand.current) detach(activeCommand.current);
   }, [detach]);
+  useEffect(() => {
+    if (notice === "invalid" && !busy) reasonField.current?.focus();
+  }, [notice, busy]);
 
   function resolveCommand(command: RecoveryCommand) {
     finish(command);
@@ -98,6 +103,7 @@ export function ArchiveAction({ patient, onSaved, onRefresh }: Props) {
     event.preventDefault();
     if (isLocked() || recovery || busy) return;
     if (!reason.trim() || [...reason].some(character => character.charCodeAt(0) < 32)) {
+      if (notice === "invalid") reasonField.current?.focus();
       setNotice("invalid"); return;
     }
     setNotice(null);
@@ -113,13 +119,22 @@ export function ArchiveAction({ patient, onSaved, onRefresh }: Props) {
   return <section className={styles.section} aria-labelledby="patient-lifecycle-title">
     <h2 id="patient-lifecycle-title">{t("title")}</h2>
     <p className={styles.muted}>{t(patient.archived ? "restoreDescription" : "archiveDescription")}</p>
-    {notice && <p className={positive ? styles.status : styles.error} role={positive ? "status" : "alert"}>{t(notice)}</p>}
-    <form className={styles.fields} onSubmit={submit} aria-busy={busy}>
-      <label className={`${styles.field} ${styles.full}`}><span>{t("reason")}</span>
-        <input required autoComplete="off" value={reason} disabled={recoveryControl.locked || busy || !!recovery} onChange={event => { if (!isLocked()) setReason(event.target.value); }} />
-      </label>
+    <p>{t("target")}: <bdi>{patient.name_parts.join(" ")}</bdi> · <bdi dir="ltr" className={styles.numeric}>{patient.id}</bdi></p>
+    <p role="status" className={!notice || notice === "invalid" ? styles.quietStatus : positive ? styles.status : styles.error}>{notice && notice !== "invalid" ? t(notice) : ""}</p>
+    <form className={styles.fields} onSubmit={submit} noValidate aria-busy={busy}>
+      <div className={`${styles.field} ${styles.full}`}>
+        <label htmlFor={reasonId}>{t("reason")}</label>
+        <input id={reasonId} ref={reasonField} required dir="auto" autoComplete="off" value={reason} aria-invalid={notice === "invalid"}
+          aria-describedby={reasonId + "-guidance" + (notice === "invalid" ? " " + reasonId + "-error" : "")}
+          disabled={recoveryControl.locked || busy || !!recovery} onChange={event => { if (!isLocked()) {
+            setReason(event.target.value);
+            if (notice === "invalid") setNotice(null);
+          } }} />
+        <p id={reasonId + "-guidance"} className={styles.muted}>{t("reasonGuidance")}</p>
+        {notice === "invalid" && <p id={reasonId + "-error"} className={styles.error}>{t("invalid")}</p>}
+      </div>
       <div className={`${styles.actions} ${styles.full}`}>
-        <button type="submit" className="button-secondary" disabled={recoveryControl.locked || busy || !!recovery || !reason.trim()}>{t(patient.archived ? "restore" : "archive")}</button>
+        <button type="submit" className="button-secondary" disabled={recoveryControl.locked || busy || !!recovery}>{t(patient.archived ? "restore" : "archive")}</button>
         {recovery && <button type="button" className="button-secondary" disabled={busy} onClick={() => {
           const command = activeCommand.current;
           if (command) void run(command, signal => refreshStatus(command, recovery, signal));

@@ -44,6 +44,8 @@
   border-radius: var(--radius-control);
 }
 .page input[aria-invalid="true"] { border-color: var(--color-danger); }
+.page button[aria-disabled="true"] { background: var(--color-mist); color: var(--color-muted); cursor: not-allowed; }
+.page :is(button, a, input, select, textarea, [tabindex]) { scroll-margin-block: .75rem; }
 .full { grid-column: 1 / -1; }
 .list { display: grid; border-block-start: 1px solid var(--color-border); }
 .row {

@@ -102,6 +102,12 @@
   color: var(--color-muted);
 }
 
+.fieldError {
+  font-size: 0.875rem;
+  font-weight: 400;
+  color: var(--color-danger);
+}
+
 .actions {
   display: flex;
   flex-wrap: wrap;

@@ -34,15 +34,27 @@ export function LoginLink() {
 
 export type AuthField = InputHTMLAttributes<HTMLInputElement> & { name: string; label: string; hint?: string };
 
-function Field({ field, invalid, errorId }: { field: AuthField; invalid: boolean; errorId?: string }) {
+type FieldError = { name: string; message: "fieldRequired" | "emailFormat" | "nameFormat" | "passwordHint" | "invalidInput" };
+
+function invalidInput(input: HTMLInputElement): FieldError {
+  const { validity, name, type } = input;
+  const message = validity.valueMissing ? "fieldRequired" :
+    type === "email" ? "emailFormat" : name === "name" ? "nameFormat" :
+    type === "password" && (validity.tooShort || validity.tooLong) ? "passwordHint" : "invalidInput";
+  return { name, message };
+}
+
+function Field({ field, error }: { field: AuthField; error?: string }) {
   const { label, hint, name, ...input } = field;
-  const hintId = hint ? `${name}-hint` : undefined;
+  const hintId = hint && hint !== error ? `${name}-hint` : undefined;
+  const errorId = error ? `${name}-error` : undefined;
   const description = [hintId, errorId].filter(Boolean).join(" ") || undefined;
   return (
     <div className={styles.field}>
       <label htmlFor={name}>{label}</label>
-      <input {...input} id={name} name={name} required aria-invalid={invalid || undefined} aria-describedby={description} />
-      {hint && <span className={styles.hint} id={hintId}>{hint}</span>}
+      <input {...input} id={name} name={name} required aria-invalid={!!error || undefined} aria-describedby={description} />
+      {hintId && <span className={styles.hint} id={hintId}>{hint}</span>}
+      {error && <span className={styles.fieldError} id={errorId}>{error}</span>}
     </div>
   );
 }
@@ -64,9 +76,10 @@ export function AuthForm({ fields, submitLabel, pendingLabel, submit, successMes
   const [hydrated, setHydrated] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<AuthError | null>(null);
-  const [invalidField, setInvalidField] = useState<string | null>(null);
+  const [invalidField, setInvalidField] = useState<FieldError | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const errorSummary = useRef<HTMLParagraphElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
 
   useEffect(() => {
     mounted.current = true;
@@ -84,7 +97,10 @@ export function AuthForm({ fields, submitLabel, pendingLabel, submit, successMes
   }, []);
 
   useEffect(() => {
-    if (error && !invalidField) errorSummary.current?.focus();
+    if (invalidField) {
+      const input = formRef.current?.elements.namedItem(invalidField.name);
+      if (input instanceof HTMLInputElement) input.focus();
+    } else if (error) errorSummary.current?.focus();
   }, [error, invalidField, busy]);
 
   async function submitForm(event: FormEvent<HTMLFormElement>) {
@@ -93,9 +109,8 @@ export function AuthForm({ fields, submitLabel, pendingLabel, submit, successMes
     const form = event.currentTarget;
     const invalid = Array.from(form.elements).find((element): element is HTMLInputElement => element instanceof HTMLInputElement && !element.validity.valid);
     if (invalid) {
-      setError("invalidInput");
-      setInvalidField(invalid.name);
-      invalid.focus();
+      setError(null);
+      setInvalidField(invalidInput(invalid));
       return;
     }
     const submitted = new FormData(form);
@@ -125,9 +140,10 @@ export function AuthForm({ fields, submitLabel, pendingLabel, submit, successMes
   if (confirmed) return <AuthNotice>{successMessage}</AuthNotice>;
   return (
     <>
-      <form className={styles.form} method="post" noValidate onSubmit={submitForm} aria-busy={busy}>
+      <form ref={formRef} className={styles.form} method="post" noValidate onSubmit={submitForm} aria-busy={busy}
+        onInput={event => { if (event.target instanceof HTMLInputElement && event.target.name === invalidField?.name) setInvalidField(null); }}>
         <fieldset disabled={!hydrated || busy}>
-          {fields.map((field) => <Field key={field.name} field={field} invalid={invalidField === field.name} errorId={invalidField === field.name ? "auth-error" : undefined} />)}
+          {fields.map(field => <Field key={field.name} field={field} error={invalidField?.name === field.name ? t(invalidField.message, { field: field.label }) : undefined} />)}
         </fieldset>
         {error && <p id="auth-error" ref={errorSummary} className={`status-message ${styles.notice} ${styles.error}`} role="alert" tabIndex={-1}>{t(error)}</p>}
         <button type="submit" className="button-primary" disabled={!hydrated || busy}>{busy ? pendingLabel : submitLabel}</button>

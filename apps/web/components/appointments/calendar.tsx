@@ -91,20 +91,27 @@ export function Calendar({ filters, onFilters, patient, locked, generation, refr
   const t = useTranslations("appointments");
   const history = useTranslations("patientHistory");
   const locale = useLocale();
-  const [cursor, setCursor] = useState<{ scope: string; value: string } | null>(null);
+  const [pagination, setPagination] = useState<{ scope: string; cursors: string[] } | null>(null);
   const [retry, setRetry] = useState(0);
   const scope = JSON.stringify([filters, generation]);
+  const cursors = pagination?.scope === scope ? pagination.cursors : [];
   const query = new URLSearchParams({ service_date: filters.date, limit: "25" });
   if (filters.status) query.set("status", filters.status);
   if (filters.lane) query.set("lane", filters.lane);
   if (filters.patientId) query.set("patient_id", filters.patientId);
-  if (cursor?.scope === scope) query.set("cursor", cursor.value);
+  if (cursors.length) query.set("cursor", cursors[cursors.length - 1]!);
   const listing = useCalendarRead<AppointmentPage>(filters.date ? "/api/appointments?" + query : null, generation + ":" + retry, refreshScope);
   const page = listing && "data" in listing && hasValidPatientNames(listing.data) ? listing.data : null;
+  const error = listing && ("error" in listing ? listing.error : !page ? "unavailable" : null);
+  const status = !filters.date ? t("chooseDate") : !listing ? t("loading") : error ? t(error) :
+    page?.items.length ? t("pageResults", { count: page.items.length }) : t("empty");
   function change(next: Partial<CalendarFilters>) {
     if (recovery.isLocked()) return;
-    setCursor(null);
+    setPagination(null);
     onFilters({ ...filters, ...next });
+  }
+  function pageTo(next: string[]) {
+    if (!recovery.isLocked() && listing) setPagination({ scope, cursors: next });
   }
   return <section className={styles.panel} aria-labelledby="calendar-title">
     <h2 id="calendar-title">{t("daily")}</h2>
@@ -130,21 +137,20 @@ export function Calendar({ filters, onFilters, patient, locked, generation, refr
       </select></label>
     </div>
     {patient && <label><input type="checkbox" disabled={locked} checked={filters.patientId === patient.id}
-      onChange={event => change({ patientId: event.target.checked ? patient.id : "" })} /> {t("onlyPatient", { name: patient.name })}</label>}
+      onChange={event => change({ patientId: event.target.checked ? patient.id : "" })} /> {t("onlyPatient", { name: "\u2068" + patient.name + "\u2069" })}</label>}
     <div className={`${styles.heading} ${styles.calendarRefresh}`}>
       <button className="button-secondary" disabled={locked} onClick={() => { if (recovery.isLocked()) return; setRetry(previous => previous + 1); change({}); }}>{t("refresh")}</button>
     </div>
-    {!filters.date ? <p role="status">{t("chooseDate")}</p> : !listing ? <p role="status">{t("loading")}</p>
-      : "error" in listing ? <p role="alert" className={styles.error}>{t(listing.error)}</p>
-      : !page ? <p role="alert" className={styles.error}>{t("unavailable")}</p> : <>
-        {page.items.length === 0 ? <p className={styles.muted}>{t("empty")}</p> : <ul className={styles.list}>
-          {page.items.map(appointment => <AppointmentRow key={appointment.id} appointment={appointment} />)}
-        </ul>}
-        <div className={styles.actions}>
-          {cursor?.scope === scope && <button className="button-secondary" disabled={locked} onClick={() => { if (!recovery.isLocked()) setCursor(null); }}>{t("firstPage")}</button>}
-          {page.next_cursor && <button className="button-secondary" disabled={locked} onClick={() => { if (!recovery.isLocked()) setCursor({ scope, value: page.next_cursor! }); }}>{t("nextPage")}</button>}
-        </div>
-      </>}
+    <p role="status" className={error ? styles.error : styles.muted}>{status}</p>
+    <div className={styles.actions}>
+      <button className="button-secondary" disabled={locked} aria-disabled={!listing || !cursors.length}
+        onClick={() => { if (cursors.length) pageTo(cursors.slice(0, -1)); }}>{t("previousPage")}</button>
+      <button className="button-secondary" disabled={locked} aria-disabled={!page?.next_cursor}
+        onClick={() => { if (page?.next_cursor) pageTo([...cursors, page.next_cursor]); }}>{t("nextPage")}</button>
+    </div>
+    {page && page.items.length > 0 && <ul className={styles.list}>
+      {page.items.map(appointment => <AppointmentRow key={appointment.id} appointment={appointment} />)}
+    </ul>}
   </section>;
 }
 
@@ -163,6 +169,7 @@ function AppointmentRow({ appointment }: { appointment: Appointment }) {
       <span>{appointment.starts_at && appointment.ends_at ? <bdi>{formatSlotInterval(appointment.starts_at, appointment.ends_at, locale)}</bdi> : t("openDay")}</span>
     </div>
     <Link href={"/patients/" + appointment.patient_id} prefetch={false} aria-disabled={recovery.locked}
+      aria-label={t("openNamed", { name: appointment.patient_name, id: appointment.patient_id })}
       onNavigate={event => { if (recovery.isLocked()) event.preventDefault(); }}>{t("openPatient")}</Link>
   </li>;
 }
@@ -176,6 +183,10 @@ export function SlotPicker({ date, generation, refreshScope, selection, locked, 
   const locale = useLocale();
   const slots = useCalendarRead<Slots>(date ? "/api/slots?" + new URLSearchParams({ service_date: date }) : null, generation, refreshScope);
   const facts = slots && "data" in slots && slots.data.service_date === date ? slots.data : null;
+  const error = slots && ("error" in slots ? slots.error : !facts ? "unavailable" : null);
+  const status = !date ? t("chooseDate") : !slots ? t("loadingSlots") : error ? t(error) :
+    facts && (facts.booking_mode === "OPEN" ? !facts.open_eligible : !facts.candidates.some(candidate => candidate.available)) ?
+      t("noSlots") : t("chooseAvailableSlot");
   function choose(candidate?: Candidate) {
     if (!facts || locked) return;
     onSelect({ serviceDate: facts.service_date, scheduleRevision: facts.schedule_revision,
@@ -186,14 +197,13 @@ export function SlotPicker({ date, generation, refreshScope, selection, locked, 
     <div className={styles.heading}><h3 id="slot-title">{t("slot")}</h3>
       <button type="button" className="button-secondary" disabled={locked || !date} onClick={onRefresh}>{t("refreshSlots")}</button></div>
     {date && <p className={styles.muted}>{formatCairoDate(date, locale)} · {t("cairoTime")}</p>}
-    {!date ? <p>{t("chooseDate")}</p> : !slots ? <p role="status">{t("loadingSlots")}</p>
-      : "error" in slots ? <p role="alert" className={styles.error}>{t(slots.error)}</p>
-      : !facts ? <p role="alert" className={styles.error}>{t("unavailable")}</p> : <>
+    <p role="status" className={error ? styles.error : styles.muted}>{status}</p>
+    {facts && <>
         <p>{h("bookingMode")}: <strong>{h("values." + facts.booking_mode)}</strong></p>
         {facts.booking_mode === "OPEN" ? facts.open_eligible ? <label className={styles.slot}>
           <input type="radio" name="booking-slot" disabled={locked} checked={!!selection && !selection.startsAt} onChange={() => choose()} />
           <span>{t("openDay")}</span>
-        </label> : <p role="status">{t("noSlots")}</p> : facts.candidates.length ? <fieldset className={styles.slotList}>
+        </label> : null : facts.candidates.length ? <fieldset className={styles.slotList}>
           <legend>{t("chooseSlot")}</legend>
           {facts.candidates.map(candidate => <label className={styles.slot} key={candidate.starts_at + candidate.ends_at}>
             <input type="radio" name="booking-slot" disabled={locked || !candidate.available}
@@ -201,7 +211,7 @@ export function SlotPicker({ date, generation, refreshScope, selection, locked, 
               onChange={() => choose(candidate)} />
             <span><bdi>{formatSlotInterval(candidate.starts_at, candidate.ends_at, locale)}</bdi><small>{t(candidate.origin === "MANUAL" ? "manual" : "generated")} · {t(candidate.available ? "available" : "notAvailable")}</small></span>
           </label>)}
-        </fieldset> : <p role="status">{t("noSlots")}</p>}
+        </fieldset> : null}
       </>}
   </section>;
 }

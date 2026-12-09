@@ -17,7 +17,10 @@ import styles from "./appointments.module.css";
 type Props = {
   patient: ReadPatient | null; selection: SlotSelection | null;
   onRefresh: (scope: AbortSignal) => void;
+  onNextBooking: () => void;
 };
+type ConfirmedBooking = { receipt: BookingReceipt; patientName: string };
+type DraftProps = Omit<Props, "onNextBooking"> & { onConfirmed: (booking: ConfirmedBooking) => void };
 type Notice = "unknown" | "conflict" | "invalid" | "unavailable" | "denied" | "staleQuote" | "throttled";
 type Quoted = { key: string; quote: PriceQuote };
 type BookingCommand = Command & { method: "POST" };
@@ -53,11 +56,42 @@ function BookingReadback({ patient, selection, quote }: { patient: ReadPatient; 
   </section>;
 }
 
-export function BookingForm(props: Props) {
-  return <BookingDraft key={props.patient?.id ?? "none"} {...props} />;
+export function BookingForm({ onNextBooking, ...draft }: Props) {
+  const [confirmed, setConfirmed] = useState<ConfirmedBooking | null>(null);
+  return confirmed ? <ConfirmedSummary booking={confirmed} onNext={() => {
+    setConfirmed(null);
+    onNextBooking();
+  }} /> : <BookingDraft key={draft.patient?.id ?? "none"} {...draft} onConfirmed={setConfirmed} />;
 }
 
-function BookingDraft({ patient, selection, onRefresh }: Props) {
+function ConfirmedSummary({ booking, onNext }: { booking: ConfirmedBooking; onNext: () => void }) {
+  const t = useTranslations("booking");
+  const appointments = useTranslations("appointments");
+  const locale = useLocale();
+  const { recovery } = useProtectedSession();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const { receipt, patientName } = booking;
+  useEffect(() => { heading.current?.focus(); }, []);
+  return <section className={styles.section} aria-labelledby="confirmed-booking-title">
+    <h3 id="confirmed-booking-title" ref={heading} tabIndex={-1} className={styles.status}
+      aria-describedby="confirmed-booking-description">{t("booked")}</h3>
+    <p id="confirmed-booking-description" hidden>{t("confirmedReadback", {
+      name: patientName, id: receipt.patient_id, date: formatCalendarDay(receipt.service_date, locale),
+      service: t(receipt.service_type === "FOLLOW_UP" ? "followUp" : "newExamination"),
+      net: formatEGP(receipt.net_egp, locale),
+    })}</p>
+    <dl className={styles.details}>
+      <div className={styles.full}><dt>{appointments("selectedPatient")}</dt><dd><bdi>{patientName}</bdi></dd></div>
+      <div className={styles.full}><dt>{appointments("patientId")}</dt><dd><bdi dir="ltr" className={styles.numeric}>{receipt.patient_id}</bdi></dd></div>
+    </dl>
+    <ServiceSnapshot receipt={receipt} />
+    <button type="button" className="button-secondary" disabled={recovery.locked} onClick={() => {
+      if (!recovery.isLocked()) onNext();
+    }}>{t("newBooking")}</button>
+  </section>;
+}
+
+function BookingDraft({ patient, selection, onRefresh, onConfirmed }: DraftProps) {
   const t = useTranslations("booking");
   const { session, signal, request, recovery } = useProtectedSession();
   const { begin, finish, detach, rememberReceipt, isLocked } = recovery;
@@ -73,7 +107,6 @@ function BookingDraft({ patient, selection, onRefresh }: Props) {
   const [quoteBusy, setQuoteBusy] = useState(false);
   const [pending, setPending] = useState(false);
   const [unknownBooking, setUnknownBooking] = useState<UnknownBooking | null>(null);
-  const [confirmed, setConfirmed] = useState<BookingReceipt | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const quoteRequest = useRef<AbortController | null>(null);
   const bookingRequest = useRef<AbortController | null>(null);
@@ -91,13 +124,17 @@ function BookingDraft({ patient, selection, onRefresh }: Props) {
   latestQuoteKey.current = quoteKey;
   const quote = quoted?.key === quoteKey ? quoted.quote : null;
   const locked = pending || !!unknownBooking || recovery.locked;
-  const canQuote = !!patient && !patient.archived && !!selection && !!intent &&
-    (!source || !!source.qualification.price_quote) && discountReady(discount);
+  const quotePrerequisite = !intent ? source ? "quoteNeedsChoice" : "quoteNeedsSource" :
+    source && !source.qualification.price_quote ? "sourceUnavailable" :
+      !discountReady(discount) ? "quoteNeedsDiscount" : null;
+  const canQuote = !!patient && !patient.archived && !!selection && !quotePrerequisite;
   const exceptionReady = intent !== "exception" || (
     (session.role !== "DOCTOR_OWNER" || !!exceptionReason.trim()) &&
     ![...exceptionReason].some(character => character.charCodeAt(0) < 32)
   );
   const canSubmit = canQuote && !!quote && exceptionReady && (intent !== "fallback" || fallbackAck);
+  const confirmPrerequisite = !quote ? "confirmNeedsQuote" : !exceptionReady ? "confirmNeedsReason" :
+    intent === "fallback" && !fallbackAck ? "confirmNeedsFallback" : null;
 
   useEffect(() => () => {
     quoteRequest.current?.abort(); bookingRequest.current?.abort();
@@ -143,7 +180,7 @@ function BookingDraft({ patient, selection, onRefresh }: Props) {
   }
 
   async function requestQuote() {
-    if (!intent || !selection || !canQuote || quoteRequest.current || isLocked() || locked || signal.aborted) return;
+    if (!intent || !selection || !canQuote || quoteRequest.current || quoteBusy || isLocked() || locked || signal.aborted) return;
     const controller = new AbortController();
     quoteRequest.current = controller; setQuoteBusy(true); setQuoted(null); setNotice(null); setFallbackAck(false);
     const timeout = AbortSignal.timeout(15_000);
@@ -175,7 +212,7 @@ function BookingDraft({ patient, selection, onRefresh }: Props) {
   }
 
   async function sendBooking(command: BookingCommand, retry?: UnknownBooking) {
-    if (bookingRequest.current || signal.aborted) return;
+    if (!patient || bookingRequest.current || signal.aborted) return;
     const attempt = begin(command);
     if (!attempt) return;
     activeCommand.current = command;
@@ -205,7 +242,7 @@ function BookingDraft({ patient, selection, onRefresh }: Props) {
       const { data: current } = await request<ApiEnvelope<BookingReceipt>>("/api/appointments/" + receipt.id, { signal: requestSignal });
       requestSignal.throwIfAborted();
       verifyFrozenSnapshot(current, receipt);
-      setConfirmed(receipt); setUnknownBooking(null); setQuoted(null); retainLock = false;
+      onConfirmed({ receipt, patientName: patient.name_parts.join(" ") }); retainLock = false;
       onRefresh(commandScope);
     } catch (error) {
       if (controller.signal.aborted || signal.aborted || attempt.aborted) return;
@@ -227,26 +264,15 @@ function BookingDraft({ patient, selection, onRefresh }: Props) {
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canSubmit || !patient || !selection || !quote || !intent || isLocked() || locked || quoteBusy || confirmed) return;
+    if (!canSubmit || !patient || !selection || !quote || !intent || isLocked() || locked || quoteBusy) return;
     const body = bookingBody({ patientId: patient.id, selection, intent, discount: {
       ...discount, discount_reason: discount.discount_reason?.trim() ?? null,
     }, quote, source, exceptionReason });
     void sendBooking({ ...createCommand("/api/appointments", body), method: "POST" });
   }
 
-  function startAnother() {
-    if (isLocked()) return;
-    setConfirmed(null); setDiscount(noDiscount); editService("NEW_EXAMINATION");
-  }
-
-  if (confirmed) return <section className={styles.section}>
-    <p role="status" className={styles.status}>{t("booked")}</p>
-    <ServiceSnapshot receipt={confirmed} />
-    <button type="button" className="button-secondary" disabled={recovery.locked} onClick={startAnother}>{t("newBooking")}</button>
-  </section>;
-
   if (!patient || !selection || patient.archived) return <section className={styles.section}>
-    {notice && <p ref={summary} tabIndex={-1} role="alert" className={styles.error}>{t(notice)}</p>}
+    {notice && <p ref={summary} tabIndex={-1} className={styles.error}>{t(notice)}</p>}
     {pending ? <p role="status">{t("pending")}</p> : unknownBooking ?
       <button type="button" className="button-secondary" onClick={() => void sendBooking(unknownBooking.command, unknownBooking)}>{t("reconcile")}</button> :
       <p className={styles.muted}>{t(patient?.archived ? "archived" : "selectPatientSlot")}</p>}
@@ -254,7 +280,7 @@ function BookingDraft({ patient, selection, onRefresh }: Props) {
 
   return <form className={styles.section} onSubmit={submit} aria-busy={pending} aria-labelledby={uid + "-title"}>
     <h3 id={uid + "-title"}>{t("title")}</h3>
-    {notice && <p ref={summary} tabIndex={-1} role="alert" className={styles.error}>{t(notice)}</p>}
+    {notice && <p ref={summary} tabIndex={-1} className={styles.error}>{t(notice)}</p>}
     <label className={styles.field}><span>{t("service")}</span>
       <select value={service} disabled={locked || quoteBusy} onChange={event => editService(event.target.value as ServiceType)}>
         <option value="NEW_EXAMINATION">{t("newExamination")}</option>
@@ -272,17 +298,23 @@ function BookingDraft({ patient, selection, onRefresh }: Props) {
         <p className={styles.muted}>{t("newDateDescription")}</p>
         <label className={styles.field}><span>{t(session.role === "DOCTOR_OWNER" ? "exceptionReason" : "exceptionReasonOptional")}</span>
           <input dir="auto" autoComplete="off" required={session.role === "DOCTOR_OWNER"} disabled={locked || quoteBusy}
+            aria-invalid={!exceptionReady || undefined} aria-describedby={!exceptionReady ? uid + "-exception-error" : undefined}
             value={exceptionReason} onChange={event => setExceptionReason(event.target.value)} />
         </label>
+        {!exceptionReady && <p id={uid + "-exception-error"} className={styles.error}>{t("confirmNeedsReason")}</p>}
       </>}
     </div>}
     <ServicePrice discount={discount} onDiscount={editDiscount} quote={quote}
-      disabled={locked || quoteBusy} canQuote={canQuote} quoteBusy={quoteBusy} onQuote={() => void requestQuote()} />
+      disabled={locked} canQuote={canQuote} quoteBusy={quoteBusy}
+      quotePrerequisite={quotePrerequisite ? t(quotePrerequisite) : null} onQuote={() => void requestQuote()} />
     {intent === "fallback" && <label><input type="checkbox" checked={fallbackAck} disabled={locked || quoteBusy || !quote}
       onChange={event => setFallbackAck(event.target.checked)} /> {t("fallbackAck")}</label>}
     {quote && <BookingReadback patient={patient} selection={selection} quote={quote} />}
+    {confirmPrerequisite && !locked && !quoteBusy &&
+      <p className={styles.muted} id={uid + "-confirm-prerequisite"}>{t(confirmPrerequisite)}</p>}
     <div className={styles.actions}>
-      <button type="submit" className="button-primary" disabled={!canSubmit || locked || quoteBusy}>{t(pending ? "pending" : "submit")}</button>
+      <button type="submit" className="button-primary" disabled={!canSubmit || locked || quoteBusy}
+        aria-describedby={confirmPrerequisite && !locked && !quoteBusy ? uid + "-confirm-prerequisite" : undefined}>{t(pending ? "pending" : "submit")}</button>
       {unknownBooking && <button type="button" className="button-secondary" disabled={pending}
         onClick={() => void sendBooking(unknownBooking.command, unknownBooking)}>{t("reconcile")}</button>}
     </div>

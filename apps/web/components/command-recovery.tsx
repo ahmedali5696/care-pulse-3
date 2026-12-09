@@ -153,15 +153,15 @@ function Evidence({ evidence }: { evidence: RecoveryEvidence }) {
   const { patient } = evidence;
   const display = (value: unknown) => Array.isArray(value) ? value.join(" ") : value == null ? fields("notRecorded") : String(value);
   return <div>
-    <p><bdi>{patient.name_parts.join(" ")}</bdi> · <bdi>{patient.id}</bdi></p>
+    <p><bdi dir="auto">{patient.name_parts.join(" ")}</bdi> · <bdi dir="ltr">{patient.id}</bdi></p>
     {evidence.kind === "current" && <>
       <p>{t(evidence.patient.archived ? "recoveryArchived" : "recoveryActive")}</p>
       {evidence.requestedArchived !== undefined && <p>{t("recoveryIntended")}: {patientDetail(evidence.requestedArchived ? "archived" : "active")}</p>}
       <p>{t(evidence.differs ? "recoveryDifferent" : "recoveryMatched")}</p>
       {evidence.comparisons.map(({ field, intended, current }) => <dl key={field}>
         <dt>{fields(field)}</dt>
-        <dd>{t("recoveryIntended")}: <bdi>{display(intended)}</bdi></dd>
-        <dd>{t("recoveryCurrent")}: <bdi>{display(current)}</bdi></dd>
+        <dd>{t("recoveryIntended")}: <bdi dir={field === "phone_raw" && intended != null ? "ltr" : "auto"}>{display(intended)}</bdi></dd>
+        <dd>{t("recoveryCurrent")}: <bdi dir={field === "phone_raw" && current != null ? "ltr" : "auto"}>{display(current)}</bdi></dd>
       </dl>)}
     </>}
   </div>;
@@ -175,7 +175,10 @@ export function RecoveryNotice({ recovery, notice }: { recovery: ReturnType<type
     <h2 id="recovery-heading">{t("recoveryTitle")}</h2>
     <p role="status">{t(pending.evidence ? pending.evidence.kind === "current" ? "recoveryReviewed" : "recoveryConfirmed" : pending.detached ? "recoveryDetached" : "recoveryGuard")}</p>
     {pending.error && <p role="alert">{t("recoveryFailed")}</p>}
-    {pending.evidence ? <><Evidence evidence={pending.evidence} /><button className="button-primary" type="button" onClick={recovery.acknowledge}>{t("recoveryContinue")}</button></> : pending.detached &&
-      <button className="button-primary" type="button" disabled={pending.busy} onClick={() => void recovery.reconcile()}>{t(pending.busy ? "recoveryBusy" : "recoveryRetry")}</button>}
+    {pending.evidence && <Evidence evidence={pending.evidence} />}
+    {(pending.evidence || pending.detached) && <button className="button-primary" type="button" aria-disabled={pending.busy} onClick={() => {
+      if (pending.busy) return;
+      if (pending.evidence) recovery.acknowledge(); else void recovery.reconcile();
+    }}>{t(pending.evidence ? "recoveryContinue" : pending.busy ? "recoveryBusy" : "recoveryRetry")}</button>}
   </section>;
 }

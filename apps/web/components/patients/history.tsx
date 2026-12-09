@@ -34,8 +34,8 @@ function useHistoryLabels() {
 function AppointmentFacts({ appointment }: { appointment: Appointment }) {
   const { t, locale, label, date } = useHistoryLabels();
   return <dl className={styles.details}>
-    <div className={styles.full}><dt>{t("appointmentId")}</dt><dd className={styles.numeric}><bdi>{appointment.id}</bdi></dd></div>
-    <div className={styles.full}><dt>{t("doctorId")}</dt><dd className={styles.numeric}><bdi>{appointment.doctor_staff_id}</bdi></dd></div>
+    <div className={styles.full}><dt>{t("appointmentId")}</dt><dd className={styles.numeric}><bdi dir="ltr">{appointment.id}</bdi></dd></div>
+    <div className={styles.full}><dt>{t("doctorId")}</dt><dd className={styles.numeric}><bdi dir="ltr">{appointment.doctor_staff_id}</bdi></dd></div>
     <div><dt>{t("date")}</dt><dd>{date(appointment.service_date)}</dd></div>
     <div><dt>{t("number")}</dt><dd className={styles.numeric}>{appointment.number}</dd></div>
     <div><dt>{t("status")}</dt><dd>{label(appointment.status)}</dd></div>
@@ -82,10 +82,11 @@ async function verifyOwnVisit(detail: AppointmentDetail, request: typeof apiRequ
   return { phase: "verified", id: visitId };
 }
 
-function AppointmentDetails({ appointmentId, patientId }: { appointmentId: string; patientId: string }) {
+function AppointmentDetails({ appointmentId, patientId, onClose }: { appointmentId: string; patientId: string; onClose: () => void }) {
   const t = useTranslations("patientHistory");
   const { signal: sessionSignal, request: protectedRequest } = useProtectedSession();
   const request = useRef<AbortController | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   const [detail, setDetail] = useState<AppointmentDetail | null>(null);
   const [phase, setPhase] = useState<"loading" | "ready" | "unavailable">("loading");
   const [visit, setVisit] = useState<VisitState>({ phase: "loading" });
@@ -94,7 +95,7 @@ function AppointmentDetails({ appointmentId, patientId }: { appointmentId: strin
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
-    const signal = AbortSignal.any([controller.signal, sessionSignal]);
+    const signal = AbortSignal.any([controller.signal, sessionSignal, AbortSignal.timeout(15_000)]);
     setDetail(null);
     setPhase("loading");
     setVisit({ phase: "loading" });
@@ -108,29 +109,35 @@ function AppointmentDetails({ appointmentId, patientId }: { appointmentId: strin
       setPhase("ready");
       try {
         const verified = await verifyOwnVisit(fresh, protectedRequest, signal);
-        if (!signal.aborted) setVisit(verified);
-      } catch { if (!signal.aborted) setVisit({ phase: "unavailable" }); }
-    } catch { if (!signal.aborted) setPhase("unavailable"); }
+        signal.throwIfAborted();
+        setVisit(verified);
+      } catch { if (!controller.signal.aborted && !sessionSignal.aborted) setVisit({ phase: "unavailable" }); }
+    } catch { if (!controller.signal.aborted && !sessionSignal.aborted) setPhase("unavailable"); }
   }, [appointmentId, patientId, sessionSignal, protectedRequest]);
 
   useEffect(() => {
     void reopen();
     return () => request.current?.abort();
   }, [reopen]);
+  useEffect(() => { heading.current?.focus(); }, []);
 
-  return <section className={styles.section} aria-labelledby="selected-appointment-title">
+  return <section className={styles.section} id="selected-appointment-details" aria-labelledby="selected-appointment-title">
     <div className={styles.heading}>
-      <h3 id="selected-appointment-title">{t("appointmentDetail")}</h3>
-      <button type="button" className="button-secondary" disabled={phase === "loading"} onClick={() => void reopen()}>{t("refreshDetail")}</button>
+      <h3 id="selected-appointment-title" tabIndex={-1} ref={heading}>{t("appointmentDetail")}</h3>
+      <div className={styles.actions}>
+        <button type="button" className="button-secondary" aria-disabled={phase === "loading"} onClick={() => { if (phase !== "loading") void reopen(); }}>{t("refreshDetail")}</button>
+        <button type="button" className="button-secondary" onClick={onClose}>{t("closeDetail")}</button>
+      </div>
     </div>
-    {phase === "loading" && <p role="status" className={styles.status}>{t("loading")}</p>}
-    {phase === "unavailable" && <p role="alert" className={styles.error}>{t("detailUnavailable")}</p>}
-    {detail && <>
-      <AppointmentFacts appointment={detail} />
-      {visit.phase === "verified" ? <p className={styles.status}>{t("verifiedVisit")}: <bdi className={styles.numeric}>{visit.id}</bdi></p>
-        : <p role={visit.phase === "unavailable" ? "alert" : "status"} className={visit.phase === "unavailable" ? styles.error : styles.muted}>{t(visit.phase === "loading" ? "checkingVisit" : visit.phase === "unavailable" ? "visitUnavailable" : "noVisit")}</p>}
-      <HistoryEntries entries={detail.history} />
-    </>}
+    <p role="status" className={phase === "loading" ? styles.status : phase === "unavailable" ? styles.error : styles.quietStatus}>
+      {phase === "loading" ? t("loading") : phase === "unavailable" ? t("detailUnavailable") : t("detailReady")}
+    </p>
+    {detail && <AppointmentFacts appointment={detail} />}
+    <p role="status" className={!detail ? styles.quietStatus : visit.phase === "verified" ? styles.status : visit.phase === "unavailable" ? styles.error : styles.muted}>
+      {detail && (visit.phase === "verified" ? <>{t("verifiedVisit")}: <bdi dir="ltr" className={styles.numeric}>{visit.id}</bdi></>
+        : t(visit.phase === "loading" ? "checkingVisit" : visit.phase === "unavailable" ? "visitUnavailable" : "noVisit"))}
+    </p>
+    {detail && <HistoryEntries entries={detail.history} />}
   </section>;
 }
 
@@ -138,6 +145,8 @@ export function PatientHistory({ patientId }: { patientId: string }) {
   const { t, date, label } = useHistoryLabels();
   const { signal: sessionSignal, request: protectedRequest } = useProtectedSession();
   const request = useRef<AbortController | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const origin = useRef<HTMLButtonElement | null>(null);
   const [trail, setTrail] = useState<(string | null)[]>([null]);
   const [listing, setListing] = useState<AppointmentPage | null>(null);
   const [phase, setPhase] = useState<"loading" | "ready" | "unavailable">("loading");
@@ -147,7 +156,7 @@ export function PatientHistory({ patientId }: { patientId: string }) {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
-    const signal = AbortSignal.any([controller.signal, sessionSignal]);
+    const signal = AbortSignal.any([controller.signal, sessionSignal, AbortSignal.timeout(15_000)]);
     setTrail(cursors);
     setPhase("loading");
     setListing(null);
@@ -158,10 +167,10 @@ export function PatientHistory({ patientId }: { patientId: string }) {
     try {
       const { data: page } = await protectedRequest<ApiEnvelope<AppointmentPage>>(`/api/appointments?${query}`, { signal });
       if (page.items.some(appointment => appointment.patient_id !== patientId || !UUID.test(appointment.id))) throw new ApiError(503, "UNAVAILABLE");
-      if (signal.aborted) return;
+      signal.throwIfAborted();
       setListing(page);
       setPhase("ready");
-    } catch { if (!signal.aborted) setPhase("unavailable"); }
+    } catch { if (!controller.signal.aborted && !sessionSignal.aborted) setPhase("unavailable"); }
   }, [patientId, sessionSignal, protectedRequest]);
 
   useEffect(() => {
@@ -171,28 +180,37 @@ export function PatientHistory({ patientId }: { patientId: string }) {
 
   return <section className={styles.panel} aria-labelledby="patient-history-title">
     <div className={styles.heading}>
-      <h2 id="patient-history-title">{t("title")}</h2>
-      <button type="button" className="button-secondary" disabled={phase === "loading"} onClick={() => void loadPage([null])}>{t("refreshList")}</button>
+      <h2 id="patient-history-title" ref={heading} tabIndex={-1}>{t("title")}</h2>
+      <button type="button" className="button-secondary" aria-disabled={phase === "loading"} onClick={() => { if (phase !== "loading") void loadPage([null]); }}>{t("refreshList")}</button>
     </div>
     <p className={styles.muted}>{t("description")}</p>
-    {phase === "loading" && <p role="status" className={styles.status}>{t("loading")}</p>}
-    {phase === "unavailable" && <div className={styles.error} role="alert"><p>{t("listUnavailable")}</p><button type="button" className="button-secondary" onClick={() => void loadPage(trail)}>{t("retry")}</button></div>}
-    {listing && <>
-      {listing.items.length === 0 ? <p className={styles.muted}>{t("empty")}</p> : <ul className={styles.list}>
+    <p role="status" className={phase === "loading" ? styles.status : phase === "unavailable" ? styles.error : styles.muted}>
+      {t(phase === "loading" ? "loading" : phase === "unavailable" ? "listUnavailable" : listing?.items.length ? "populated" : "empty")}
+    </p>
+    {phase === "unavailable" && <div><button type="button" className="button-secondary" onClick={() => { heading.current?.focus(); void loadPage(trail); }}>{t("retry")}</button></div>}
+    <div className={styles.actions}>
+      <button type="button" className="button-secondary" aria-disabled={phase === "loading" || trail.length === 1} onClick={() => { if (phase !== "loading" && trail.length > 1) void loadPage(trail.slice(0, -1)); }}>{t("previousPage")}</button>
+      <button type="button" className="button-secondary" aria-disabled={!listing?.next_cursor} onClick={() => { if (listing?.next_cursor) void loadPage([...trail, listing.next_cursor]); }}>{t("nextPage")}</button>
+    </div>
+    {!!listing?.items.length && <ul className={styles.list}>
         {listing.items.map(appointment => <li key={appointment.id} className={styles.row}>
           <div className={styles.identity}>
             <strong>{date(appointment.service_date)} · {t("number")} {appointment.number}</strong>
             <span>{label(appointment.status)} · {label(appointment.service_type)} · {label(appointment.classification)}</span>
-            <bdi className={`${styles.numeric} ${styles.muted}`}>{appointment.id}</bdi>
+            <bdi dir="ltr" className={`${styles.numeric} ${styles.muted}`}>{appointment.id}</bdi>
           </div>
-          <button type="button" className="button-secondary" aria-pressed={selected?.id === appointment.id} onClick={() => setSelected(previous => ({ id: appointment.id, opening: (previous?.opening ?? 0) + 1 }))}>{t("openDetail")}</button>
+          <button type="button" className="button-secondary" aria-expanded={selected?.id === appointment.id}
+            aria-controls={selected?.id === appointment.id ? "selected-appointment-details" : undefined}
+            aria-label={t("openNamed", { date: date(appointment.service_date), number: appointment.number, id: appointment.id })}
+            onClick={event => {
+              origin.current = event.currentTarget;
+              setSelected(previous => ({ id: appointment.id, opening: (previous?.opening ?? 0) + 1 }));
+            }}>{t("openDetail")}</button>
         </li>)}
       </ul>}
-      <div className={styles.actions}>
-        <button type="button" className="button-secondary" disabled={trail.length === 1} onClick={() => void loadPage(trail.slice(0, -1))}>{t("previousPage")}</button>
-        <button type="button" className="button-secondary" disabled={!listing.next_cursor} onClick={() => void loadPage([...trail, listing.next_cursor])}>{t("nextPage")}</button>
-      </div>
-    </>}
-    {selected && <AppointmentDetails key={`${selected.id}:${selected.opening}`} appointmentId={selected.id} patientId={patientId} />}
+    {selected && <AppointmentDetails key={`${selected.id}:${selected.opening}`} appointmentId={selected.id} patientId={patientId} onClose={() => {
+      origin.current?.focus();
+      setSelected(null);
+    }} />}
   </section>;
 }

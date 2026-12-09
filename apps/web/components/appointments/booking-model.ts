@@ -52,11 +52,17 @@ function revision(input: unknown): input is number {
 
 export function validDiscountValue(discount: Discount): boolean {
   if (discount.discount_type === "NONE") return discount.discount_value === "0.00";
-  return (discount.discount_type === "FIXED" ? /^(0|[1-9][0-9]*)(\.\d{1,2})?$/ : DECIMAL).test(discount.discount_value);
+  return (discount.discount_type === "FIXED" ? /^(0|[1-9][0-9]*)(\.\d{1,2})?$/ :
+    /^(?:(?:0|[1-9][0-9]?)(?:\.\d+)?|100(?:\.0+)?)$/).test(discount.discount_value);
+}
+
+export function validDiscountReason(discount: Discount): boolean {
+  return discount.discount_type === "NONE" ||
+    (!!discount.discount_reason?.trim() && !discount.discount_reason.includes("\0"));
 }
 
 export function discountReady(discount: Discount): boolean {
-  return validDiscountValue(discount) && (discount.discount_type === "NONE" || !!discount.discount_reason?.trim());
+  return validDiscountValue(discount) && validDiscountReason(discount);
 }
 
 export function quoteService(intent: BookingIntent): ServiceType {

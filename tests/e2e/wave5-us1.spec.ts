@@ -106,8 +106,10 @@ async function directProofNavigationRegression(page: Page) {
   for (const path of ["/auth/invite-accept", "/auth/reset"]) {
     await page.goto(`${path}#non-secret-url-regression-marker`);
     await expect(page.locator("main [role=alert]")).toBeVisible();
+    await expect(page).toHaveTitle(path.endsWith("invite-accept") ? "Accept your CarePulse invitation | CarePulse" : "Set a new password | CarePulse");
     await assertCleanProofUrl(page);
     await switchProofLocale(page, "ar");
+    await expect(page).toHaveTitle(path.endsWith("invite-accept") ? "قبول دعوتك إلى CarePulse | CarePulse" : "تعيين كلمة مرور جديدة | CarePulse");
     await switchProofLocale(page, "en");
     await expect(page.locator("main [role=alert]")).toBeVisible();
     await expect(page.locator("main form")).toHaveCount(0);
@@ -173,10 +175,12 @@ async function invite(page: Page, name: string, status: 200 | 403) {
 
 async function login(page: Page, email: string, credential: string) {
   await expect(page.getByRole("heading", { name: "Sign in to your clinic" })).toBeVisible();
+  await expect(page).toHaveTitle("Sign in to your clinic | CarePulse");
   await page.getByLabel("Email address", { exact: true }).fill(email);
   await fillCredential(page.getByLabel("Password", { exact: true }), credential);
   await submit(page, page.getByRole("button", { name: "Sign in", exact: true }), "/api/auth/login", 200);
   await expect(page.getByRole("heading", { name: "Workspace", exact: true })).toBeVisible();
+  await expect(page).toHaveTitle("Workspace | CarePulse");
 }
 
 async function readStatus(page: Page, path: string): Promise<number> {
@@ -308,6 +312,7 @@ async function ownerInvitation(page: Page, privateLink: string) {
   await page.getByRole("button", { name: "تفعيل الحساب" }).click();
   await expect(arabicName).toBeFocused();
   await expect(arabicName).toHaveAttribute("aria-invalid", "true");
+  await expect(arabicName).toHaveAccessibleDescription("أدخل الاسم الكامل.");
   await arabicName.fill("مالك عيادة تجريبي");
   await fillCredential(page.getByLabel("كلمة المرور", { exact: true }), initialPassword);
   await switchProofLocale(page, "en");
@@ -357,7 +362,13 @@ async function delegation(owner: Page, reception: Page, staffId: string) {
 
 async function recoveryRequest(page: Page, email: string) {
   await page.goto("/auth/recovery");
-  await page.getByLabel("Email address", { exact: true }).fill(email);
+  await expect(page).toHaveTitle("Recover account access | CarePulse");
+  const field = page.getByLabel("Email address", { exact: true });
+  await field.fill("not-an-email");
+  await page.getByRole("button", { name: "Request reset link" }).click();
+  await expect(field).toBeFocused();
+  await expect(field).toHaveAccessibleDescription("Enter a valid email address, such as name@example.com.");
+  await field.fill(email);
   await submit(page, page.getByRole("button", { name: "Request reset link" }), "/api/auth/reset-request", 200);
   await expect(page.getByText(recoveryAcknowledgment, { exact: true })).toBeVisible();
 }
@@ -382,6 +393,10 @@ test("localized authentication preserves intent and enforces live session author
     await expect(publicPage.getByRole("heading", { name: "Sign in to your clinic" })).toBeVisible();
     await expect(publicPage.locator("html")).toHaveAttribute("lang", "en");
     await expect(publicPage.locator("html")).toHaveAttribute("dir", "ltr");
+    await expect(publicPage).toHaveTitle("Sign in to your clinic | CarePulse");
+    await switchProofLocale(publicPage, "ar");
+    await expect(publicPage).toHaveTitle("تسجيل الدخول إلى العيادة | CarePulse");
+    await switchProofLocale(publicPage, "en");
     await publicPage.goto("/reconciliation");
     await expect(publicPage.getByRole("heading", { name: "Sign in to your clinic" })).toBeVisible();
     await expect(publicPage.getByLabel("Service date", { exact: true })).toHaveCount(0);

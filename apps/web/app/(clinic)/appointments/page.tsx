@@ -66,7 +66,10 @@ export default function AppointmentsPage() {
         <PatientChooser patient={patient} locked={locked} onPatient={choosePatient} />
         {patient && <SlotPicker date={filters.date} generation={refresh.generation} refreshScope={refresh.scope} selection={selection} locked={locked}
           onSelect={next => { if (!recovery.isLocked()) setSelection(next); }} onRefresh={() => { if (!recovery.isLocked()) refreshFacts(signal); }} />}
-        <BookingForm patient={patient} selection={selection} onRefresh={refreshFacts} />
+        <BookingForm patient={patient} selection={selection} onRefresh={refreshFacts} onNextBooking={() => {
+          choosePatient(null);
+          bookingHeading.current?.focus();
+        }} />
       </section>}
     </div>}
   </div>;

@@ -14,7 +14,7 @@ const ageFields = ["date_of_birth", "declared_age", "age_reference_date"] as con
 const fieldNames = ["name_parts", "phone_raw", ...ageFields, ...intakeFields] as const;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 type FieldName = keyof PatientFields;
-type FieldErrors = Partial<Record<FieldName, "required" | "invalidAge" | "futureDate">>;
+type FieldErrors = Partial<Record<FieldName, "required" | "invalidAge" | "futureDate" | "invalidText">>;
 type AgeMode = "birth" | "declared";
 type Notice = "invalid" | "denied" | "unavailable" | "throttled" | "conflict" |
   "review" | "unknownCreate" | "unknownEdit" | "matched" | "saved" | "noChanges";
@@ -58,9 +58,17 @@ function rebaseDraft(draft: PatientFields, previous: ReadPatient, fresh: ReadPat
   return { ...fieldsFrom(fresh), ...changes };
 }
 
+function invalidText(content: string) {
+  return /[\u0000\uD800-\uDFFF]/u.test(content);
+}
+
 function validationErrors(draft: PatientFields, mode: AgeMode): FieldErrors {
   const errors: FieldErrors = {};
   if (draft.name_parts.some(part => !part.trim())) errors.name_parts = "required";
+  else if (draft.name_parts.some(invalidText)) errors.name_parts = "invalidText";
+  for (const field of ["phone_raw", ...intakeFields] as const) {
+    if (draft[field] !== null && invalidText(draft[field])) errors[field] = "invalidText";
+  }
   const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
   const today = ["year", "month", "day"].map(kind => parts.find(part => part.type === kind)?.value).join("-");
   if (mode === "birth") {
@@ -296,61 +304,73 @@ export function PatientForm({ patient, onSaved, onRefresh, onCancel }: PatientFo
   const disabled = recovery.locked || pending || !!receipt || !!refreshRequired;
   const fieldLabel = (field: FieldName) => t(field);
   const errorMessage = (field: FieldName) => errors[field] ? <span id={uid + "-" + field + "-error"} className={styles.error}>{t(errors[field]!)}</span> : null;
-  const inputProps = (field: FieldName) => ({
+  const inputProps = (field: FieldName, guidance?: string) => ({
     "data-field": field,
     "aria-invalid": !!errors[field],
-    "aria-describedby": errors[field] ? uid + "-" + field + "-error" : undefined,
+    "aria-describedby": [guidance, errors[field] ? uid + "-" + field + "-error" : undefined].filter(Boolean).join(" ") || undefined,
   });
   const positive = notice === "saved" || notice === "matched" || notice === "review" || notice === "noChanges";
 
   return <form ref={form} method="post" onSubmit={submit} noValidate className={styles.panel} aria-busy={pending}>
     <h2>{t(baseline ? "editTitle" : "createTitle")}</h2>
-    {notice && <div ref={summary} tabIndex={-1} role={positive ? "status" : "alert"} className={positive ? styles.status : styles.error}>{t(notice)}</div>}
+    <div ref={summary} tabIndex={-1} role="status" className={!notice ? styles.quietStatus : positive ? styles.status : styles.error}>{notice ? t(notice) : ""}</div>
     {receipt && notice !== "unknownCreate" && <p className={styles.status}>{t("unknownCreate")}</p>}
     <fieldset disabled={disabled} className={styles.fields}>
       <legend>{t("identity")}</legend>
-      {([0, 1, 2, 3] as const).map(index => <label className={styles.field} key={index}>
-        <span>{t(("name" + (index + 1)) as "name1" | "name2" | "name3" | "name4")}</span>
-        <input autoComplete="off" required={index < 3} value={draft.name_parts[index] ?? ""}
-          onChange={event => editName(index, event.target.value)} {...inputProps("name_parts")} aria-invalid={!!errors.name_parts && index < draft.name_parts.length && !draft.name_parts[index]?.trim()} />
-      </label>)}
+      <p className={`${styles.muted} ${styles.full}`} id={uid + "-name-guidance"}>{t("nameGuidance")}</p>
+      {([0, 1, 2, 3] as const).map(index => {
+        const part = draft.name_parts[index] ?? "";
+        const invalid = index < draft.name_parts.length && (errors.name_parts === "required" ? !part.trim()
+          : errors.name_parts === "invalidText" && invalidText(part));
+        return <label className={styles.field} key={index}>
+          <span>{t(("name" + (index + 1)) as "name1" | "name2" | "name3" | "name4")}</span>
+          <input autoComplete="off" dir="auto" required={index < 3} value={part}
+            onChange={event => editName(index, event.target.value)} data-field="name_parts" aria-invalid={invalid}
+            aria-describedby={uid + "-name-guidance" + (invalid ? " " + uid + "-name_parts-error" : "")} />
+        </label>;
+      })}
       {errorMessage("name_parts")}
-      <label className={styles.field}><span>{fieldLabel("phone_raw")}</span>
-        <input type="tel" dir="ltr" autoComplete="off" value={draft.phone_raw ?? ""} onChange={event => editField("phone_raw", event.target.value || null)} />
-      </label>
+      <div className={styles.field}><label htmlFor={uid + "-phone_raw"}>{fieldLabel("phone_raw")}</label>
+        <input id={uid + "-phone_raw"} type="tel" dir="ltr" autoComplete="off" value={draft.phone_raw ?? ""} onChange={event => editField("phone_raw", event.target.value || null)} {...inputProps("phone_raw")} />
+        {errorMessage("phone_raw")}
+      </div>
       {baseline && <div className={styles.field}><span>{t("normalizedPhone")}</span>
-        <bdi className={styles.numeric}>{baseline.phone_normalized ?? t("notRecorded")}</bdi>
+        {baseline.phone_normalized === null ? t("notRecorded") : <bdi dir="ltr" className={styles.numeric}>{baseline.phone_normalized}</bdi>}
       </div>}
     </fieldset>
     <fieldset disabled={disabled} className={styles.fields}>
       <legend>{t("ageEvidence")}</legend>
       <label><input type="radio" name={uid + "-evidence"} checked={mode === "birth"} onChange={() => switchEvidence("birth")} /> {t("birthMode")}</label>
       <label><input type="radio" name={uid + "-evidence"} checked={mode === "declared"} onChange={() => switchEvidence("declared")} /> {t("declaredMode")}</label>
-      {mode === "birth" ? <label className={styles.field}><span>{fieldLabel("date_of_birth")}</span>
-        <input type="date" required value={draft.date_of_birth ?? ""} onChange={event => editField("date_of_birth", event.target.value || null)} {...inputProps("date_of_birth")} />
+      {mode === "birth" ? <div className={styles.field}><label htmlFor={uid + "-date_of_birth"}>{fieldLabel("date_of_birth")}</label>
+        <input id={uid + "-date_of_birth"} type="date" required value={draft.date_of_birth ?? ""} onChange={event => editField("date_of_birth", event.target.value || null)} {...inputProps("date_of_birth", uid + "-date-guidance")} />
+        <p className={styles.muted} id={uid + "-date-guidance"}>{t("dateGuidance")}</p>
         {errorMessage("date_of_birth")}
-      </label> : <>
-        <label className={styles.field}><span>{fieldLabel("declared_age")}</span>
-          <input type="text" inputMode="decimal" dir="ltr" autoComplete="off" required value={draft.declared_age ?? ""} onChange={event => editField("declared_age", event.target.value || null)} {...inputProps("declared_age")} />
+      </div> : <>
+        <div className={styles.field}><label htmlFor={uid + "-declared_age"}>{fieldLabel("declared_age")}</label>
+          <input id={uid + "-declared_age"} type="text" inputMode="decimal" dir="ltr" autoComplete="off" required value={draft.declared_age ?? ""} onChange={event => editField("declared_age", event.target.value || null)} {...inputProps("declared_age", uid + "-age-guidance")} />
+          <p className={styles.muted} id={uid + "-age-guidance"}>{t("ageGuidance")}</p>
           {errorMessage("declared_age")}
-        </label>
-        <label className={styles.field}><span>{fieldLabel("age_reference_date")}</span>
-          <input type="date" required value={draft.age_reference_date ?? ""} onChange={event => editField("age_reference_date", event.target.value || null)} {...inputProps("age_reference_date")} />
+        </div>
+        <div className={styles.field}><label htmlFor={uid + "-age_reference_date"}>{fieldLabel("age_reference_date")}</label>
+          <input id={uid + "-age_reference_date"} type="date" required value={draft.age_reference_date ?? ""} onChange={event => editField("age_reference_date", event.target.value || null)} {...inputProps("age_reference_date", uid + "-date-guidance")} />
+          <p className={styles.muted} id={uid + "-date-guidance"}>{t("dateGuidance")}</p>
           {errorMessage("age_reference_date")}
-        </label>
+        </div>
       </>}
     </fieldset>
     <fieldset disabled={disabled} className={styles.fields}>
       <legend>{t("intake")}</legend>
-      {intakeFields.map(field => <label className={styles.field} key={field}>
-        <span>{fieldLabel(field)}</span>
-        <textarea autoComplete="off" rows={3} value={draft[field] ?? ""} onChange={event => editField(field, event.target.value || null)} />
-      </label>)}
+      {intakeFields.map(field => <div className={styles.field} key={field}>
+        <label htmlFor={uid + "-" + field}>{fieldLabel(field)}</label>
+        <textarea id={uid + "-" + field} dir="auto" autoComplete="off" rows={3} value={draft[field] ?? ""} onChange={event => editField(field, event.target.value || null)} {...inputProps(field)} />
+        {errorMessage(field)}
+      </div>)}
     </fieldset>
     {reviewRequired && baseline && <section className={styles.section}>
       <h3>{t("currentRecord")}</h3>
       <dl className={styles.details}>{fieldNames.filter(field => Object.hasOwn(changes, field)).map(field => <div key={field}>
-        <dt>{fieldLabel(field)}</dt><dd>{Array.isArray(baseline[field]) ? baseline.name_parts.join(" ") : baseline[field] ?? t("notRecorded")}</dd>
+        <dt>{fieldLabel(field)}</dt><dd>{baseline[field] === null ? t("notRecorded") : <bdi dir={field === "phone_raw" || ageFields.some(ageField => ageField === field) ? "ltr" : "auto"}>{Array.isArray(baseline[field]) ? baseline.name_parts.join(" ") : baseline[field]}</bdi>}</dd>
       </div>)}</dl>
       <label><input type="checkbox" checked={confirmed} disabled={disabled} onChange={event => { if (!isLocked()) setConfirmed(event.target.checked); }} /> {t("confirmFresh")}</label>
     </section>}

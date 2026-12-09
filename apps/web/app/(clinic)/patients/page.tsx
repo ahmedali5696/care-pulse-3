@@ -29,12 +29,14 @@ export default function PatientDirectory() {
   const [mounted, setMounted] = useState(false);
   const [filters, setFilters] = useState<Filters>(activeFilters);
   const [query, setQuery] = useState<Query>(activeFilters);
+  const [trail, setTrail] = useState<(string | undefined)[]>([undefined]);
   const [listing, setListing] = useState<Listing | null>(null);
   const [registration, setRegistration] = useState(false);
   const [registered, setRegistered] = useState<ReadPatient | null>(null);
   const registrationHeading = useRef<HTMLElement>(null);
   const registrationButton = useRef<HTMLButtonElement>(null);
   const savedLink = useRef<HTMLAnchorElement>(null);
+  const resultsHeading = useRef<HTMLHeadingElement>(null);
   const current = listing?.query === query ? listing : null;
   const page = current?.page;
   const filtersChanged = filters.name !== query.name || filters.phone !== query.phone || filters.archived !== query.archived;
@@ -43,13 +45,14 @@ export default function PatientDirectory() {
   useEffect(() => {
     if (filtersChanged) return;
     const controller = new AbortController();
-    const readSignal = AbortSignal.any([signal, controller.signal]);
+    const readSignal = AbortSignal.any([signal, controller.signal, AbortSignal.timeout(15_000)]);
     async function load() {
       try {
         const { data: patients } = await request<ApiEnvelope<PatientPage>>(patientListPath(query), { signal: readSignal });
-        if (!readSignal.aborted) setListing({ query, page: patients });
+        readSignal.throwIfAborted();
+        setListing({ query, page: patients });
       } catch (error) {
-        if (!readSignal.aborted) setListing({ query, error: patientListError(error) });
+        if (!signal.aborted && !controller.signal.aborted) setListing({ query, error: patientListError(error) });
       }
     }
     void load();
@@ -65,13 +68,21 @@ export default function PatientDirectory() {
   function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (recovery.isLocked()) return;
+    setTrail([undefined]);
     setQuery({ ...filters });
+  }
+
+  function changePage(cursors: (string | undefined)[]) {
+    if (recovery.isLocked() || filtersChanged || !current) return;
+    setTrail(cursors);
+    setQuery({ ...filters, cursor: cursors.at(-1) });
   }
 
   function registeredPatient(patient: ReadPatient, commandSignal: AbortSignal) {
     if (signal.aborted || commandSignal.aborted) return;
     setRegistered(patient);
     setRegistration(false);
+    setTrail([undefined]);
     setQuery({ ...filters });
   }
 
@@ -80,31 +91,39 @@ export default function PatientDirectory() {
       <div><h1>{t("title")}</h1><p className={styles.intro}>{t("intro")}</p></div>
       {mounted && !registration && <button ref={registrationButton} type="button" className="button-primary" disabled={recovery.locked} onClick={() => { if (!recovery.isLocked()) { setRegistered(null); setRegistration(true); } }}>{t("register")}</button>}
     </header>
-    {registered && <div className={styles.status} role="status">
-      <p>{t("registered", { name: registered.name_parts.join(" ") })}</p>
-      <Link ref={savedLink} href={"/patients/" + registered.id} prefetch={false} aria-disabled={recovery.locked} onNavigate={event => { if (recovery.isLocked()) event.preventDefault(); }}>{t("openPatient")}</Link>
-    </div>}
+    <div className={registered ? styles.status : styles.quietStatus}>
+      <p role="status">{registered ? t.rich("registered", { name: registered.name_parts.join(" "), patient: chunks => <bdi>{chunks}</bdi> }) : ""}</p>
+      {registered && <Link ref={savedLink} href={"/patients/" + registered.id} prefetch={false} aria-disabled={recovery.locked} onNavigate={event => { if (recovery.isLocked()) event.preventDefault(); }}>{t("openPatient")}</Link>}
+    </div>
     {registration && <section ref={registrationHeading} tabIndex={-1} aria-label={t("register")}>
       <PatientForm onSaved={registeredPatient} onCancel={() => { if (!recovery.isLocked()) setRegistration(false); }} />
     </section>}
     {mounted && <form method="post" className={styles.toolbar} onSubmit={search}>
-      <label className={styles.field}><span>{t("searchName")}</span><input type="search" autoComplete="off" value={filters.name} disabled={recovery.locked} onChange={event => { if (!recovery.isLocked()) setFilters({ ...filters, name: event.target.value }); }} /></label>
+      <label className={styles.field}><span>{t("searchName")}</span><input type="search" dir="auto" autoComplete="off" value={filters.name} disabled={recovery.locked} onChange={event => { if (!recovery.isLocked()) setFilters({ ...filters, name: event.target.value }); }} /></label>
       <label className={styles.field}><span>{t("searchPhone")}</span><input type="tel" dir="ltr" autoComplete="off" value={filters.phone} disabled={recovery.locked} onChange={event => { if (!recovery.isLocked()) setFilters({ ...filters, phone: event.target.value }); }} /></label>
       <label className={styles.field}><span>{t("recordStatus")}</span><select value={String(filters.archived)} disabled={recovery.locked} onChange={event => { if (!recovery.isLocked()) setFilters({ ...filters, archived: event.target.value === "true" }); }}><option value="false">{t("active")}</option><option value="true">{t("archived")}</option></select></label>
       <button type="submit" className="button-secondary" disabled={recovery.locked}>{t("search")}</button>
     </form>}
-    <section className={styles.panel} aria-labelledby="patient-results" aria-busy={!current && !filtersChanged}>
-      <h2 id="patient-results">{t("results")}</h2>
-      {filtersChanged ? <p role="status" className={styles.muted}>{t("applyFilters")}</p> : !current
-        ? <p role="status">{t("loading")}</p> : current.error
-        ? <div className={styles.error} role="alert"><p>{t(current.error)}</p><button className="button-secondary" disabled={recovery.locked} onClick={() => { if (!recovery.isLocked()) setQuery({ ...query }); }}>{t("retry")}</button></div> : page && <>
-          <p className={styles.muted} role="status">{t(page.items.length ? "choosePatient" : "empty")}</p>
-          <ul className={styles.list}>{page.items.map(patient => <PatientChoice key={patient.id} patient={patient} />)}</ul>
-          <div className={styles.actions}>
-            {query.cursor && <button className="button-secondary" disabled={recovery.locked} onClick={() => { if (!recovery.isLocked()) setQuery({ ...filters }); }}>{t("firstPage")}</button>}
-            {page.next_cursor && <button className="button-secondary" disabled={recovery.locked} onClick={() => { if (!recovery.isLocked()) setQuery({ ...filters, cursor: page.next_cursor! }); }}>{t("nextPage")}</button>}
-          </div>
-        </>}
+    <section className={styles.panel} aria-labelledby="patient-results">
+      <h2 id="patient-results" ref={resultsHeading} tabIndex={-1}>{t("results")}</h2>
+      <p role="status" className={!filtersChanged && current?.error ? styles.error : styles.muted}>
+        {!filtersChanged && !!page?.items.length && <>{t("pageCount", { count: page.items.length })} </>}
+        {t(filtersChanged ? "applyFilters" : !current ? "loading" : current.error ?? (page?.items.length ? "choosePatient" : "empty"))}
+      </p>
+      {!filtersChanged && current?.error && <div><button className="button-secondary" disabled={recovery.locked} onClick={() => {
+        if (recovery.isLocked()) return;
+        resultsHeading.current?.focus();
+        setQuery({ ...query });
+      }}>{t("retry")}</button></div>}
+      <div className={styles.actions}>
+        <button type="button" className="button-secondary" aria-disabled={recovery.locked || filtersChanged || !current || trail.length === 1} onClick={() => {
+          if (trail.length > 1) changePage(trail.slice(0, -1));
+        }}>{t("previousPage")}</button>
+        <button type="button" className="button-secondary" aria-disabled={recovery.locked || filtersChanged || !page?.next_cursor} onClick={() => {
+          if (page?.next_cursor) changePage([...trail, page.next_cursor]);
+        }}>{t("nextPage")}</button>
+      </div>
+      {!filtersChanged && page && <ul className={styles.list}>{page.items.map(patient => <PatientChoice key={patient.id} patient={patient} />)}</ul>}
     </section>
   </div>;
 }

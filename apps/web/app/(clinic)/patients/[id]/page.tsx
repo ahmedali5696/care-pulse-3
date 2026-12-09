@@ -27,19 +27,20 @@ function usePatient(id: string) {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
-    const signal = AbortSignal.any(commandSignal ? [controller.signal, sessionSignal, commandSignal] : [controller.signal, sessionSignal]);
+    const signal = AbortSignal.any(commandSignal ? [controller.signal, sessionSignal, commandSignal] : [controller.signal, sessionSignal, AbortSignal.timeout(15_000)]);
+    if (!commandSignal) setPhase("loading");
     try {
       if (!UUID.test(id)) throw new ApiError(404, "UNAVAILABLE");
       const { data: fresh } = await protectedRequest<ApiEnvelope<ReadPatient>>(`/api/patients/${id}`, { signal });
       if (fresh.id.toLowerCase() !== id.toLowerCase()) throw new ApiError(404, "UNAVAILABLE");
-      if (signal.aborted) return null;
+      signal.throwIfAborted();
       if (!commandSignal && !isLocked()) {
         setPatient(fresh);
         setPhase("ready");
       }
       return fresh;
     } catch (error) {
-      if (!signal.aborted && !commandSignal && !isLocked()) {
+      if (!controller.signal.aborted && !sessionSignal.aborted && !commandSignal && !isLocked()) {
         if (error instanceof ApiError && [401, 403, 404].includes(error.status)) setPatient(null);
         setPhase("unavailable");
       }
@@ -75,12 +76,12 @@ function PatientIdentity({ patient }: { patient: ReadPatient }) {
       <span className={styles.status}>{t(patient.archived ? "archived" : "active")}</span>
     </div>
     <dl className={styles.details}>
-      <div className={styles.full}><dt>{t("id")}</dt><dd className={styles.numeric}><bdi>{patient.id}</bdi></dd></div>
-      <div><dt>{t("phoneRaw")}</dt><dd className={styles.numeric}><bdi>{patient.phone_raw ?? t("notRecorded")}</bdi></dd></div>
-      <div><dt>{t("phoneNormalized")}</dt><dd className={styles.numeric}><bdi>{patient.phone_normalized ?? t("notRecorded")}</bdi></dd></div>
+      <div className={styles.full}><dt>{t("id")}</dt><dd className={styles.numeric}><bdi dir="ltr">{patient.id}</bdi></dd></div>
+      <div><dt>{t("phoneRaw")}</dt><dd className={styles.numeric}>{patient.phone_raw === null ? t("notRecorded") : <bdi dir="ltr">{patient.phone_raw}</bdi>}</dd></div>
+      <div><dt>{t("phoneNormalized")}</dt><dd className={styles.numeric}>{patient.phone_normalized === null ? t("notRecorded") : <bdi dir="ltr">{patient.phone_normalized}</bdi>}</dd></div>
       <div><dt>{t("dateOfBirth")}</dt><dd>{patient.date_of_birth ? <time dateTime={patient.date_of_birth}>{formatCairoDate(patient.date_of_birth, locale)}</time> : t("notRecorded")}</dd></div>
       {patient.date_of_birth === null && <>
-        <div><dt>{t("declaredAge")}</dt><dd className={styles.numeric}><bdi>{patient.declared_age ?? t("notRecorded")}</bdi></dd></div>
+        <div><dt>{t("declaredAge")}</dt><dd className={styles.numeric}>{patient.declared_age === null ? t("notRecorded") : <bdi dir="ltr">{patient.declared_age}</bdi>}</dd></div>
         <div><dt>{t("ageReferenceDate")}</dt><dd>{patient.age_reference_date ? <time dateTime={patient.age_reference_date}>{formatCairoDate(patient.age_reference_date, locale)}</time> : t("notRecorded")}</dd></div>
       </>}
     </dl>
@@ -103,15 +104,17 @@ function PatientDetail({ id }: { id: string }) {
   const t = useTranslations("patientDetail");
   const { session, recovery } = useProtectedSession();
   const { patient, phase, refreshPatient, acceptSavedPatient } = usePatient(id);
+  const heading = useRef<HTMLHeadingElement>(null);
   return <div className={styles.page}>
     <header className={styles.heading}>
-      <div><h1>{t("title")}</h1><p className={styles.intro}>{t("intro")}</p></div>
+      <div><h1 ref={heading} tabIndex={-1}>{t("title")}</h1><p className={styles.intro}>{t("intro")}</p></div>
       <Link href="/patients" prefetch={false} className="button-secondary" aria-disabled={recovery.locked} onNavigate={event => { if (recovery.isLocked()) event.preventDefault(); }}>{t("back")}</Link>
     </header>
-    {phase === "loading" && <p role="status" className={styles.status}>{t("loading")}</p>}
-    {phase === "unavailable" && <div className={styles.error} role="alert">
-      <p>{t("unavailable")}</p>
-      <button type="button" className="button-secondary" disabled={recovery.locked} onClick={() => { if (!recovery.isLocked()) void refreshPatient(); }}>{t("retry")}</button>
+    <p role="status" className={phase === "loading" ? styles.status : phase === "unavailable" ? styles.error : styles.quietStatus}>
+      {phase === "loading" ? t("loading") : phase === "unavailable" ? t("unavailable") : ""}
+    </p>
+    {phase === "unavailable" && <div>
+      <button type="button" className="button-secondary" disabled={recovery.locked} onClick={() => { if (!recovery.isLocked()) { heading.current?.focus(); void refreshPatient(); } }}>{t("retry")}</button>
     </div>}
     {patient && <div hidden={phase !== "ready"}>
       <div className={styles.page}>

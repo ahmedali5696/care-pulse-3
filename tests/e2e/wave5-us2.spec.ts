@@ -123,7 +123,7 @@ async function registrationForm(page: Page, name: string, evidence: "declared" |
   await form.getByLabel("First name", { exact: true }).fill(first);
   await form.getByLabel("Second name", { exact: true }).fill(second);
   await form.getByLabel("Third name", { exact: true }).fill(third);
-  await form.getByLabel("Entered phone", { exact: true }).fill(sharedPhone);
+  await form.getByLabel("Entered phone (optional)", { exact: true }).fill(sharedPhone);
   if (evidence === "declared") {
     await form.getByLabel("Use declared age").check();
     await form.getByLabel("Declared age (years)").fill("31");
@@ -136,6 +136,24 @@ async function registrationForm(page: Page, name: string, evidence: "declared" |
 
 async function registerPatient(page: Page, name: string, evidence: "declared" | "birth") {
   const form = await registrationForm(page, name, evidence);
+  const firstField = form.getByLabel("First name", { exact: true });
+  await firstField.fill("");
+  await form.getByRole("button", { name: "Register patient", exact: true }).click();
+  await expect(firstField).toBeFocused();
+  await expect(firstField).toHaveAttribute("aria-invalid", "true");
+  await expect(firstField).toHaveAccessibleDescription(/Complete this required field/);
+  await firstField.fill(name.split(" ")[0]);
+  const phoneField = form.getByLabel("Entered phone (optional)", { exact: true });
+  await expect(phoneField).not.toHaveAttribute("required", "");
+  await expect(phoneField).toHaveAttribute("dir", "ltr");
+  if (evidence === "birth") {
+    const birth = form.getByLabel("Date of birth", { exact: true });
+    await birth.fill("2999-01-01");
+    await form.getByRole("button", { name: "Register patient", exact: true }).click();
+    await expect(birth).toBeFocused();
+    await expect(birth).toHaveAccessibleDescription(/Enter a date that is not in the future/);
+    await birth.fill("1990-01-01");
+  }
   const [response] = await Promise.all([
     observeAwait("register-response", () => page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/patients" && reply.request().method() === "POST")),
     form.getByRole("button", { name: "Register patient", exact: true }).click(),
@@ -447,6 +465,85 @@ function choosePatient(page: Page, patient: ReadPatient) {
   return page.getByRole("link", { name: "Open patient " + patient.name_parts.join(" ") + ", record " + patient.id, exact: true });
 }
 
+function patientMessages(locale: "en" | "ar") {
+  return JSON.parse(readFileSync(resolve(repository, "apps/web/i18n/messages", locale + ".json"), "utf8")) as Record<"patientRegistry" | "patientHistory" | "patientForm" | "patientLifecycle", Record<string, string>>;
+}
+
+async function switchPatientLocale(page: Page, locale: "en" | "ar") {
+  if (await page.locator("html").getAttribute("lang") !== locale) {
+    await page.locator(`.locale-switcher button[lang="${locale}"]`).click();
+  }
+  await expect(page.locator("html")).toHaveAttribute("lang", locale);
+  await expect(page.locator(".locale-switcher")).toHaveAttribute("aria-busy", "false");
+}
+
+async function registryPaginationProof(page: Page) {
+  const name = "Synthetic Paging";
+  for (let index = 0; index < 26; index++) {
+    await request<ReadPatient>(page, "/api/patients", "POST", {
+      name_parts: ["Synthetic", "Paging", String(index)], date_of_birth: "1990-01-01",
+    }, 201);
+  }
+  await page.goto("/patients");
+  for (const locale of ["en", "ar"] as const) {
+    await switchPatientLocale(page, locale);
+    await page.goto("/patients");
+    const labels = patientMessages(locale).patientRegistry;
+    const region = page.getByRole("region", { name: labels.results, exact: true });
+    const rows = region.getByRole("listitem");
+    const status = region.getByRole("status");
+    const previous = region.getByRole("button", { name: labels.previousPage, exact: true });
+    const next = region.getByRole("button", { name: labels.nextPage, exact: true });
+    const pageCount = (count: number) => labels.pageCount.replace("{count, number}", new Intl.NumberFormat(locale).format(count));
+    await expect(status).toContainText(labels.choosePatient);
+    await page.getByLabel(labels.searchName, { exact: true }).fill(name);
+    const pageRead = (url: URL) => url.pathname === "/api/patients" && url.searchParams.get("name") === name;
+    await page.route(pageRead, route => route.abort(), { times: 1 });
+    await page.getByRole("button", { name: labels.search, exact: true }).click();
+    await expect(status).toHaveText(labels.unavailable);
+    const retry = region.getByRole("button", { name: labels.retry, exact: true });
+    await retry.focus();
+    await page.keyboard.press("Enter");
+    await expect(region.getByRole("heading", { name: labels.results, exact: true })).toBeFocused();
+    await expect(rows).toHaveCount(25);
+    await expect(status).toContainText(labels.choosePatient);
+    await expect(status).toContainText(pageCount(25));
+    const first = await rows.getByRole("link").evaluateAll(links => links.map(link => link.getAttribute("href")));
+    await expect(previous).toBeDisabled();
+    await previous.focus();
+    await page.keyboard.press("Tab");
+    await expect(next).toBeFocused();
+    let release!: () => void;
+    const loadingGate = new Promise<void>(resolve => { release = resolve; });
+    await page.route(url => pageRead(url) && url.searchParams.has("cursor"), async route => {
+      await loadingGate;
+      await route.continue();
+    }, { times: 1 });
+    try {
+      await page.keyboard.press("Enter");
+      await expect(status).toHaveText(labels.loading);
+      await expect(next).toBeFocused();
+      await expect(next).toBeDisabled();
+    } finally { release(); }
+    await expect(rows).toHaveCount(1);
+    await expect(status).toContainText(pageCount(1));
+    await expect(next).toBeFocused();
+    await expect(next).toBeDisabled();
+    expect(first).not.toContain(await rows.getByRole("link").getAttribute("href"));
+    await page.keyboard.press("Tab");
+    await expect(rows.getByRole("link")).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(next).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(previous).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(rows).toHaveCount(25);
+    await expect(previous).toBeFocused();
+    expect(await rows.getByRole("link").evaluateAll(links => links.map(link => link.getAttribute("href")))).toEqual(first);
+  }
+  await switchPatientLocale(page, "en");
+}
+
 async function saveEdit(page: Page, id: string, status: number) {
   const [response] = await Promise.all([
     observeAwait("edit-response", () => page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/patients/" + id && reply.request().method() === "PATCH")),
@@ -655,6 +752,18 @@ async function transition(page: Page, patientId: string, archived: boolean) {
   await expect(page.getByText("Patient status updated.", { exact: true })).toBeVisible();
 }
 
+async function archiveReasonProof(page: Page, patient: ReadPatient) {
+  const lifecycle = page.getByRole("region", { name: "Patient lifecycle", exact: true });
+  await expect(lifecycle.locator('bdi[dir="ltr"]')).toHaveText(patient.id);
+  const reason = lifecycle.getByLabel("Reason", { exact: true });
+  await expect(reason).toHaveAttribute("dir", "auto");
+  await reason.fill("   ");
+  await lifecycle.getByRole("button", { name: "Archive patient", exact: true }).click();
+  await expect(reason).toBeFocused();
+  await expect(reason).toHaveAttribute("aria-invalid", "true");
+  await expect(reason).toHaveAccessibleDescription(/Enter a valid, nonblank reason/);
+}
+
 async function lostLifecycle(page: Page, patientId: string, archived: boolean) {
   const path = "/api/patients/" + patientId;
   await page.getByLabel("Reason", { exact: true }).fill("Synthetic T029 lifecycle recovery");
@@ -684,10 +793,12 @@ async function historyProof(page: Page, patientId: string, history: { appointmen
   assertNoNarrative(list);
   expect(list.data.items.map(entry => [entry.id, entry.status])).toEqual([[history.appointmentId, "In Examination"]]);
   expect(list.data.items[0].patient_name).toBe(patientEnvelope.data.name_parts.join(" "));
+  const open = page.getByRole("button", { name: new RegExp("^Open appointment .*" + history.appointmentId + "$") });
+  await open.focus();
   const [detailReply, visitReply] = await Promise.all([
     observeAwait("history-appointment-response", () => page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/appointments/" + history.appointmentId)),
     observeAwait("history-visit-response", () => page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/visits/" + history.visitId)),
-    page.getByRole("button", { name: "Open appointment", exact: true }).click(),
+    page.keyboard.press("Enter"),
   ]);
   expect(detailReply.status()).toBe(200);
   expect(visitReply.status()).toBe(200);
@@ -703,12 +814,44 @@ async function historyProof(page: Page, patientId: string, history: { appointmen
   await expect(page.getByText("Verified linked visit ID:", { exact: false })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Recorded changes" })).toBeVisible();
   await expect(page.getByText(narrative, { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Appointment details", exact: true })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Refresh details", exact: true })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Close details and return to appointment", exact: true })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(open).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Appointment details", exact: true })).toHaveCount(0);
   return detail.data.history;
+}
+
+async function arabicHistoryFocus(page: Page, appointmentId: string) {
+  await switchPatientLocale(page, "ar");
+  const labels = patientMessages("ar").patientHistory;
+  const row = page.getByRole("button", { name: new RegExp("^" + labels.openDetail + " .*" + appointmentId + "$") });
+  await row.focus();
+  await page.keyboard.press("Enter");
+  const detail = page.getByRole("region", { name: labels.appointmentDetail, exact: true });
+  await expect(detail.getByRole("heading", { name: labels.appointmentDetail, exact: true })).toBeFocused();
+  await expect(detail.getByRole("heading", { name: labels.changes, exact: true })).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(detail.getByRole("button", { name: labels.refreshDetail, exact: true })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(detail.getByRole("button", { name: labels.closeDetail, exact: true })).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(detail.getByRole("button", { name: labels.refreshDetail, exact: true })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await expect(row).toBeFocused();
+  await expect(detail).toHaveCount(0);
+  await switchPatientLocale(page, "en");
 }
 
 async function lifecycleProof(owner: Page, reception: Page, patient: ReadPatient, staffId: string, password: string) {
   const history = await seedHistory(owner, patient.id);
   const before = await historyProof(reception, patient.id, history);
+  await arabicHistoryFocus(reception, history.appointmentId);
+  await archiveReasonProof(owner, patient);
   await lostLifecycle(owner, patient.id, true);
   await reception.goto("/patients");
   expect((await familySearch(reception)).map(record => record.id)).not.toContain(patient.id);
@@ -777,6 +920,7 @@ test("family registry preserves distinct identity, revision intent and role-safe
     await observeAwait("receptionist-second-patient", () => reception.goto("/patients/" + second.id));
     await expect(reception.getByRole("heading", { name: secondName, exact: true })).toBeVisible();
     await expect(reception.getByText("No appointments are recorded for this patient.", { exact: true })).toBeVisible();
+    await observeAwait("registry-cursor-keyboard-retry", () => registryPaginationProof(owner));
     await observeAwait("replacement-before-registration", () => replacementBeforeRegistration(owner, password));
     await observeAwait("late-registration-replacement", () => lateRegistrationAfterReplacement(owner, password));
     await observeAwait("full-document-exit", () => fullDocumentExitClearsRegistration(owner));
