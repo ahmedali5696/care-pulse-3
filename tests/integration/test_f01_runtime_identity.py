@@ -1690,18 +1690,23 @@ def test_f7_context_cannot_cross_backend_transaction_or_replay(f7_appointments):
     clinic, (first, _, _) = f7_appointments
     identity = _f7_identity(clinic.owner)
     with registered_test_request(clinic, identity, b""):
-        with bound_transaction(clinic.runtime, identity) as connection:
-            pid = connection.scalar(text("SELECT pg_backend_pid()"))
-            assert _f7_names(connection, [first[0]]) == [first[:2]]
-            with clinic.runtime.begin() as other:
-                assert other.scalar(text("SELECT pg_backend_pid()")) != pid
-                _spoof_gucs(other, clinic)
-                _f7_denied(other, [])
-                _f7_denied(other, [first[0]])
-        with clinic.runtime.begin() as connection:
-            assert connection.scalar(text("SELECT pg_backend_pid()")) == pid
-            _f7_denied(connection, [])
-            _f7_denied(connection, [first[0]])
+        # Retain the physical connection; pool checkout order is not guaranteed.
+        with clinic.runtime.connect() as connection:
+            with connection.begin():
+                pid, xid = _transaction_id(connection)
+                _bind(clinic, current_request.get().request_id, pid, xid)
+                connection.execute(text("SELECT public.f01_activate()"))
+                assert _f7_names(connection, [first[0]]) == [first[:2]]
+                with clinic.runtime.begin() as other:
+                    assert other.scalar(text("SELECT pg_backend_pid()")) != pid
+                    _spoof_gucs(other, clinic)
+                    _f7_denied(other, [])
+                    _f7_denied(other, [first[0]])
+            with connection.begin():
+                new_pid, new_xid = _transaction_id(connection)
+                assert new_pid == pid and new_xid != xid
+                _f7_denied(connection, [])
+                _f7_denied(connection, [first[0]])
         with pytest.raises(ContractError), bound_transaction(clinic.runtime, identity):
             pytest.fail("Consumed collection authority activated again")
 
