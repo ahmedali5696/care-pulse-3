@@ -5,6 +5,7 @@ import hashlib
 import json
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from unittest.mock import Mock
 from urllib.parse import urlencode
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -12,7 +13,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from carepulse.appointments.book import validate_booking_date
 from carepulse.appointments.booking_contracts import AppointmentQuery, BookAppointment
-from carepulse.appointments.queries import _projection
+from carepulse.appointments.queries import _collection_projections, _projection
 from carepulse.appointments.routes import router as appointment_router
 from carepulse.identity.contracts import (
     ContractError,
@@ -295,3 +296,24 @@ def test_operational_projection_excludes_clinical_visit_content_and_preserves_pe
     assert projection["number"] == 8
     assert set(projection) == set(row) - {"current_number"} | {"number"}
     assert "visit" not in projection and "diagnosis" not in projection
+
+
+@pytest.mark.parametrize(
+    "invalid", ["missing", "foreign", "duplicate", "null", "nonstring", "blank"]
+)
+def test_collection_projection_rejects_incomplete_or_invalid_name_mapping(invalid):
+    first, second, foreign = uuid4(), uuid4(), uuid4()
+    good_name = "Synthetic Patient Name"
+    names = {
+        "missing": [(first, good_name)],
+        "foreign": [(first, good_name), (foreign, good_name)],
+        "duplicate": [(first, good_name), (second, good_name), (second, good_name)],
+        "null": [(first, good_name), (second, None)],
+        "nonstring": [(first, good_name), (second, 123)],
+        "blank": [(first, good_name), (second, " ")],
+    }
+    connection = Mock()
+    connection.execute.return_value.all.return_value = names[invalid]
+    with pytest.raises(ContractError) as unavailable:
+        _collection_projections(connection, [{"id": first}, {"id": second}])
+    assert unavailable.value.status_code == 503

@@ -1,8 +1,10 @@
 """F-01 adversarial evidence using real service logins in disposable CI."""
 
 import json
+import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import UTC, datetime
 from hashlib import sha256
 from hmac import new
 from pathlib import Path
@@ -14,6 +16,7 @@ from uuid import UUID, uuid4
 import pytest
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from carepulse.db import transaction
 from carepulse.identity.authorization import protected_transaction
 from carepulse.identity.contracts import ContractError
 from carepulse.identity.receipts import (
@@ -34,10 +37,18 @@ from runtime_identity_fixture import (
 )
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, OperationalError
-from test_appointment_persistence import _patient
+from test_appointment_persistence import (
+    _activate_clinic,
+    _api_actor,
+    _patient,
+    _persist_with_status,
+)
+from test_appointment_persistence import appointment_api as appointment_api  # noqa: PLC0414
+from test_appointment_persistence import appointment_storage as appointment_storage  # noqa: PLC0414
 from test_patients import patient_backend as patient_backend  # noqa: PLC0414
 from test_request_boundary import _signed
 from test_request_boundary import boundary_data as boundary_data  # noqa: PLC0414
+from test_visit_persistence import _receptionist
 
 
 def _register(connection, envelope, body, headers):
@@ -1465,3 +1476,611 @@ def test_cleanup_retains_unknown_transaction_and_nonce_tombstones(boundary_data)
                 text("DELETE FROM f01_private.requests WHERE id=:id"),
                 {"id": unknown_id},
             )
+
+
+_F7_SIGNATURE = "public.f01_appointment_collection_patient_names(uuid[])"
+_F7_QUERY = text(
+    "SELECT * FROM public.f01_appointment_collection_patient_names(CAST(:ids AS uuid[]))"
+)
+_F7_SCOPE = {
+    "method": "GET",
+    "path": "/v1/appointments",
+    "purpose": "APPOINTMENT_BOOKING",
+}
+
+
+def _f7_names(connection, ids):
+    rows = connection.execute(_F7_QUERY, {"ids": ids})
+    assert tuple(rows.keys()) == ("appointment_id", "patient_name")
+    return rows.all()
+
+
+def _f7_denied(connection, ids):
+    returned_rows = []
+    with pytest.raises(DBAPIError) as denied, connection.begin_nested():
+        # Fetch the entire set at the database boundary, including mixed batches.
+        rows = connection.execute(_F7_QUERY, {"ids": ids})
+        assert tuple(rows.keys()) == ("appointment_id", "patient_name")
+        returned_rows.extend(rows)
+    assert returned_rows == []
+    error = denied.value.orig
+    assert error.sqlstate == "42501"
+    assert error.diag.message_primary == "Appointment collection patient names denied"
+    assert error.diag.message_detail is None
+    assert error.diag.message_hint is None
+
+
+@pytest.fixture
+def f7_appointments(appointment_storage, appointment_api):
+    runtime, _, tenants, doctors = appointment_storage
+    appointments = []
+    for tenant, doctor, labels in zip(
+        tenants, doctors, (("First", "Second"), ("Foreign",)), strict=True
+    ):
+        with transaction(runtime, tenant) as connection:
+            for label in labels:
+                patient = uuid4()
+                names = ["Synthetic", label, "Patient"]
+                connection.execute(
+                    text("""
+                        INSERT INTO public.patients
+                            (id, organization_id, name_parts, date_of_birth)
+                        VALUES (:id, :tenant, :names, DATE '2001-01-01')
+                    """),
+                    {"id": patient, "tenant": tenant, "names": names},
+                )
+                saved = _persist_with_status(
+                    connection,
+                    tenant,
+                    patient,
+                    doctor,
+                    "In Examination" if label == "Second" else "Booked",
+                )
+                appointments.append((UUID(saved["id"]), " ".join(names), patient))
+    return appointment_api, appointments
+
+
+def test_f7_execute_privilege_is_restricted_to_actual_api_login(role_engine):
+    for role in (
+        "carepulse_api",
+        "carepulse_web",
+        "carepulse_worker",
+        "carepulse_gate",
+        "carepulse_auth",
+        "carepulse_operator",
+        "carepulse_sender",
+        "carepulse_migration",
+    ):
+        engine = role_engine(role)
+        try:
+            with engine.begin() as connection:
+                assert connection.execute(
+                    text("SELECT session_user,current_user")
+                ).one() == (role, role)
+                assert connection.scalar(
+                    text(
+                        "SELECT has_function_privilege(session_user,:signature,'EXECUTE')"
+                    ),
+                    {"signature": _F7_SIGNATURE},
+                ) is (role in ("carepulse_api", "carepulse_migration"))
+                if role in ("carepulse_api", "carepulse_migration"):
+                    _f7_denied(connection, [])
+                else:
+                    with pytest.raises(DBAPIError) as denied, connection.begin_nested():
+                        _f7_names(connection, [])
+                    assert denied.value.orig.sqlstate == "42501"
+        finally:
+            engine.dispose()
+    legacy = role_engine("carepulse_runtime")
+    try:
+        with pytest.raises(OperationalError):
+            legacy.connect()
+    finally:
+        legacy.dispose()
+
+
+@pytest.mark.parametrize("actor_kind", ["owner", "receptionist", "manager"])
+def test_f7_exact_collection_context_permits_only_names(f7_appointments, actor_kind):
+    clinic, (first, second, _) = f7_appointments
+    actor = clinic.owner
+    if actor_kind != "owner":
+        staff = _receptionist(clinic.migration, clinic.tenant)
+        if actor_kind == "manager":
+            with clinic.migration.begin() as connection:
+                connection.execute(
+                    text("""
+                        UPDATE public.staff_accounts SET operational_manager=true,
+                            security_revision=security_revision+1 WHERE id=:id
+                    """),
+                    {"id": staff},
+                )
+        actor = _api_actor(clinic, clinic.tenant, staff)
+    with signed_test_transaction(clinic, actor, **_F7_SCOPE) as (connection, live):
+        assert connection.scalar(text("SELECT session_user")) == "carepulse_api"
+        assert live.operational_manager is (actor_kind == "manager")
+        assert connection.scalar(text("SELECT count(*) FROM public.f01_context()")) == 1
+        assert set(_f7_names(connection, [first[0], second[0]])) == {
+            first[:2],
+            second[:2],
+        }
+        assert (
+            connection.execute(text("SELECT id,name_parts FROM public.patients")).all()
+            == []
+        )
+        assert connection.execute(text("SELECT id FROM public.visits")).all() == []
+        assert _f7_names(connection, []) == []
+
+
+def test_f7_complete_tenant_batch_and_raw_id_bound(f7_appointments):
+    clinic, (first, second, foreign) = f7_appointments
+    missing = uuid4()
+    with signed_test_transaction(clinic, clinic.owner, **_F7_SCOPE) as (connection, _):
+        assert set(_f7_names(connection, [second[0], first[0], second[0]])) == {
+            first[:2],
+            second[:2],
+        }
+        assert _f7_names(connection, [first[0]] * 100) == [first[:2]]
+        for invalid in (missing, foreign[0]):
+            for ids in (
+                [invalid],
+                [invalid, first[0]],
+                [first[0], invalid, second[0]],
+                [first[0], second[0], invalid],
+            ):
+                _f7_denied(connection, ids)
+        for ids in (
+            None,
+            [None],
+            [first[0], None],
+            [[first[0], second[0]]],
+            [first[0]] * 101,
+        ):
+            _f7_denied(connection, ids)
+        _spoof_gucs(connection, clinic)
+        connection.execute(
+            text("SELECT set_config('app.organization_id', :tenant, true)"),
+            {"tenant": str(clinic.other)},
+        )
+        _f7_denied(connection, [foreign[0]])
+        assert _f7_names(connection, [first[0]]) == [first[:2]]
+    with signed_test_transaction(clinic, clinic.actors[clinic.other], **_F7_SCOPE) as (
+        connection,
+        _,
+    ):
+        assert _f7_names(connection, [foreign[0]]) == [foreign[:2]]
+        _f7_denied(connection, [foreign[0], first[0]])
+
+
+@pytest.mark.parametrize("scope", ["patient_registry", "detail", "booking"])
+def test_f7_other_valid_signed_contexts_deny_even_empty(f7_appointments, scope):
+    clinic, (first, second, _) = f7_appointments
+    scopes = {
+        "patient_registry": {
+            "method": "GET",
+            "path": "/v1/patients",
+            "purpose": "PATIENT_REGISTRY",
+        },
+        "detail": {**_F7_SCOPE, "path": f"/v1/appointments/{first[0]}"},
+        "booking": {
+            **_F7_SCOPE,
+            "method": "POST",
+            "body": {"patient_id": str(first[2])},
+            "key": str(uuid4()),
+        },
+    }
+    with signed_test_transaction(clinic, clinic.owner, **scopes[scope]) as (
+        connection,
+        _,
+    ):
+        assert connection.scalar(text("SELECT count(*) FROM public.f01_context()")) == 1
+        _f7_denied(connection, [])
+        _f7_denied(connection, [first[0]])
+        visible = connection.scalars(text("SELECT id FROM public.patients")).all()
+        assert (
+            set(visible)
+            == {
+                "patient_registry": {first[2], second[2]},
+                "detail": set(),
+                "booking": {first[2]},
+            }[scope]
+        )
+
+
+def test_f7_context_cannot_cross_backend_transaction_or_replay(f7_appointments):
+    clinic, (first, _, _) = f7_appointments
+    identity = _f7_identity(clinic.owner)
+    with registered_test_request(clinic, identity, b""):
+        with bound_transaction(clinic.runtime, identity) as connection:
+            pid = connection.scalar(text("SELECT pg_backend_pid()"))
+            assert _f7_names(connection, [first[0]]) == [first[:2]]
+            with clinic.runtime.begin() as other:
+                assert other.scalar(text("SELECT pg_backend_pid()")) != pid
+                _spoof_gucs(other, clinic)
+                _f7_denied(other, [])
+                _f7_denied(other, [first[0]])
+        with clinic.runtime.begin() as connection:
+            assert connection.scalar(text("SELECT pg_backend_pid()")) == pid
+            _f7_denied(connection, [])
+            _f7_denied(connection, [first[0]])
+        with pytest.raises(ContractError), bound_transaction(clinic.runtime, identity):
+            pytest.fail("Consumed collection authority activated again")
+
+
+def test_f7_real_api_login_cannot_shadow_patient_tables(f7_appointments):
+    clinic, (first, _, _) = f7_appointments
+    with signed_test_transaction(clinic, clinic.owner, **_F7_SCOPE) as (connection, _):
+        assert not connection.scalar(
+            text(
+                "SELECT has_database_privilege(session_user,current_database(),'TEMPORARY')"
+            )
+        )
+        for table in ("patients", "appointments"):
+            with pytest.raises(DBAPIError) as denied, connection.begin_nested():
+                connection.execute(text(f"CREATE TEMP TABLE {table} (id uuid)"))
+            assert denied.value.orig.sqlstate == "42501"
+        assert _f7_names(connection, [first[0]]) == [first[:2]]
+
+
+def _f7_identity(actor):
+    return replace(
+        actor,
+        **_F7_SCOPE,
+        nonce=f"synthetic_{uuid4().hex}",
+        timestamp=str(int(datetime.now(UTC).timestamp() * 1000)),
+        body_sha256=sha256(b"").hexdigest(),
+        idempotency_key="",
+    )
+
+
+def test_f7_receipt_recovery_stage_denies_even_empty(f7_appointments):
+    clinic, (first, _, _) = f7_appointments
+    body = json.dumps({"patient_id": str(first[2])}).encode()
+    identity = replace(
+        _f7_identity(clinic.owner),
+        method="POST",
+        body_sha256=sha256(body).hexdigest(),
+        idempotency_key=str(uuid4()),
+    )
+    with registered_test_request(clinic, identity, body):
+        request = current_request.get().request_id
+        with clinic.runtime.connect() as primary:
+            _bind(clinic, request, *_transaction_id(primary))
+            primary.execute(text("SELECT public.f01_activate()"))
+            primary.rollback()
+        with bound_transaction(
+            clinic.runtime, identity, stage="RECEIPT_RECOVERY"
+        ) as connection:
+            assert connection.execute(
+                text("SELECT stage FROM public.f01_context()")
+            ).one() == ("RECEIPT_RECOVERY",)
+            _f7_denied(connection, [])
+            _f7_denied(connection, [first[0]])
+
+
+@pytest.mark.parametrize("withdrawal", ["disabled", "stale", "suspended", "expired"])
+def test_f7_registered_request_cannot_activate_after_live_authority_withdrawal(
+    f7_appointments, withdrawal
+):
+    clinic, (first, _, _) = f7_appointments
+    staff = _receptionist(clinic.migration, clinic.tenant)
+    actor = _api_actor(clinic, clinic.tenant, staff)
+    with signed_test_transaction(clinic, actor, **_F7_SCOPE) as (connection, _):
+        assert _f7_names(connection, [first[0]]) == [first[:2]]
+    identity = _f7_identity(actor)
+    changes = {
+        "disabled": (
+            "UPDATE public.staff_accounts SET enabled=false, security_revision=security_revision+1 WHERE id=:id",
+            staff,
+        ),
+        "stale": (
+            "UPDATE public.staff_accounts SET security_revision=security_revision+1 WHERE id=:id",
+            staff,
+        ),
+        "suspended": (
+            "UPDATE public.organizations SET state='SUSPENDED' WHERE id=:id",
+            clinic.tenant,
+        ),
+        "expired": (
+            'UPDATE public."session" SET "expiresAt"=clock_timestamp()-interval \'1 second\' WHERE id=:id',
+            actor.session_id,
+        ),
+    }
+    statement, identifier = changes[withdrawal]
+    with registered_test_request(clinic, identity, b""):
+        request = current_request.get().request_id
+        with clinic.migration.begin() as migration:
+            assert migration.execute(text(statement), {"id": identifier}).rowcount == 1
+        with clinic.runtime.begin() as connection:
+            _bind(clinic, request, *_transaction_id(connection))
+            with pytest.raises(DBAPIError) as denied, connection.begin_nested():
+                connection.execute(text("SELECT public.f01_activate()"))
+            assert (
+                denied.value.orig.sqlstate
+                == {
+                    "disabled": "42501",
+                    "stale": "28000",
+                    "suspended": "42501",
+                    "expired": "28000",
+                }[withdrawal]
+            )
+            assert (
+                connection.scalar(text("SELECT count(*) FROM public.f01_context()"))
+                == 0
+            )
+            _f7_denied(connection, [])
+            _f7_denied(connection, [first[0]])
+
+
+def test_f7_active_signed_context_expiry_denies_late_names(f7_appointments):
+    clinic, (first, second, _) = f7_appointments
+    with clinic.migration.connect() as observer:
+        now_ms = observer.scalar(
+            text("SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint")
+        )
+    freshness = clinic.config.policy.signed_request_freshness_seconds
+    identity = replace(
+        _f7_identity(clinic.owner), timestamp=str(now_ms - freshness * 1000 + 5000)
+    )
+    with (
+        registered_test_request(clinic, identity, b""),
+        bound_transaction(clinic.runtime, identity) as runtime,
+    ):
+        assert _f7_names(runtime, [first[0]]) == [first[:2]]
+        with clinic.migration.begin() as observer:
+            observer.execute(text("SET LOCAL ROLE carepulse_identity_owner"))
+            horizon = observer.scalar(
+                text("SELECT expires_at FROM f01_private.requests WHERE id=:id"),
+                {"id": current_request.get().request_id},
+            )
+            deadline = monotonic() + 10
+            while not observer.scalar(
+                text("SELECT clock_timestamp()>=:horizon"), {"horizon": horizon}
+            ):
+                assert monotonic() < deadline, "Database did not reach signed expiry"
+                sleep(0.05)
+        assert runtime.scalar(text("SELECT count(*) FROM public.f01_context()")) == 0
+        _f7_denied(runtime, [])
+        _f7_denied(runtime, [first[0]])
+    _assert_f7_expires_during_projection(clinic, [first[0], second[0]])
+
+
+def _assert_f7_expires_during_projection(clinic, ids):
+    waiting = Queue()
+
+    def invoke(identity):
+        with (
+            registered_test_request(clinic, identity, b""),
+            bound_transaction(clinic.runtime, identity) as runtime,
+        ):
+            assert (
+                runtime.scalar(text("SELECT count(*) FROM public.f01_context()")) == 1
+            )
+            waiting.put(
+                (
+                    runtime.scalar(text("SELECT pg_backend_pid()")),
+                    current_request.get().request_id,
+                )
+            )
+            _f7_denied(runtime, ids)
+            assert (
+                runtime.scalar(text("SELECT count(*) FROM public.f01_context()")) == 0
+            )
+
+    # A separate activation avoids retaining the positive read's table locks.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with clinic.migration.begin() as locker:
+            holder = locker.scalar(text("SELECT pg_backend_pid()"))
+            locker.execute(text("LOCK TABLE public.patients IN ACCESS EXCLUSIVE MODE"))
+            now_ms = locker.scalar(
+                text(
+                    "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint"
+                )
+            )
+            freshness = clinic.config.policy.signed_request_freshness_seconds
+            identity = replace(
+                _f7_identity(clinic.owner),
+                timestamp=str(now_ms - freshness * 1000 + 5000),
+            )
+            future = pool.submit(invoke, identity)
+            waiter, request = waiting.get(timeout=5)
+            with clinic.migration.begin() as observer:
+                observer.execute(text("SET LOCAL ROLE carepulse_identity_owner"))
+                horizon = observer.scalar(
+                    text("SELECT expires_at FROM f01_private.requests WHERE id=:id"),
+                    {"id": request},
+                )
+                wait_for_postgres_lock(observer, waiter, holder, timeout=5)
+                projection_blocked = text("""
+                    SELECT :holder = ANY(pg_blocking_pids(:waiter)) AND EXISTS (
+                        SELECT 1 FROM pg_locks WHERE pid=:waiter
+                        AND relation='public.patients'::regclass AND locktype='relation'
+                        AND mode='AccessShareLock' AND NOT granted
+                    )
+                """)
+                pids = {"holder": holder, "waiter": waiter}
+                assert observer.scalar(projection_blocked, pids)
+                # The inner Patient read is reachable only after F7's initial context check.
+                assert observer.scalar(
+                    text("SELECT clock_timestamp()<:horizon"), {"horizon": horizon}
+                )
+                deadline = monotonic() + 10
+                while not observer.scalar(
+                    text("SELECT clock_timestamp()>=:horizon"), {"horizon": horizon}
+                ):
+                    assert monotonic() < deadline, (
+                        "Database did not reach signed expiry"
+                    )
+                    sleep(0.05)
+                assert observer.scalar(projection_blocked, pids)
+                assert not future.done()
+        future.result(timeout=10)
+
+
+def _f7_isolated_appointment(migration):
+    tenant, operator = uuid4(), uuid4()
+    with migration.begin() as connection:
+        connection.execute(
+            text("""
+                INSERT INTO public.operator_identities
+                    (id, credential_digest, issued_by_reference, issued_at)
+                VALUES (:id, :digest, 'synthetic-ci', clock_timestamp())
+            """),
+            {"id": operator, "digest": f"synthetic:{operator}"},
+        )
+        connection.execute(
+            text("""
+                INSERT INTO public.organizations (id, branch, created_by_operator_id)
+                VALUES (:id, 'Synthetic F7 isolated', :operator)
+            """),
+            {"id": tenant, "operator": operator},
+        )
+        doctor = _activate_clinic(connection, tenant, operator)
+    with transaction(migration, tenant) as connection:
+        saved = _persist_with_status(
+            connection, tenant, _patient(connection, tenant), doctor, "Booked"
+        )
+    return tenant, doctor, UUID(saved["id"])
+
+
+def _f7_replace_isolated_context(connection, definition):
+    connection.execute(
+        text("GRANT CREATE ON SCHEMA public TO carepulse_identity_owner")
+    )
+    connection.execute(text("SET LOCAL ROLE carepulse_identity_owner"))
+    connection.exec_driver_sql(definition)
+    connection.execute(text("RESET ROLE"))
+    connection.execute(
+        text("REVOKE CREATE ON SCHEMA public FROM carepulse_identity_owner")
+    )
+
+
+def _assert_f7_malformed_context(migration, api):
+    """Adversarial context cardinality/shape and shadowing, only in disposable fresh DB."""
+    database = migration.url.database
+    assert database == api.url.database
+    assert re.fullmatch(r"carepulse_ci_\d+_\d+_f04_[a-f0-9]{8}", database)
+    tenant, doctor, appointment = _f7_isolated_appointment(migration)
+    with migration.connect() as connection:
+        assert connection.scalar(text("SELECT current_database()")) == database
+        original = connection.scalar(
+            text("SELECT pg_get_functiondef('public.f01_context()'::regprocedure)")
+        )
+    header, marker, _ = original.partition("AS $function$")
+    assert marker
+    # The original private binding uniqueness makes multiple contexts impossible
+    # through the real gate. Inject only its returned shape in this isolated DB.
+    controlled = (
+        header
+        + marker
+        + f"""
+        SELECT CASE WHEN mode='bad_tenant' THEN 'invalid' ELSE '{tenant}' END::text,
+               CASE WHEN mode='bad_staff' THEN NULL ELSE '{doctor}' END::text,
+               CASE WHEN mode='bad_role' OR (mode='mixed' AND n=2)
+                    THEN 'BOOTSTRAP' ELSE 'DOCTOR_OWNER' END::text,
+               'APPOINTMENT_BOOKING'::text, 'GET'::text, '/v1/appointments'::text,
+               CASE WHEN mode='bad_stage' THEN 'RECEIPT_RECOVERY' ELSE 'PRIMARY' END::text,
+               ''::text, 1::bigint,
+               CASE WHEN mode='bad_session' THEN '' ELSE 'synthetic-isolated' END::text,
+               0::bigint, NULL::uuid, NULL::text, NULL::text, NULL::bigint,
+               NULL::text, ''::text, NULL::uuid, NULL::uuid, NULL::uuid,
+               NULL::uuid, NULL::bigint, NULL::boolean
+        FROM (SELECT current_setting('f7_test.context_mode', true) AS mode) m
+        CROSS JOIN LATERAL generate_series(
+            1, CASE WHEN mode IN ('multiple','mixed') THEN 2
+                    WHEN mode='zero' THEN 0 ELSE 1 END
+        ) n
+        WHERE session_user='carepulse_api'
+        $function$
+    """
+    )
+    with api.begin() as connection:
+        assert connection.execute(
+            text("SELECT session_user,current_database()")
+        ).one() == (
+            "carepulse_api",
+            database,
+        )
+        _f7_denied(connection, [])
+        _f7_denied(connection, [appointment])
+    quoted_database = migration.dialect.identifier_preparer.quote(database)
+    with migration.begin() as connection:
+        _f7_replace_isolated_context(connection, controlled)
+        connection.exec_driver_sql(
+            f"GRANT TEMP ON DATABASE {quoted_database} TO carepulse_api"
+        )
+    try:
+        with api.begin() as connection:
+            connection.execute(
+                text("SELECT set_config('f7_test.context_mode','valid',true)")
+            )
+            assert _f7_names(connection, []) == []
+            expected = [(appointment, "Synthetic Appointment Patient")]
+            assert _f7_names(connection, [appointment]) == expected
+            for mode in (
+                "zero",
+                "multiple",
+                "mixed",
+                "bad_tenant",
+                "bad_staff",
+                "bad_role",
+                "bad_stage",
+                "bad_session",
+            ):
+                connection.execute(
+                    text("SELECT set_config('f7_test.context_mode',:mode,true)"),
+                    {"mode": mode},
+                )
+                assert connection.scalar(
+                    text("SELECT count(*) FROM public.f01_context()")
+                ) == (
+                    0 if mode == "zero" else 2 if mode in ("multiple", "mixed") else 1
+                )
+                _f7_denied(connection, [])
+                _f7_denied(connection, [appointment])
+            connection.execute(
+                text("SELECT set_config('f7_test.context_mode','valid',true)")
+            )
+            connection.execute(
+                text(
+                    "CREATE TEMP TABLE appointments (id uuid, organization_id uuid, patient_id uuid) ON COMMIT DROP"
+                )
+            )
+            connection.execute(
+                text(
+                    "CREATE TEMP TABLE patients (id uuid, organization_id uuid, name_parts text[]) ON COMMIT DROP"
+                )
+            )
+            shadow = uuid4()
+            connection.execute(
+                text("INSERT INTO pg_temp.appointments VALUES (:id,:tenant,:shadow)"),
+                {"id": appointment, "tenant": tenant, "shadow": shadow},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO pg_temp.patients VALUES (:shadow,:tenant,ARRAY['Synthetic','Shadow','Name'])"
+                ),
+                {"shadow": shadow, "tenant": tenant},
+            )
+            connection.execute(text("SET LOCAL search_path=pg_temp,public"))
+            assert _f7_names(connection, [appointment]) == expected
+    finally:
+        with migration.begin() as connection:
+            _f7_replace_isolated_context(connection, original)
+            connection.exec_driver_sql(
+                f"REVOKE TEMP ON DATABASE {quoted_database} FROM carepulse_api"
+            )
+            assert (
+                connection.scalar(
+                    text(
+                        "SELECT pg_get_functiondef('public.f01_context()'::regprocedure)"
+                    )
+                )
+                == original
+            )
+    with api.begin() as connection:
+        _f7_denied(connection, [])
+        assert not connection.scalar(
+            text(
+                "SELECT has_database_privilege(session_user,current_database(),'TEMPORARY')"
+            )
+        )

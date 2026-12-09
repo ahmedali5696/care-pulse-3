@@ -977,6 +977,7 @@ def test_fresh_and_failed_following_migration_keep_one_head(
         (scripts / "versions/0083_b26_metrics.py").unlink()
         (scripts / "versions/0084_b27_worker_integrations.py").unlink()
         (scripts / "versions/0085_b27_cleanup_recovery.py").unlink()
+        (scripts / "versions/0087_f7_collection_names.py").unlink()
         (scripts / "versions/0086_b27_preflight_discovery.py").unlink()
         (scripts / "versions/0050_b12_checkin_completeness.py").unlink()
         (scripts / "versions/0049_b12_checkin_provenance.py").unlink()

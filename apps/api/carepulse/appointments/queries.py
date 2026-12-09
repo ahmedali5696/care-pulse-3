@@ -537,6 +537,27 @@ def _after(cursor: str | None, secret: str, scope: bytes) -> UUID | None:
     return UUID(bytes=decoded[:16])
 
 
+def _collection_projections(connection: Connection, rows) -> list[dict]:
+    if not rows:
+        return []
+    ids = [row["id"] for row in rows]
+    names = connection.execute(
+        text(
+            "SELECT appointment_id, patient_name FROM "
+            "public.f01_appointment_collection_patient_names(CAST(:ids AS uuid[]))"
+        ),
+        {"ids": ids},
+    ).all()
+    by_id = dict(names)
+    if (
+        len(names) != len(ids)
+        or by_id.keys() != set(ids)
+        or any(not isinstance(name, str) or not name.strip() for name in by_id.values())
+    ):
+        raise ContractError(503)
+    return [dict(_projection(row), patient_name=by_id[row["id"]]) for row in rows]
+
+
 def list_appointments(
     connection: Connection, actor: AuthorizedStaff, query: AppointmentQuery, secret: str
 ) -> dict:
@@ -574,6 +595,6 @@ def list_appointments(
             last + _cursor_signature(secret, scope, last)
         ).decode()
     return {
-        "items": [_projection(row) for row in selected_rows],
+        "items": _collection_projections(connection, selected_rows),
         "next_cursor": next_cursor,
     }

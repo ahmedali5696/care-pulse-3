@@ -580,6 +580,20 @@ def test_invited_browser_checkin_replay_and_tenant_session_isolation(invited_pat
     assert status == 201, booked
     appointment = booked["data"]
     appointment_id = appointment["id"]
+    assert "patient_name" not in appointment
+    for cookie in (owner, receptionist):
+        status, collection = browser_request(
+            cookie, f"/api/appointments?patient_id={patient_id}"
+        )
+        assert status == 200, collection
+        (item,) = collection["data"]["items"]
+        assert item.pop("patient_name") == " ".join(PATIENT["name_parts"])
+        assert item["id"] == appointment_id
+        assert all(appointment[field] == value for field, value in item.items())
+        assert (
+            browser_request(cookie, f"/api/appointments/{appointment_id}")[1]["data"]
+            == appointment
+        )
     assert (appointment["status"], appointment["number"], booked["revision"]) == (
         "Booked",
         1,

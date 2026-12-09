@@ -11,7 +11,7 @@ from xml.etree import ElementTree
 # Preserve the complete 0ae625c inventory and add cad3d91 Wave 3 coverage.
 REPORT_COUNTS = {
     "ordinary-db-core": {
-        "f01": 68,
+        "f01": 84,
         "d08": 322,
         "w3_receipt_boundary": 4,
         "w3_checkin": 8,
@@ -65,7 +65,7 @@ REPORT_COUNTS = {
         "b06": 61,
         "b07": 71,
         "b08": 34,
-        "b09": 77,
+        "b09": 79,
         "b10": 143,
         "d11": 4,
         "b05-backend": 37,
@@ -121,7 +121,7 @@ TAP_REPORTS = {"web-ingress", "web-adapter", "compat-us1-web", "compat-us1-sourc
 # JUnit case identity hashes from independent collection of the reviewed
 # selectors, with the exact locked pytest 9.1.1.
 EXPECTED_IDENTITY_DIGESTS = {
-    "f01": "7e70af83ee86de29e997a8a1049de46482b2315984c9d78c9dc6b0f687e3ad08",
+    "f01": "439a578405d9ba65a176a2ff332fd0e2685161b1fa7d1df86100ee1c59747e65",
     "d08": "a7b9477b4f6bb81507290169ec7e2618063dff8d3f4d80999f4443151c022ac6",
     "w3_receipt_boundary": "0171f5704c5e9a20f845a87cb45e1ad8eaf9bf31bf359ac59e8443081cb31e55",
     "w3_checkin": "10b214226e9521ae532073188db385528ce75c4ce38b6e4387fe7265a03012c4",
@@ -190,7 +190,7 @@ EXPECTED_IDENTITY_DIGESTS = {
     "b06": "da894800383bf61c614d56f9bc094e0addb63a607d16856085790732646fe02f",
     "b07": "601e8005ea67693babd6c717ee794fa7ca1d2be08ec7ccac58c2e1355127388c",
     "b08": "66d4d3872b465c860267c4d1589374bec7c9c9d4139405317e621dc4953177b9",
-    "b09": "d57fe50b72ad8a821bd27ac041b19873cf70efffea75929440727e3371add2a1",
+    "b09": "fba276f9cc88aecd5b3e61f507e7fb2b2f008898b9710b442f0cd071ea7e23c9",
     "b10": "c6e9770a8b028d00ad0472d651502c5794db422b850350a35ce194488b1ba72a",
     "d11": "c2fb29496fd2619b250027e3d7d613867f5f3c471fc40b50e06df2f59e4c0f0b",
     "b05-backend": "13c9e596ad0bd9cf763421f86d6455b51de39a0cd3e0818f9e0790f8d29098f0",

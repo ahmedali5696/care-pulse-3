@@ -23,7 +23,8 @@ from runtime_identity_fixture import db_proof_headers, signed_test_transaction
 from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError
 from test_appointment_persistence import _patient, _persist_with_status
-from test_patients import create_patient
+from test_patients import create_patient, private_request
+from test_patients import effects as patient_effects
 from test_patients import patient_backend as patient_backend  # noqa: PLC0414
 from test_pricing import _patch, pricing_request
 from test_request_boundary import boundary_data as boundary_data  # noqa: PLC0414
@@ -467,6 +468,8 @@ def test_signed_open_booking_commits_frozen_ledger_and_readback(booking_clinic, 
     )
     assert status == 200 and len(listed["data"]["items"]) == 1
     assert listed["data"]["items"][0]["id"] == saved["id"]
+    assert listed["data"]["items"][0]["patient_name"] == "Synthetic Appointment Patient"
+    assert "patient_name" not in saved
     assert booking_effects(clinic) == (1, 1, 1, 1, 1, 1, 1, 1)
 
 
@@ -575,6 +578,184 @@ def test_signed_appointment_list_keyset_cursor_and_strict_query_boundaries(
     assert booking_effects(clinic) == before
 
 
+def test_collection_current_name_after_rename_and_archive_preserves_booking_receipt(
+    booking_clinic,
+):
+    from test_pricing import _fresh_receptionist_session, _owner_changes_manager
+
+    clinic = booking_clinic
+    patient = create_patient(clinic, name_parts=["Synthetic", "Original", "Patient"])
+    body, key = booking_body(patient["id"]), str(uuid4())
+    status, original = booking_request(clinic, clinic.owner, body=body, key=key)
+    assert status == 201, original
+    appointment = original["data"]
+    patient_path = f"/v1/patients/{patient['id']}"
+    name_parts = ["Synthetic", "  Renamed", "Patient", "علي"]
+    assert (
+        private_request(
+            clinic,
+            clinic.owner,
+            patient_path,
+            method="PATCH",
+            body={"expected_demographic_revision": 0, "name_parts": name_parts},
+        )[0]
+        == 200
+    )
+    assert (
+        private_request(
+            clinic,
+            clinic.owner,
+            patient_path + "/archive",
+            method="POST",
+            body={"reason": "Synthetic archive", "expected_lifecycle_revision": 0},
+        )[0]
+        == 200
+    )
+    before = booking_effects(clinic)
+    query = {"patient_id": patient["id"], "status": "Booked", "lane": "MAIN"}
+    for actor in (clinic.owner, clinic.receptionist):
+        status, collection = booking_request(clinic, actor, method="GET", query=query)
+        assert status == 200, collection
+        (item,) = collection["data"]["items"]
+        assert item.pop("patient_name") == " ".join(name_parts)
+        assert all(appointment[field] == value for field, value in item.items())
+        assert (
+            booking_request(
+                clinic,
+                actor,
+                method="GET",
+                path=f"/v1/appointments/{appointment['id']}",
+            )[1]["data"]
+            == appointment
+        )
+    _owner_changes_manager(clinic, True, 0)
+    manager = _fresh_receptionist_session(clinic, 1)
+    status, collection = booking_request(clinic, manager, method="GET", query=query)
+    assert status == 200 and collection["data"]["items"][0]["patient_name"] == " ".join(
+        name_parts
+    )
+    assert booking_request(clinic, clinic.owner, body=body, key=key) == (201, original)
+    assert booking_request(clinic, clinic.owner, body=body, key=str(uuid4()))[0] == 409
+    assert booking_effects(clinic) == before
+
+
+def test_collection_batches_only_selected_page_and_preserves_cursor(
+    booking_clinic, record_property
+):
+    clinic = booking_clinic
+    expected = {}
+    with clinic.migration.begin() as connection:
+        for _ in range(101):
+            patient = _patient(connection, clinic.tenant)
+            saved = _persist_with_status(
+                connection,
+                clinic.tenant,
+                patient,
+                UUID(clinic.owner.staff_id),
+                "Booked",
+                service_date=SERVICE_DAY,
+            )
+            expected[saved["id"]] = str(patient)
+    ordered = sorted(expected)
+    observed_batches = []
+
+    def observe_projection(_connection, _cursor, statement, params, _context, _many):
+        if "public.f01_appointment_collection_patient_names(" in statement:
+            observed_batches.append([str(identifier) for identifier in params["ids"]])
+
+    before = (booking_effects(clinic), patient_effects(clinic))
+    event.listen(clinic.runtime, "before_cursor_execute", observe_projection)
+    try:
+        query = {
+            "limit": 100,
+            "service_date": SERVICE_DAY.isoformat(),
+            "status": "Booked",
+        }
+        status, first = booking_request(clinic, clinic.owner, method="GET", query=query)
+        assert status == 200, first
+        assert [item["id"] for item in first["data"]["items"]] == ordered[:100]
+        assert observed_batches == [ordered[:100]]
+        assert all(
+            item["patient_name"] == "Synthetic Appointment Patient"
+            and item["patient_id"] == expected[item["id"]]
+            for item in first["data"]["items"]
+        )
+        status, second = booking_request(
+            clinic,
+            clinic.owner,
+            method="GET",
+            query={**query, "cursor": first["data"]["next_cursor"]},
+        )
+        assert status == 200 and second["data"]["next_cursor"] is None
+        assert [item["id"] for item in second["data"]["items"]] == ordered[100:]
+        assert (
+            second["data"]["items"][0]["patient_name"]
+            == "Synthetic Appointment Patient"
+        )
+        assert observed_batches == [ordered[:100], ordered[100:]]
+        status, empty = booking_request(
+            clinic, clinic.owner, method="GET", query={**query, "status": "No-show"}
+        )
+        assert status == 200 and empty["data"] == {"items": [], "next_cursor": None}
+        assert observed_batches == [ordered[:100], ordered[100:]]
+    finally:
+        event.remove(clinic.runtime, "before_cursor_execute", observe_projection)
+    with signed_test_transaction(
+        clinic,
+        clinic.owner,
+        method="GET",
+        path="/v1/appointments",
+        purpose="APPOINTMENT_BOOKING",
+    ) as (connection, _):
+        plan = connection.scalar(
+            text(
+                "EXPLAIN (ANALYZE, FORMAT JSON) SELECT * FROM "
+                "public.f01_appointment_collection_patient_names(CAST(:ids AS uuid[]))"
+            ),
+            {"ids": [UUID(identifier) for identifier in ordered[:100]]},
+        )[0]["Plan"]
+        assert plan["Actual Rows"] == 100 and plan["Actual Loops"] == 1
+        record_property("f7_projection_plan", f"{plan['Node Type']}: 100 rows, 1 loop")
+    # The definer's internal plan is opaque to the outer function scan. Inspect
+    # the same bounded join independently using the actual maintenance owner.
+    with clinic.migration.connect() as connection:
+        join_plan = connection.scalar(
+            text("""EXPLAIN (ANALYZE, FORMAT JSON)
+                SELECT array_agg(a.id ORDER BY a.id),
+                       array_agg(array_to_string(p.name_parts, ' ') ORDER BY a.id)
+                FROM public.appointments a
+                JOIN public.patients p ON p.organization_id = a.organization_id AND p.id = a.patient_id
+                WHERE a.organization_id = :tenant AND p.organization_id = :tenant
+                    AND a.id = ANY(CAST(:ids AS uuid[]))"""),
+            {
+                "tenant": clinic.tenant,
+                "ids": [UUID(identifier) for identifier in ordered[:100]],
+            },
+        )[0]["Plan"]
+    nodes = [join_plan]
+    for node in nodes:
+        nodes.extend(node.get("Plans", []))
+    observed = [
+        {
+            key: node[key]
+            for key in (
+                "Node Type",
+                "Relation Name",
+                "Index Name",
+                "Actual Rows",
+                "Actual Loops",
+            )
+            if key in node
+        }
+        for node in nodes
+    ]
+    assert join_plan["Actual Rows"] == 1
+    assert join_plan["Plans"][0]["Actual Rows"] == 100
+    record_property("f7_equivalent_join_plan", str(observed))
+    print(f"F7 equivalent join EXPLAIN (sanitized): {observed}")
+    assert (booking_effects(clinic), patient_effects(clinic)) == before
+
+
 @pytest.mark.parametrize(
     "existing_status,allowed",
     [
@@ -602,6 +783,16 @@ def test_counted_patient_day_guard_preserves_terminal_old_number(
             existing_status,
             service_date=SERVICE_DAY,
         )
+    status, collection = booking_request(
+        clinic,
+        clinic.owner,
+        method="GET",
+        query={"patient_id": str(patient), "status": existing_status},
+    )
+    assert status == 200, collection
+    assert [
+        (item["id"], item["patient_name"]) for item in collection["data"]["items"]
+    ] == [(previous["id"], "Synthetic Appointment Patient")]
     before = booking_effects(clinic)
     status, result = booking_request(
         clinic, clinic.owner, body=booking_body(patient), key=str(uuid4())

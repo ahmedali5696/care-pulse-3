@@ -13,6 +13,7 @@ from test_database import admin as admin  # noqa: PLC0414
 from test_database import disposable_project as disposable_project  # noqa: PLC0414
 from test_database import empty_database as empty_database  # noqa: PLC0414
 from test_f01_grants_migration import _historic_rows, _snapshot, _upgrade
+from test_f01_runtime_identity import _assert_f7_malformed_context
 from test_followups_races import followup_clinic as followup_clinic  # noqa: PLC0414
 from test_patients import patient_backend as patient_backend  # noqa: PLC0414
 from test_request_boundary import boundary_data as boundary_data  # noqa: PLC0414
@@ -21,7 +22,9 @@ from test_w3_visits import visit_request
 from test_w4_file_migration import _bootstrap_roles
 from test_w4_file_migration import role_engine as role_engine  # noqa: PLC0414
 
-HEAD = "0086_b27_preflight_discovery"
+HEAD = "0087_f7_collection_names"
+PREFLIGHT_HEAD = "0086_b27_preflight_discovery"
+F7_SIGNATURE = "f01_appointment_collection_patient_names(uuid[])"
 METRICS_HEAD = "0083_b26_metrics"
 PUSH_HEAD = "0082_b24_push"
 ARCHIVE_HEAD = "0081_b05_patient_archive"
@@ -251,6 +254,7 @@ def _verify_head_install(connect_as):
         with migration.connect() as connection:
             assert _version(connection) == [HEAD]
             _assert_current_indexes(connection)
+            _assert_f7_catalog(connection)
             assert not any(_retained_rows(connection).values())
             snapshot = _snapshot(connection)
         _upgrade(migration, HEAD)
@@ -273,6 +277,12 @@ def test_current_empty_repeat_upgrade_and_clean_redeploy(
     )
     _bootstrap_roles(admin, empty_database)
     _verify_head_install(role_engine)
+    migration, api = role_engine("carepulse_migration"), role_engine("carepulse_api")
+    try:
+        _assert_f7_malformed_context(migration, api)
+    finally:
+        api.dispose()
+        migration.dispose()
 
 
 def _retained_rows(connection):
@@ -553,7 +563,7 @@ def _assert_worker_successors(migration, scripts, before, retained):
     with migration.connect() as connection:
         assert _snapshot(connection) == recovered
         assert _retained_rows(connection) == retained
-    target = scripts / "versions" / f"{HEAD}.py"
+    target = scripts / "versions" / f"{PREFLIGHT_HEAD}.py"
     original = target.read_text(encoding="utf-8")
     assert original.count(marker) == 1
     target.write_text(
@@ -561,14 +571,14 @@ def _assert_worker_successors(migration, scripts, before, retained):
         encoding="utf-8",
     )
     with pytest.raises(DBAPIError) as rejected:
-        _upgrade(migration, HEAD, scripts)
+        _upgrade(migration, PREFLIGHT_HEAD, scripts)
     assert rejected.value.orig.sqlstate == "22012"
     with migration.connect() as connection:
         assert _snapshot(connection) == recovered
         assert _retained_rows(connection) == retained
-    _upgrade(migration, HEAD)
+    _upgrade(migration, PREFLIGHT_HEAD)
     with migration.connect() as connection:
-        assert _version(connection) == [HEAD]
+        assert _version(connection) == [PREFLIGHT_HEAD]
         assert _retained_rows(connection) == retained
         preflight = _snapshot(connection)
         assert recovered[1:4] == preflight[1:4]
@@ -578,10 +588,132 @@ def _assert_worker_successors(migration, scripts, before, retained):
             "f01_b27_preflight_selections(uuid,uuid,integer)"
         }
         assert all(final[name] == value for name, value in new.items())
-    _upgrade(migration, HEAD)
+    _upgrade(migration, PREFLIGHT_HEAD)
     with migration.connect() as connection:
         assert _snapshot(connection) == preflight
         assert _retained_rows(connection) == retained
+    _assert_f7_successor(migration, scripts, preflight, retained)
+
+
+def _f7_security_catalog(connection):
+    return (
+        connection.execute(
+            text("""
+            SELECT rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb,
+                   rolcanlogin, rolreplication, rolbypassrls, rolconnlimit,
+                   rolvaliduntil, rolconfig
+            FROM pg_roles ORDER BY rolname
+        """)
+        ).all(),
+        connection.execute(
+            text("""
+            SELECT roleid, member, grantor, admin_option, inherit_option, set_option
+            FROM pg_auth_members ORDER BY roleid, member, grantor
+        """)
+        ).all(),
+        connection.execute(
+            text("""
+            SELECT tablename, policyname, permissive, roles::text, cmd, qual, with_check
+            FROM pg_policies WHERE schemaname='f01_private' ORDER BY tablename, policyname
+        """)
+        ).all(),
+    )
+
+
+def _assert_f7_catalog(connection):
+    assert connection.execute(
+        text("""
+        SELECT r.rolname, r.rolsuper, r.rolbypassrls, p.prosecdef,
+               p.proconfig, pg_get_function_result(p.oid)
+        FROM pg_proc p JOIN pg_roles r ON r.oid=p.proowner
+        WHERE p.oid='public.f01_appointment_collection_patient_names(uuid[])'::regprocedure
+    """)
+    ).one() == (
+        "carepulse_migration",
+        False,
+        False,
+        True,
+        ["search_path=pg_catalog, pg_temp"],
+        "TABLE(appointment_id uuid, patient_name text)",
+    )
+    assert connection.execute(
+        text("""
+        SELECT r.rolname, acl.privilege_type, acl.is_grantable
+        FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) acl
+        LEFT JOIN pg_roles r ON r.oid=acl.grantee
+        WHERE p.oid='public.f01_appointment_collection_patient_names(uuid[])'::regprocedure
+        ORDER BY r.rolname
+    """)
+    ).all() == [
+        ("carepulse_api", "EXECUTE", False),
+        ("carepulse_migration", "EXECUTE", False),
+    ]
+    assert connection.scalars(
+        text("""
+        SELECT r.rolname FROM pg_roles r
+        WHERE NOT r.rolsuper AND has_function_privilege(
+            r.oid, 'public.f01_appointment_collection_patient_names(uuid[])', 'EXECUTE'
+        )
+        ORDER BY r.rolname
+    """)
+    ).all() == ["carepulse_api", "carepulse_migration"]
+    assert connection.execute(
+        text("""
+        SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity,
+               has_table_privilege('carepulse_migration', c.oid, 'SELECT'),
+               EXISTS (
+                   SELECT 1 FROM pg_policies p
+                   WHERE p.schemaname='public' AND p.tablename=c.relname
+                   AND 'carepulse_migration' = ANY(p.roles)
+                   AND p.cmd IN ('ALL', 'SELECT') AND p.qual='true'
+               )
+        FROM pg_class c WHERE c.oid IN (
+            'public.appointments'::regclass, 'public.patients'::regclass
+        ) ORDER BY c.relname
+    """)
+    ).all() == [
+        ("appointments", True, True, True, True),
+        ("patients", True, True, True, True),
+    ]
+
+
+def _assert_f7_successor(migration, scripts, before, retained):
+    with migration.connect() as connection:
+        security = _f7_security_catalog(connection)
+    target = scripts / "versions" / f"{HEAD}.py"
+    original = target.read_text(encoding="utf-8")
+    marker = "\ndef downgrade() -> None:"
+    assert original.count(marker) == 1
+    target.write_text(
+        original.replace(marker, '\n    op.execute("SELECT 1 / 0")\n' + marker),
+        encoding="utf-8",
+    )
+    with pytest.raises(DBAPIError) as rejected:
+        _upgrade(migration, HEAD, scripts)
+    assert rejected.value.orig.sqlstate == "22012"
+    with migration.connect() as connection:
+        assert _snapshot(connection) == before
+        assert _retained_rows(connection) == retained
+        assert _f7_security_catalog(connection) == security
+    _upgrade(migration, HEAD)
+    with migration.connect() as connection:
+        assert _version(connection) == [HEAD]
+        assert _retained_rows(connection) == retained
+        assert _f7_security_catalog(connection) == security
+        after = _snapshot(connection)
+        assert after[1:4] == before[1:4]
+        assert after[5:] == before[5:]
+        assert {row[0] for row in after[4]} - {row[0] for row in before[4]} == {
+            F7_SIGNATURE,
+        }
+        assert [row for row in after[4] if row[0] != F7_SIGNATURE] == before[4]
+        _assert_f7_catalog(connection)
+    _upgrade(migration, HEAD)
+    with migration.connect() as connection:
+        assert _snapshot(connection) == after
+        assert _retained_rows(connection) == retained
+        assert _f7_security_catalog(connection) == security
+        _assert_f7_catalog(connection)
 
 
 def _assert_metrics_catalog(before, after):
