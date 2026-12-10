@@ -16,11 +16,12 @@ from carepulse.identity.contracts import ContractError
 from carepulse.identity.signing import canonical_payload, canonical_query
 from carepulse.main import app
 from carepulse.notifications.evidence import append_sensitive_audit
-from carepulse.patients.contracts import INTAKE_FIELDS, ReadPatient
+from carepulse.patients.contracts import INTAKE_FIELDS, ReadPatient, SearchPatients
 from carepulse.patients.lifecycle import (
     lock_patient_for_existing_appointment,
     lock_patient_for_new_appointment,
 )
+from carepulse.patients.queries import search_patients
 from runtime_identity_fixture import db_proof_headers, signed_test_transaction
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -251,6 +252,20 @@ def test_family_pages_cursor_scope_and_independent_age_phone_edit(patient_backen
         found.extend(patient["id"] for patient in page["data"]["items"])
         cursor = page["data"]["next_cursor"]
     assert found == sorted(patient["id"] for patient in family)
+    name_query = {"name": "FAMILY patient", "phone": "01012345678", "limit": 1}
+    status, name_page = private_request(clinic, clinic.owner, query=name_query)
+    assert status == 200
+    name_cursor = name_page["data"]["next_cursor"]
+    assert name_cursor
+    name_found = [name_page["data"]["items"][0]["id"]]
+    while name_cursor:
+        status, name_page = private_request(
+            clinic, clinic.owner, query={**name_query, "cursor": name_cursor}
+        )
+        assert status == 200
+        name_found.extend(patient["id"] for patient in name_page["data"]["items"])
+        name_cursor = name_page["data"]["next_cursor"]
+    assert name_found == found
     cursor = first["data"]["next_cursor"]
     for actor, changed in (
         (clinic.receptionist, query),
@@ -313,6 +328,75 @@ def test_family_pages_cursor_scope_and_independent_age_phone_edit(patient_backen
         private_request(clinic, clinic.owner, query={"name": "%"})[1]["data"]["items"]
         == []
     )
+
+
+@pytest.mark.parametrize("rollback", [False, True], ids=["commit", "rollback"])
+def test_name_search_jit_is_local_to_signed_transaction(patient_backend, rollback):
+    clinic = patient_backend
+    patient = create_patient(clinic, name_parts=["Synthetic", "علي", "Patient"])
+    foreign = uuid4()
+    with clinic.migration.begin() as connection:
+        connection.execute(
+            text("""
+                INSERT INTO public.patients (id, organization_id, name_parts, date_of_birth)
+                VALUES (:id, :tenant, :names, DATE '2000-01-01')
+            """),
+            {"id": foreign, "tenant": clinic.other, "names": patient["name_parts"]},
+        )
+    with clinic.runtime.begin() as connection:
+        connection.execute(text("SET jit = on"))
+        pid = connection.scalar(text("SELECT pg_backend_pid()"))
+    query = SearchPatients(name="علي patient")
+
+    def search():
+        with signed_test_transaction(
+            clinic,
+            clinic.receptionist,
+            method="GET",
+            path="/v1/patients",
+            purpose="PATIENT_REGISTRY",
+            query=canonical_query(urlencode({"name": query.name})),
+        ) as (connection, actor):
+            assert connection.scalar(text("SELECT pg_backend_pid()")) == pid
+            assert connection.scalar(text("SHOW jit")) == "on"
+            listing = search_patients(
+                connection, actor, query, clinic.config.service_key
+            )
+            assert listing == {"items": [patient], "next_cursor": None}
+            assert connection.scalar(text("SHOW jit")) == "off"
+            assert (
+                connection.scalar(
+                    text("SELECT count(*) FROM public.patients WHERE id=:id"),
+                    {"id": foreign},
+                )
+                == 0
+            )
+            if rollback:
+                raise ContractError(409)
+
+    if rollback:
+        with pytest.raises(ContractError) as aborted:
+            search()
+        assert aborted.value.status_code == 409
+    else:
+        search()
+    with signed_test_transaction(
+        clinic,
+        clinic.owner,
+        method="GET",
+        path="/v1/patients",
+        purpose="PATIENT_REGISTRY",
+        query="phone=01012345678",
+    ) as (connection, actor):
+        assert connection.scalar(text("SELECT pg_backend_pid()")) == pid
+        assert connection.scalar(text("SHOW jit")) == "on"
+        assert search_patients(
+            connection,
+            actor,
+            SearchPatients(phone="01012345678"),
+            clinic.config.service_key,
+        ) == {"items": [], "next_cursor": None}
+        assert connection.scalar(text("SHOW jit")) == "on"
 
 
 @pytest.mark.parametrize(

@@ -7,7 +7,9 @@ from uuid import UUID, uuid4
 
 import pytest
 from carepulse.identity.contracts import ContractError
+from carepulse.patients.contracts import SearchPatients
 from carepulse.patients.lifecycle import lock_patient_for_new_appointment
+from carepulse.patients.queries import search_patients
 from postgres_locks import wait_for_postgres_lock
 from runtime_identity_fixture import signed_test_transaction
 from sqlalchemy import text
@@ -214,7 +216,7 @@ def test_archive_waits_for_internal_new_id_guard_and_then_blocks_new_ids(
 
 
 @pytest.mark.parametrize("revocation", ["tenant", "staff"])
-@pytest.mark.parametrize("operation", ["create", "patch"])
+@pytest.mark.parametrize("operation", ["create", "patch", "name-search"])
 def test_committed_revocation_prevents_waiting_patient_write_and_any_success_effect(
     patient_backend, revocation, operation
 ):
@@ -225,6 +227,10 @@ def test_committed_revocation_prevents_waiting_patient_write_and_any_success_eff
 
     def mutation():
         barrier.wait(timeout=5)
+        if operation == "name-search":
+            return private_request(
+                clinic, clinic.receptionist, query={"name": "family"}
+            )
         if operation == "create":
             return private_request(
                 clinic,
@@ -270,6 +276,59 @@ def test_committed_revocation_prevents_waiting_patient_write_and_any_success_eff
                     {"id": clinic.receptionist.staff_id},
                 )
         status, denied = pending.result(timeout=10)
+    assert status in (401, 403) and "data" not in denied
+    assert effects(clinic) == before
+
+
+@pytest.mark.parametrize("revocation", ["tenant", "staff", "session"])
+def test_name_search_first_holds_authority_until_commit(patient_backend, revocation):
+    clinic = patient_backend
+    actor = clinic.receptionist
+    patient = create_patient(clinic)
+    before = effects(clinic)
+    revoker_ready = Barrier(2)
+    revoker_pid = []
+
+    def revoke():
+        with clinic.migration.begin() as connection:
+            revoker_pid.append(connection.scalar(text("SELECT pg_backend_pid()")))
+            revoker_ready.wait(timeout=5)
+            if revocation == "tenant":
+                statement = (
+                    "UPDATE public.organizations SET state='SUSPENDED' WHERE id=:id"
+                )
+                identifier = clinic.tenant
+            elif revocation == "staff":
+                statement = "UPDATE public.staff_accounts SET enabled=false, security_revision=security_revision+1 WHERE id=:id"
+                identifier = actor.staff_id
+            else:
+                statement = 'DELETE FROM public."session" WHERE id=:id'
+                identifier = actor.session_id
+            assert connection.execute(text(statement), {"id": identifier}).rowcount == 1
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with signed_test_transaction(
+            clinic,
+            actor,
+            method="GET",
+            path="/v1/patients",
+            purpose="PATIENT_REGISTRY",
+            query="name=family",
+        ) as (connection, authorized):
+            pid = connection.scalar(text("SELECT pg_backend_pid()"))
+            pending = pool.submit(revoke)
+            revoker_ready.wait(timeout=5)
+            with clinic.migration.connect() as observer:
+                wait_for_postgres_lock(observer, revoker_pid[0], pid, timeout=4)
+            assert search_patients(
+                connection,
+                authorized,
+                SearchPatients(name="family"),
+                clinic.config.service_key,
+            ) == {"items": [patient], "next_cursor": None}
+            assert not pending.done()
+        pending.result(timeout=10)
+    status, denied = private_request(clinic, actor, query={"name": "family"})
     assert status in (401, 403) and "data" not in denied
     assert effects(clinic) == before
 

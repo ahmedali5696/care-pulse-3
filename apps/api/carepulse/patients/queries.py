@@ -7,7 +7,7 @@ import hmac
 import json
 from uuid import UUID
 
-from sqlalchemy import Connection, func, select
+from sqlalchemy import Connection, func, select, text
 
 from carepulse.identity.authorization import AuthorizedStaff
 from carepulse.identity.contracts import ContractError
@@ -76,6 +76,8 @@ def search_patients(
         patients.c.archived == query.archived,
     )
     if query.name:
+        # Complex RLS plans can spend seconds compiling JIT code while holding authority locks.
+        connection.execute(text("SET LOCAL jit = off"))
         statement = statement.where(
             func.strpos(
                 func.lower(func.array_to_string(patients.c.name_parts, " ")),
