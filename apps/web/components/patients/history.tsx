@@ -34,8 +34,6 @@ function useHistoryLabels() {
 function AppointmentFacts({ appointment }: { appointment: Appointment }) {
   const { t, locale, label, date } = useHistoryLabels();
   return <dl className={styles.details}>
-    <div className={styles.full}><dt>{t("appointmentId")}</dt><dd className={styles.numeric}><bdi dir="ltr">{appointment.id}</bdi></dd></div>
-    <div className={styles.full}><dt>{t("doctorId")}</dt><dd className={styles.numeric}><bdi dir="ltr">{appointment.doctor_staff_id}</bdi></dd></div>
     <div><dt>{t("date")}</dt><dd>{date(appointment.service_date)}</dd></div>
     <div><dt>{t("number")}</dt><dd className={styles.numeric}>{appointment.number}</dd></div>
     <div><dt>{t("status")}</dt><dd>{label(appointment.status)}</dd></div>
@@ -43,11 +41,13 @@ function AppointmentFacts({ appointment }: { appointment: Appointment }) {
     <div><dt>{t("classification")}</dt><dd>{label(appointment.classification)}</dd></div>
     <div><dt>{t("lane")}</dt><dd>{label(appointment.lane)}</dd></div>
     <div><dt>{t("bookingMode")}</dt><dd>{label(appointment.booking_mode)}</dd></div>
-    <div><dt>{t("revision")}</dt><dd className={styles.numeric}>{appointment.revision}</dd></div>
     {appointment.starts_at && appointment.ends_at && <>
       <div><dt>{t("starts")}</dt><dd>{formatCairoInstant(appointment.starts_at, locale)}</dd></div>
       <div><dt>{t("ends")}</dt><dd>{formatCairoInstant(appointment.ends_at, locale)}</dd></div>
     </>}
+    <div><dt>{t("revision")}</dt><dd className={styles.numeric}>{appointment.revision}</dd></div>
+    <div className={styles.full}><dt>{t("appointmentId")}</dt><dd className={styles.numeric}><bdi dir="ltr">{appointment.id}</bdi></dd></div>
+    <div className={styles.full}><dt>{t("doctorId")}</dt><dd className={styles.numeric}><bdi dir="ltr">{appointment.doctor_staff_id}</bdi></dd></div>
   </dl>;
 }
 

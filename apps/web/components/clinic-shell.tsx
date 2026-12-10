@@ -181,7 +181,7 @@ function ClinicNavigation({ pathname, permitExit }: { pathname: string; permitEx
     <div className={styles.navLabel}>{t("workspace")}</div>
     {([{ href: "/", key: "workspace", Icon: LayoutGrid }, { href: "/patients", key: "patients", Icon: Users }, { href: "/appointments", key: "appointments", Icon: CalendarDays }, { href: "/reconciliation", key: "reconciliation", Icon: CalendarCheck }] as const).map(({ href, key, Icon }) => (
       <Link key={href} href={href} prefetch={false} onNavigate={event => { if (!permitExit()) event.preventDefault(); }} className={`${styles.navLink} ${pathname === href || (href !== "/" && pathname.startsWith(href + "/")) ? styles.active : ""}`} aria-current={pathname === href || (href !== "/" && pathname.startsWith(href + "/")) ? "page" : undefined}>
-        <Icon size={20} aria-hidden="true" />{t(key)}
+        <Icon size={20} aria-hidden="true" /><span>{t(key)}</span>
       </Link>
     ))}
   </nav>;

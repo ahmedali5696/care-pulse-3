@@ -51,7 +51,7 @@ function BookingReadback({ patient, selection, quote }: { patient: ReadPatient; 
       <div><dt>{history("bookingMode")}</dt><dd>{selection.startsAt && selection.endsAt
         ? <bdi>{formatSlotInterval(selection.startsAt, selection.endsAt, locale)}</bdi> : appointments("openDay")}</dd></div>
       <div><dt>{t("service")}</dt><dd>{t(quote.service_type === "FOLLOW_UP" ? "followUp" : "newExamination")}</dd></div>
-      <div><dt>{t("net")}</dt><dd className={styles.numeric}><bdi>{formatEGP(quote.net_egp, locale)}</bdi></dd></div>
+      <div className={styles.netValue}><dt>{t("net")}</dt><dd className={styles.numeric}><bdi>{formatEGP(quote.net_egp, locale)}</bdi></dd></div>
     </dl>
   </section>;
 }

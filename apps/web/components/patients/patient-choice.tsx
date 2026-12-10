@@ -30,12 +30,12 @@ export function PatientChoiceIdentity({ patient }: { patient: ReadPatient }) {
   const locale = useLocale();
   return <div className={styles.identity}>
     <h3><bdi>{patient.name_parts.join(" ")}</bdi></h3>
-    <span>{t("recordId")}: <bdi dir="ltr" className={styles.numeric}>{patient.id}</bdi></span>
     <span>{t("rawPhone")}: {patient.phone_raw === null ? t("notRecorded") : <bdi dir="ltr" className={styles.numeric}>{patient.phone_raw}</bdi>}</span>
     <span>{t("normalizedPhone")}: {patient.phone_normalized === null ? t("notRecorded") : <bdi dir="ltr" className={styles.numeric}>{patient.phone_normalized}</bdi>}</span>
     {patient.date_of_birth !== null
       ? <span>{t("birthDate")}: <time dateTime={patient.date_of_birth}>{formatCairoDate(patient.date_of_birth, locale)}</time></span>
       : <span>{t("declaredAge")}: {patient.declared_age === null ? t("notRecorded") : <bdi dir="ltr" className={styles.numeric}>{patient.declared_age}</bdi>} · {t("referenceDate")}: {patient.age_reference_date ? <time dateTime={patient.age_reference_date}>{formatCairoDate(patient.age_reference_date, locale)}</time> : t("notRecorded")}</span>}
-    <span className={styles.muted}>{t(patient.archived ? "archived" : "active")}</span>
+    <span>{t(patient.archived ? "archived" : "active")}</span>
+    <span className={styles.muted}>{t("recordId")}: <bdi dir="ltr" className={styles.numeric}>{patient.id}</bdi></span>
   </div>;
 }

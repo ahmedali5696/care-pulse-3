@@ -32,6 +32,7 @@
   text-decoration: none;
 }
 .navLink svg, .logout svg { flex: 0 0 auto; }
+.navLink span { min-inline-size: 0; overflow-wrap: anywhere; }
 .navLink:hover, .navLink.active { background: var(--color-mist); color: var(--color-nav); }
 .navLink.active { font-weight: 700; box-shadow: inset 0 0 0 2px var(--color-accent); }
 .rail :focus-visible { outline-color: var(--color-surface); }
@@ -93,14 +94,21 @@
   .operationRow { align-items: flex-start; flex-direction: column; }
 }
 @media (max-width: 640px) {
-  .shell { grid-template-columns: minmax(0, 1fr); }
-  .rail { gap: 1rem; padding: 1rem; }
+  .shell { grid-template-columns: minmax(0, 1fr); align-content: start; }
+  .rail { gap: .5rem; padding: .75rem 1rem; }
+  .brand { font-size: 1.5rem; }
   .nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .navLabel { grid-column: 1 / -1; }
-  .railFooter { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-block-start: 0; padding-block-start: .75rem; }
-  .role { padding: 0; margin: 0; }
-  .logout { width: auto; flex: 0 0 auto; }
+  .navLabel { display: none; }
+  .navLink { padding: .375rem .5rem; gap: .5rem; }
+  .navLink svg { display: none; }
+  .railFooter { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; margin-block-start: 0; padding-block-start: .5rem; }
+  .role { padding: 0; margin: 0; min-inline-size: 0; overflow-wrap: anywhere; }
+  .logout { width: auto; padding: .375rem .75rem; gap: .5rem; }
+  .header { min-block-size: 0; gap: .5rem; padding-block: .5rem; }
+  .location { gap: .375rem; }
   .headerRole { display: none; }
+  .headerTools :global(.locale-switcher) button { min-block-size: 2.75rem; }
+  .content { padding-block: 1rem; }
   .operationRow { padding: 1.25rem; }
   .action { width: 100%; }
 }

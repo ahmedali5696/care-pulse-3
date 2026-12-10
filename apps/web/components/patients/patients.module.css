@@ -71,6 +71,12 @@
   border-radius: var(--radius-control);
 }
 .page textarea { min-block-size: 5rem; resize: vertical; }
+.intakeFields {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: .75rem 1rem;
+}
+.intakeFields .field { grid-template-rows: auto 1fr; }
+.intakeFields textarea { min-block-size: 4rem; }
 .page input::placeholder, .page textarea::placeholder { color: var(--color-muted); }
 .page input[aria-invalid="true"], .page textarea[aria-invalid="true"] {
   border-color: var(--color-danger);
@@ -88,6 +94,7 @@
   min-inline-size: 0;
 }
 .identity { display: grid; gap: .25rem; min-inline-size: 0; overflow-wrap: anywhere; }
+.identity h3 { font-size: 1.125rem; }
 .details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem 1.25rem; }
 .details > div { min-inline-size: 0; }
 .details dt { color: var(--color-muted); font-size: .875rem; }
@@ -113,7 +120,7 @@
 .page a:not([class*="button-"]) { text-decoration: underline; color: var(--color-accent-hover); }
 .page button, .page a { max-inline-size: 100%; overflow-wrap: anywhere; }
 @media (max-width: 720px) {
-  .fields, .details { grid-template-columns: minmax(0, 1fr); }
+  .fields:not(.intakeFields), .details { grid-template-columns: minmax(0, 1fr); }
   .toolbar > .field { flex-basis: 100%; }
   .row { align-items: flex-start; }
 }

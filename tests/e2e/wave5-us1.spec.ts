@@ -363,6 +363,7 @@ async function delegation(owner: Page, reception: Page, staffId: string) {
 async function recoveryRequest(page: Page, email: string) {
   await page.goto("/auth/recovery");
   await expect(page).toHaveTitle("Recover account access | CarePulse");
+  await expect(page.getByText(/Receptionists: contact your clinic owner for help regaining access\./)).toBeVisible();
   const field = page.getByLabel("Email address", { exact: true });
   await field.fill("not-an-email");
   await page.getByRole("button", { name: "Request reset link" }).click();
@@ -371,6 +372,32 @@ async function recoveryRequest(page: Page, email: string) {
   await field.fill(email);
   await submit(page, page.getByRole("button", { name: "Request reset link" }), "/api/auth/reset-request", 200);
   await expect(page.getByText(recoveryAcknowledgment, { exact: true })).toBeVisible();
+}
+
+async function narrowNavigation(page: Page) {
+  const original = page.viewportSize();
+  await page.setViewportSize({ width: 320, height: 844 });
+  try {
+    const nav = page.getByRole("navigation", { name: "Clinic navigation" });
+    await nav.getByRole("link", { name: "Appointments", exact: true }).click();
+    const active = nav.getByRole("link", { name: "Appointments", exact: true });
+    await expect(active).toHaveAttribute("aria-current", "page");
+    await expect(page.getByRole("heading", { name: "Appointments", exact: true })).toBeVisible();
+    expect(await active.evaluate(link => {
+      const label = link.querySelector("span")!;
+      const bounds = link.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      return Array.from(range.getClientRects()).every(rect => rect.left >= bounds.left && rect.right <= bounds.right) &&
+        document.documentElement.scrollWidth === document.documentElement.clientWidth;
+    })).toBe(true);
+    await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "English", exact: true })).toBeVisible();
+    await nav.getByRole("link", { name: "Workspace", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Workspace", exact: true })).toBeVisible();
+  } finally {
+    if (original) await page.setViewportSize(original);
+  }
 }
 
 test("localized authentication preserves intent and enforces live session authority", async ({ browser }) => {
@@ -438,6 +465,7 @@ test("localized authentication preserves intent and enforces live session author
     await reception.getByRole("link", { name: "Back to sign in" }).click();
     await login(reception, receptionistEmail, initialPassword);
     expect((await currentSession(reception)).operational_manager).toBe(false);
+    await narrowNavigation(reception);
     await reception.getByRole("link", { name: "Open day reconciliation" }).click();
     const serviceDate = reception.getByLabel("Service date", { exact: true });
     await expect(serviceDate).toBeVisible();

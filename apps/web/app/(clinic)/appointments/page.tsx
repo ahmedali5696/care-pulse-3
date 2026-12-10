@@ -9,6 +9,13 @@ import { PatientChooser } from "../../../components/appointments/patient-chooser
 import type { ReadPatient } from "../../../components/patients/patient-model";
 import styles from "../../../components/appointments/appointments.module.css";
 
+function focusBooking(heading: HTMLHeadingElement | null) {
+  if (!heading) return;
+  heading.focus({ preventScroll: true });
+  const bounds = heading.getBoundingClientRect();
+  heading.scrollIntoView({ block: bounds.top < 0 || bounds.bottom > window.innerHeight ? "start" : "nearest" });
+}
+
 export default function AppointmentsPage() {
   const t = useTranslations("appointments");
   const { recovery, signal } = useProtectedSession();
@@ -19,6 +26,7 @@ export default function AppointmentsPage() {
   const [selection, setSelection] = useState<SlotSelection | null>(null);
   const [refresh, setRefresh] = useState<{ generation: number; scope: AbortSignal }>({ generation: 0, scope: signal });
   const locked = recovery.locked;
+  const appointmentsHeading = useRef<HTMLHeadingElement>(null);
   const bookingHeading = useRef<HTMLHeadingElement>(null);
   const bookingButton = useRef<HTMLButtonElement>(null);
 
@@ -27,7 +35,7 @@ export default function AppointmentsPage() {
     setMounted(true);
   }, []);
   useEffect(() => {
-    if (booking) bookingHeading.current?.focus();
+    if (booking) focusBooking(bookingHeading.current);
   }, [booking]);
 
   function refreshFacts(scope: AbortSignal) {
@@ -54,21 +62,28 @@ export default function AppointmentsPage() {
   }
   return <div className={styles.page}>
     <header className={styles.heading}>
-      <div><h1>{t("title")}</h1><p className={styles.intro}>{t("intro")}</p></div>
-      {mounted && !booking && <button type="button" ref={bookingButton} className="button-primary" disabled={locked} onClick={() => { if (!recovery.isLocked()) setBooking(true); }}>{t("newBooking")}</button>}
+      <div><h1 ref={appointmentsHeading} tabIndex={-1}>{t("title")}</h1><p className={styles.intro}>{t("intro")}</p></div>
+      {mounted && <button type="button" ref={bookingButton} className={booking ? "button-secondary" : "button-primary"} disabled={locked}
+        aria-controls={booking ? "booking-panel" : undefined} onClick={() => {
+          if (recovery.isLocked()) return;
+          if (booking) focusBooking(bookingHeading.current);
+          else setBooking(true);
+        }}>{t(booking ? "returnToBooking" : "newBooking")}</button>}
     </header>
     {mounted && <div className={styles.composition}>
       <Calendar filters={filters} onFilters={changeFilters} generation={refresh.generation} refreshScope={refresh.scope}
         patient={patient ? { id: patient.id, name: patient.name_parts.join(" ") } : null} locked={locked} />
-      {booking && <section className={styles.panel} aria-labelledby="new-booking-title">
+      {booking && <section id="booking-panel" className={styles.panel} aria-labelledby="new-booking-title">
         <div className={styles.heading}><h2 id="new-booking-title" ref={bookingHeading} tabIndex={-1}>{t("newBooking")}</h2>
           <button type="button" disabled={locked} className="button-secondary" onClick={closeBooking}>{t("closeBooking")}</button></div>
+        <button type="button" disabled={locked} className={`button-secondary ${styles.backToAppointments}`}
+          onClick={() => { if (!recovery.isLocked()) appointmentsHeading.current?.focus(); }}>{t("backToAppointments")}</button>
         <PatientChooser patient={patient} locked={locked} onPatient={choosePatient} />
         {patient && <SlotPicker date={filters.date} generation={refresh.generation} refreshScope={refresh.scope} selection={selection} locked={locked}
           onSelect={next => { if (!recovery.isLocked()) setSelection(next); }} onRefresh={() => { if (!recovery.isLocked()) refreshFacts(signal); }} />}
         <BookingForm patient={patient} selection={selection} onRefresh={refreshFacts} onNextBooking={() => {
           choosePatient(null);
-          bookingHeading.current?.focus();
+          focusBooking(bookingHeading.current);
         }} />
       </section>}
     </div>}

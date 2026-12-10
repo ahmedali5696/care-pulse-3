@@ -68,7 +68,7 @@ function QuoteAmounts({ quote }: { quote: PriceQuote }) {
   const locale = useLocale();
   return <dl className={styles.details}>
     <div><dt>{t("base")}</dt><dd className={styles.numeric}><bdi>{formatEGP(quote.base_egp, locale)}</bdi></dd></div>
-    <div><dt>{t("net")}</dt><dd className={styles.numeric}><bdi>{formatEGP(quote.net_egp, locale)}</bdi></dd></div>
+    <div className={styles.netValue}><dt>{t("net")}</dt><dd className={styles.numeric}><bdi>{formatEGP(quote.net_egp, locale)}</bdi></dd></div>
     {quote.is_free && <div><dt>{t("free")}</dt><dd><bdi>{formatEGP(quote.net_egp, locale)}</bdi></dd></div>}
   </dl>;
 }
@@ -91,7 +91,7 @@ export function ServiceSnapshot({ receipt }: { receipt: BookingReceipt }) {
       </>}
       <div><dt>{t("service")}</dt><dd>{t(receipt.service_type === "FOLLOW_UP" ? "followUp" : "newExamination")}</dd></div>
       <div><dt>{t("base")}</dt><dd className={styles.numeric}><bdi>{formatEGP(receipt.base_egp, locale)}</bdi></dd></div>
-      <div><dt>{t("net")}</dt><dd className={styles.numeric}><bdi>{formatEGP(receipt.net_egp, locale)}</bdi></dd></div>
+      <div className={styles.netValue}><dt>{t("net")}</dt><dd className={styles.numeric}><bdi>{formatEGP(receipt.net_egp, locale)}</bdi></dd></div>
       <div><dt>{t("standardBase")}</dt><dd className={styles.numeric}><bdi>{formatEGP(receipt.creation_standard_base_egp, locale)}</bdi></dd></div>
       <div><dt>{t("discount")}</dt><dd>{t(discountLabel[receipt.discount_type])}</dd></div>
       <div><dt>{t("discountValue")}</dt><dd className={styles.numeric}>{receipt.discount_type === "PERCENT" ? <bdi dir="ltr">{receipt.discount_value}%</bdi> : <bdi>{formatEGP(receipt.discount_value, locale)}</bdi>}</dd></div>

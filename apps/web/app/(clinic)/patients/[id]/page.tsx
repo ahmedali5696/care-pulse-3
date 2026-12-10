@@ -76,7 +76,6 @@ function PatientIdentity({ patient }: { patient: ReadPatient }) {
       <span className={styles.status}>{t(patient.archived ? "archived" : "active")}</span>
     </div>
     <dl className={styles.details}>
-      <div className={styles.full}><dt>{t("id")}</dt><dd className={styles.numeric}><bdi dir="ltr">{patient.id}</bdi></dd></div>
       <div><dt>{t("phoneRaw")}</dt><dd className={styles.numeric}>{patient.phone_raw === null ? t("notRecorded") : <bdi dir="ltr">{patient.phone_raw}</bdi>}</dd></div>
       <div><dt>{t("phoneNormalized")}</dt><dd className={styles.numeric}>{patient.phone_normalized === null ? t("notRecorded") : <bdi dir="ltr">{patient.phone_normalized}</bdi>}</dd></div>
       <div><dt>{t("dateOfBirth")}</dt><dd>{patient.date_of_birth ? <time dateTime={patient.date_of_birth}>{formatCairoDate(patient.date_of_birth, locale)}</time> : t("notRecorded")}</dd></div>
@@ -84,6 +83,7 @@ function PatientIdentity({ patient }: { patient: ReadPatient }) {
         <div><dt>{t("declaredAge")}</dt><dd className={styles.numeric}>{patient.declared_age === null ? t("notRecorded") : <bdi dir="ltr">{patient.declared_age}</bdi>}</dd></div>
         <div><dt>{t("ageReferenceDate")}</dt><dd>{patient.age_reference_date ? <time dateTime={patient.age_reference_date}>{formatCairoDate(patient.age_reference_date, locale)}</time> : t("notRecorded")}</dd></div>
       </>}
+      <div className={styles.full}><dt>{t("id")}</dt><dd className={styles.numeric}><bdi dir="ltr">{patient.id}</bdi></dd></div>
     </dl>
   </section>;
 }
@@ -119,6 +119,9 @@ function PatientDetail({ id }: { id: string }) {
     {patient && <div hidden={phase !== "ready"}>
       <div className={styles.page}>
         <PatientIdentity patient={patient} />
+        <div><button type="button" className="button-secondary" disabled={recovery.locked} onClick={() => {
+          if (!recovery.isLocked()) document.getElementById("patient-history-title")?.focus();
+        }}>{t("openHistory")}</button></div>
         {patient.archived && session.role !== "DOCTOR_OWNER"
           ? <ReadOnlyIntake patient={patient} />
           : <PatientForm patient={patient} onSaved={acceptSavedPatient} onRefresh={refreshPatient} />}

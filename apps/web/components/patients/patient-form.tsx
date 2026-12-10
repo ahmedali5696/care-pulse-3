@@ -359,11 +359,11 @@ export function PatientForm({ patient, onSaved, onRefresh, onCancel }: PatientFo
         </div>
       </>}
     </fieldset>
-    <fieldset disabled={disabled} className={styles.fields}>
+    <fieldset disabled={disabled} className={`${styles.fields} ${styles.intakeFields}`}>
       <legend>{t("intake")}</legend>
       {intakeFields.map(field => <div className={styles.field} key={field}>
         <label htmlFor={uid + "-" + field}>{fieldLabel(field)}</label>
-        <textarea id={uid + "-" + field} dir="auto" autoComplete="off" rows={3} value={draft[field] ?? ""} onChange={event => editField(field, event.target.value || null)} {...inputProps(field)} />
+        <textarea id={uid + "-" + field} dir="auto" autoComplete="off" rows={2} value={draft[field] ?? ""} onChange={event => editField(field, event.target.value || null)} {...inputProps(field)} />
         {errorMessage(field)}
       </div>)}
     </fieldset>

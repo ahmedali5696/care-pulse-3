@@ -198,6 +198,9 @@ async function choosePatient(page: Page, record: Patient) {
 
 async function selectBookingPatient(page: Page, record: Patient) {
   await page.getByRole("button", { name: "New booking", exact: true }).click();
+  const heading = page.getByRole("heading", { name: "New booking", exact: true });
+  await expect(heading).toBeFocused();
+  await expect(heading).toBeInViewport({ ratio: 1 });
   await page.getByLabel("Search by phone", { exact: true }).fill("01012345678");
   await page.getByRole("button", { name: "Search", exact: true }).click();
   await page.getByRole("button", { name: "Select patient " + record.name_parts.join(" ") + ", record " + record.id, exact: true }).click();
@@ -280,7 +283,7 @@ function snapshot(appointment: Appointment) {
 
 function displayMessages(locale: "en" | "ar") {
   return JSON.parse(readFileSync(resolve(repository, "apps/web/i18n/messages", locale + ".json"), "utf8")) as {
-    appointments: { daily: string; date: string; cairoDay: string; chooseDate: string; refresh: string; nextPage: string; previousPage: string; openNamed: string; unavailable: string; openDay: string; pageResults: string };
+    appointments: { daily: string; date: string; cairoDay: string; chooseDate: string; refresh: string; nextPage: string; previousPage: string; openNamed: string; unavailable: string; openDay: string; pageResults: string; title: string; newBooking: string; returnToBooking: string; backToAppointments: string; selectedPatient: string };
     booking: { snapshot: string; readback: string; net: string; service: string; newExamination: string; followUp: string; booked: string; confirmedSummary: string; newBooking: string; quoteNeedsChoice: string; quoteNeedsDiscount: string; discountPercentFormat: string; discountReasonRequired: string; confirmNeedsFallback: string };
     patientHistory: { appointmentDetail: string; openNamed: string; starts: string; ends: string; date: string };
   };
@@ -293,6 +296,24 @@ async function switchLocale(page: Page, locale: "en" | "ar") {
   await expect(page.locator("html")).toHaveAttribute("lang", locale);
   await expect(page.locator("html")).toHaveAttribute("dir", locale === "ar" ? "rtl" : "ltr");
   await expect(page.locator(".locale-switcher")).toHaveAttribute("aria-busy", "false");
+}
+
+async function bookingReachability(page: Page, record: Patient) {
+  for (const locale of ["en", "ar"] as const) {
+    await switchLocale(page, locale);
+    const labels = displayMessages(locale).appointments;
+    const booking = page.getByRole("region", { name: labels.newBooking, exact: true });
+    const heading = booking.getByRole("heading", { name: labels.newBooking, exact: true });
+    await booking.getByRole("button", { name: labels.backToAppointments, exact: true }).click();
+    const pageHeading = page.getByRole("heading", { name: labels.title, level: 1, exact: true });
+    await expect(pageHeading).toBeFocused();
+    await expect(pageHeading).toBeInViewport({ ratio: 1 });
+    await page.getByRole("button", { name: labels.returnToBooking, exact: true }).click();
+    await expect(heading).toBeFocused();
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    await expect(booking.getByRole("region", { name: labels.selectedPatient, exact: true }).getByText(record.id, { exact: true })).toBeVisible();
+  }
+  await switchLocale(page, "en");
 }
 
 function calendarResponse(page: Page, date: string) {
@@ -602,7 +623,7 @@ async function lostReceiptRead(page: Page, body: object) {
       page.waitForResponse(reply => detailPath(new URL(reply.url())) && reply.request().method() === "GET"),
       page.getByRole("button", { name: "Reconcile booking", exact: true }).click(),
     ]);
-    await expect(page.getByRole("heading", { name: "Frozen booking price snapshot" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Price at booking" })).toBeVisible();
     expect(mutations).toBe(1);
     expect((await refetched.request().headerValue("X-CarePulse-Expected-Session")) ===
       (await response.request().headerValue("X-CarePulse-Expected-Session"))).toBe(true);
@@ -667,7 +688,7 @@ async function booked(page: Page, organization: string, body: object, service: s
   expect(current.decision_control).toBeUndefined();
   await expect(page.getByText("Appointment booked. No attendance is recorded by booking.", { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Appointment booked. No attendance is recorded by booking.", exact: true })).toBeFocused();
-  await expect(page.getByRole("heading", { name: "Frozen booking price snapshot" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Price at booking" })).toBeVisible();
   const queue = await request<Queue>(page, "/api/queue?date=" + receipt.service_date + "&lane=MAIN");
   expect(queue.data.entries.some(entry => entry.appointment_id === receipt.id)).toBe(false);
   expect(privateFixture(["assert-booked-only", organization, receipt.id])).toBe("BOOKED_ONLY");
@@ -681,9 +702,10 @@ async function booked(page: Page, organization: string, body: object, service: s
 async function bookingExitGuards(page: Page) {
   const recovery = page.getByRole("region", { name: "Unresolved clinic request" });
   await expect(recovery).toBeVisible();
-  for (const name of ["Close booking", "Change patient", "Refresh appointments", "Refresh slots", "Get price quote"]) {
+  for (const name of ["Close booking", "Return to booking", "Change patient", "Refresh appointments", "Refresh slots", "Get price quote"]) {
     await expect(page.getByRole("button", { name, exact: true })).toBeDisabled();
   }
+  await expect(page.getByText("Back to appointments", { exact: true })).toBeDisabled();
   await expect(page.getByLabel("Cairo service date", { exact: true })).toBeDisabled();
   for (const name of ["Status", "Lane", "Service type", "Discount"]) {
     await expect(page.getByRole("combobox", { name, exact: true })).toBeDisabled();
@@ -770,7 +792,7 @@ async function bookingAcrossHistory(page: Page, record: Patient, date: string, o
     const check = recovery.getByRole("button", { name: "Check original request" });
     await check.focus();
     await page.keyboard.press("Enter");
-    await expect(recovery.getByRole("heading", { name: "Frozen booking price snapshot" })).toBeVisible();
+    await expect(recovery.getByRole("heading", { name: "Price at booking" })).toBeVisible();
     expect(gate.matched()).toBe(true);
     await recovery.getByRole("button", { name: "Review complete — continue" }).click();
     await expect(recovery).toHaveCount(0);
@@ -838,7 +860,7 @@ async function replacementDuringRecovery(page: Page, record: Patient, date: stri
     expect((await replay.headerValue("X-CarePulse-Expected-Session")) === original.session_marker &&
       (await replay.headerValue("Idempotency-Key")) === committed.key && replay.postData() === committed.body).toBe(true);
     await expect(page.getByRole("heading", { name: "Sign in to your clinic" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Frozen booking price snapshot" })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Price at booking" })).toHaveCount(0);
     await page.goto("/appointments");
     await expect(page.getByRole("region", { name: "Unresolved clinic request" })).toHaveCount(0);
     const current = (await request<{ items: Appointment[] }>(page, "/api/appointments?patient_id=" + record.id + "&service_date=" + date)).data;
@@ -864,13 +886,13 @@ async function lateBookingAfterReplacement(page: Page, record: Patient, date: st
       replacement.revision === original.revision && replacement.session_marker !== original.session_marker).toBe(true);
     await gate.release();
     await expect(page.getByRole("heading", { name: "Sign in to your clinic" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Frozen booking price snapshot" })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Price at booking" })).toHaveCount(0);
     await expect(page.getByRole("region", { name: "Unresolved clinic request" })).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "Selected patient" })).toHaveCount(0);
     expect(await page.evaluate(() => !document.activeElement?.closest("#clinic-content"))).toBe(true);
     await page.goto("/appointments");
     await expect(page.getByRole("button", { name: "New booking", exact: true })).toBeEnabled();
-    await expect(page.getByRole("heading", { name: "Frozen booking price snapshot" })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Price at booking" })).toHaveCount(0);
     await expect(page.getByRole("region", { name: "Unresolved clinic request" })).toHaveCount(0);
     const current = (await request<{ items: Appointment[] }>(page, "/api/appointments?patient_id=" + record.id + "&service_date=" + date)).data;
     expect(current.items.map(appointment => appointment.id)).toEqual([committed.id]);
@@ -894,8 +916,8 @@ async function chooseSource(page: Page, source: Source, date: string, eligible: 
   expect(response.status()).toBe(200);
   const { data } = await response.json() as Envelope<{ followup_qualification: Qualification }>;
   expect(data.followup_qualification).toMatchObject({ preferential_available: eligible, source_visit_id: source.visitId });
-  await expect(page.getByText(eligible ? "Eligible for preferential Follow-up on this date." :
-    "Preferential Follow-up is not available on this date. Choose a New Examination fallback or request a NEW-date exception when offered.", { exact: true })).toBeVisible();
+  await expect(page.getByText(eligible ? "This examination qualifies for the follow-up rate on this date." :
+    "The follow-up rate is not available on this date. Book a new examination or, if offered, request a new follow-up for this date as an exception.", { exact: true })).toBeVisible();
   return data.followup_qualification;
 }
 
@@ -937,7 +959,17 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     expect((await qualification(owner, source, day8)).preferential_available).toBe(false);
 
     await schedule(owner, "OPEN", holiday);
+    const originalViewport = reception.viewportSize()!;
+    await reception.setViewportSize({ width: 390, height: 844 });
     await choosePatient(reception, ordinary);
+    await bookingReachability(reception, ordinary);
+    await reception.setViewportSize({ width: 1440, height: 900 });
+    const calendarBounds = (await reception.getByRole("region", { name: "Daily appointments", exact: true }).boundingBox())!;
+    const bookingBounds = (await reception.getByRole("region", { name: "New booking", exact: true }).boundingBox())!;
+    expect(calendarBounds.x + calendarBounds.width).toBeLessThan(bookingBounds.x);
+    expect(calendarBounds.y).toBe(bookingBounds.y);
+    await expect(reception.getByRole("button", { name: "Back to appointments", exact: true })).toHaveCount(0);
+    await reception.setViewportSize(originalViewport);
     const openSlots = await selectDate(reception, openDate);
     expect(openSlots).toMatchObject({ booking_mode: "OPEN", open_eligible: true, candidates: [] });
     await expect(slotRadios(reception)).toHaveCount(1);
@@ -946,9 +978,15 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     await commitmentReadback(reception, { record: ordinary, date: openDate, quote: openQuote, service: "NEW_EXAMINATION" });
     const openReceipt = await booked(reception, session.organization_id, terms(ordinary, openDate, openSlots, openQuote), "NEW_EXAMINATION", "post");
     expect(openReceipt).toMatchObject({ booking_mode: "OPEN", starts_at: null, ends_at: null, base_egp: "100.00", net_egp: "100.00" });
-    await expect(reception.getByRole("region", { name: "Frozen booking price snapshot" }).getByText("Starts (Cairo time)", { exact: true })).toHaveCount(0);
+    await expect(reception.getByRole("region", { name: "Price at booking" }).getByText("Starts (Cairo time)", { exact: true })).toHaveCount(0);
     await intervalDisplay(reception, openReceipt, "receipt");
     await receiptContinuity(reception, ordinary, openReceipt, preferential);
+    await reception.setViewportSize({ width: 390, height: 844 });
+    await reception.getByRole("button", { name: "Close booking", exact: true }).click();
+    await expect(reception.getByRole("region", { name: "New booking", exact: true })).toHaveCount(0);
+    await expect(reception.getByRole("button", { name: "New booking", exact: true })).toBeFocused();
+    await expect(reception.getByRole("button", { name: "New booking", exact: true })).toBeInViewport({ ratio: 1 });
+    await reception.setViewportSize(originalViewport);
     await calendarIdentityProof(owner, reception, ordinary, { date: openDate, slots: openSlots, quote: openQuote });
 
     await schedule(owner, "EXACT_TIME", holiday);
@@ -1014,10 +1052,10 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     candidate = await chooseExact(reception, slots, 2);
     evidence = await chooseSource(reception, otherSource, day7, false);
     expect(evidence.decision_control).toMatchObject({ kind: "OPTED_OUT", actor_role: "DOCTOR_OWNER" });
-    await expect(reception.getByRole("radio", { name: "Request NEW-date exception" })).toHaveCount(0);
+    await expect(reception.getByRole("radio", { name: "Request follow-up on this date as an exception" })).toHaveCount(0);
     await expect(quoteButton(reception)).toBeDisabled();
     await expect(quoteButton(reception)).toHaveAccessibleDescription(displayMessages("en").booking.quoteNeedsChoice);
-    await reception.getByRole("radio", { name: "New Examination fallback" }).check();
+    await reception.getByRole("radio", { name: "Book a new examination instead" }).check();
     await reception.getByRole("combobox", { name: "Discount", exact: true }).selectOption("PERCENT");
     const discountValue = reception.getByRole("textbox", { name: "Discount value (%)", exact: true });
     const discountReason = reception.getByRole("textbox", { name: "Discount reason", exact: true });
@@ -1035,22 +1073,22 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     await commitmentReadback(reception, { record: fallback, date: day7, quote: current, service: "NEW_EXAMINATION", candidate });
     await expect(confirm(reception)).toBeDisabled();
     await expect(confirm(reception)).toHaveAccessibleDescription(displayMessages("en").booking.confirmNeedsFallback);
-    await reception.getByRole("checkbox", { name: "I confirm New Examination and reaffirm the selected discount." }).check();
+    await reception.getByRole("checkbox", { name: "I confirm the new examination and the selected discount again." }).check();
     await reception.getByRole("textbox", { name: "Discount value (%)", exact: true }).fill("20");
     await expect(reception.getByRole("region", { name: "Review booking details" })).toHaveCount(0);
     await expect(confirm(reception)).toBeDisabled();
-    await expect(reception.getByRole("checkbox", { name: "I confirm New Examination and reaffirm the selected discount." })).not.toBeChecked();
+    await expect(reception.getByRole("checkbox", { name: "I confirm the new examination and the selected discount again." })).not.toBeChecked();
     await reception.getByRole("textbox", { name: "Discount value (%)", exact: true }).fill("25");
     current = await quote(reception, "NEW_EXAMINATION", "PERCENT", "25");
     await expect(confirm(reception)).toBeDisabled();
-    await reception.getByRole("checkbox", { name: "I confirm New Examination and reaffirm the selected discount." }).check();
+    await reception.getByRole("checkbox", { name: "I confirm the new examination and the selected discount again." }).check();
     const fallbackReceipt = await booked(reception, session.organization_id, {
       ...followupTerms(terms(fallback, day7, slots, current, candidate), evidence),
       discount: { discount_type: "PERCENT", discount_value: "25", discount_reason: reason },
       fallback_acknowledgment: { service_type: "NEW_EXAMINATION", discount_reaffirmed: true },
     }, "NEW_EXAMINATION");
     expect(fallbackReceipt).toMatchObject({ base_egp: "120.00", net_egp: "90.00", discount_type: "PERCENT", discount_value: "25" });
-    await expect(reception.getByRole("region", { name: "Frozen booking price snapshot" }).getByText("25%", { exact: true })).toBeVisible();
+    await expect(reception.getByRole("region", { name: "Price at booking" }).getByText("25%", { exact: true })).toBeVisible();
     await pricing(owner, "150.00");
     for (const receipt of [openReceipt, exactReceipt, fallbackReceipt]) {
       const current = (await request<Appointment>(owner, "/api/appointments/" + receipt.id)).data;

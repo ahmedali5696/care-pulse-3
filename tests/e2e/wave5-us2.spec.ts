@@ -466,7 +466,31 @@ function choosePatient(page: Page, patient: ReadPatient) {
 }
 
 function patientMessages(locale: "en" | "ar") {
-  return JSON.parse(readFileSync(resolve(repository, "apps/web/i18n/messages", locale + ".json"), "utf8")) as Record<"patientRegistry" | "patientHistory" | "patientForm" | "patientLifecycle", Record<string, string>>;
+  return JSON.parse(readFileSync(resolve(repository, "apps/web/i18n/messages", locale + ".json"), "utf8")) as Record<"patientRegistry" | "patientHistory" | "patientForm" | "patientLifecycle" | "patientDetail", Record<string, string>>;
+}
+
+async function emptyDirectoryProof(page: Page) {
+  const { patientRegistry: labels, patientForm: formLabels } = patientMessages("en");
+  const results = page.getByRole("region", { name: labels.results, exact: true });
+  await expect(results.getByRole("status")).toHaveText(labels.emptyDirectory);
+  await expect(results.getByRole("button", { name: labels.clearFilters, exact: true })).toHaveCount(0);
+  const register = results.getByRole("button", { name: labels.registerFirst, exact: true });
+  await register.focus();
+  await page.keyboard.press("Enter");
+  const registration = page.getByRole("region", { name: labels.register, exact: true });
+  await expect(registration).toBeFocused();
+  await expect(registration.getByRole("heading", { name: formLabels.createTitle, exact: true })).toBeVisible();
+  for (const field of ["preliminary_medical_history", "chronic_illnesses", "drug_allergies", "food_allergies", "prior_examination_notes", "preliminary_test_information"]) {
+    await expect(registration.getByRole("textbox", { name: formLabels[field], exact: true })).toBeEditable();
+  }
+  await registration.getByRole("textbox", { name: formLabels.preliminary_test_information, exact: true }).focus();
+  await page.keyboard.press("Tab");
+  await expect(registration.getByRole("button", { name: formLabels.register, exact: true })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(registration.getByRole("button", { name: formLabels.cancel, exact: true })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(registration).toHaveCount(0);
+  await expect(register).toBeFocused();
 }
 
 async function switchPatientLocale(page: Page, locale: "en" | "ar") {
@@ -540,6 +564,22 @@ async function registryPaginationProof(page: Page) {
     await expect(rows).toHaveCount(25);
     await expect(previous).toBeFocused();
     expect(await rows.getByRole("link").evaluateAll(links => links.map(link => link.getAttribute("href")))).toEqual(first);
+    await page.getByLabel(labels.searchName, { exact: true }).fill("Synthetic Absent T033");
+    await page.getByLabel(labels.searchPhone, { exact: true }).fill(sharedPhone);
+    await page.getByRole("combobox", { name: labels.recordStatus, exact: true }).selectOption("true");
+    await page.getByRole("button", { name: labels.search, exact: true }).click();
+    await expect(status).toHaveText(labels.empty);
+    await expect(rows).toHaveCount(0);
+    await expect(region.getByRole("button", { name: labels.registerFirst, exact: true })).toHaveCount(0);
+    const clear = region.getByRole("button", { name: labels.clearFilters, exact: true });
+    await clear.focus();
+    await page.keyboard.press("Enter");
+    await expect(region.getByRole("heading", { name: labels.results, exact: true })).toBeFocused();
+    await expect(page.getByLabel(labels.searchName, { exact: true })).toHaveValue("");
+    await expect(page.getByLabel(labels.searchPhone, { exact: true })).toHaveValue("");
+    await expect(page.getByRole("combobox", { name: labels.recordStatus, exact: true })).toHaveValue("false");
+    await expect(status).toContainText(labels.choosePatient);
+    await expect(rows).toHaveCount(25);
   }
   await switchPatientLocale(page, "en");
 }
@@ -793,6 +833,9 @@ async function historyProof(page: Page, patientId: string, history: { appointmen
   assertNoNarrative(list);
   expect(list.data.items.map(entry => [entry.id, entry.status])).toEqual([[history.appointmentId, "In Examination"]]);
   expect(list.data.items[0].patient_name).toBe(patientEnvelope.data.name_parts.join(" "));
+  await page.getByRole("button", { name: "Go to appointment history", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "Appointment history", exact: true })).toBeFocused();
   const open = page.getByRole("button", { name: new RegExp("^Open appointment .*" + history.appointmentId + "$") });
   await open.focus();
   const [detailReply, visitReply] = await Promise.all([
@@ -815,6 +858,13 @@ async function historyProof(page: Page, patientId: string, history: { appointmen
   await expect(page.getByRole("heading", { name: "Recorded changes" })).toBeVisible();
   await expect(page.getByText(narrative, { exact: true })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Appointment details", exact: true })).toBeFocused();
+  const facts = page.getByRole("region", { name: "Appointment details", exact: true }).locator("dl");
+  await expect(facts).toContainText(history.appointmentId);
+  const readback = await facts.innerText();
+  expect(readback.indexOf("Service date")).toBeGreaterThanOrEqual(0);
+  expect(readback.indexOf("Status")).toBeGreaterThanOrEqual(0);
+  expect(readback.indexOf("Appointment ID")).toBeGreaterThan(readback.indexOf("Status"));
+  expect(readback.indexOf("Appointment ID")).toBeGreaterThan(readback.indexOf("Service date"));
   await page.keyboard.press("Tab");
   await expect(page.getByRole("button", { name: "Refresh details", exact: true })).toBeFocused();
   await page.keyboard.press("Tab");
@@ -827,7 +877,10 @@ async function historyProof(page: Page, patientId: string, history: { appointmen
 
 async function arabicHistoryFocus(page: Page, appointmentId: string) {
   await switchPatientLocale(page, "ar");
-  const labels = patientMessages("ar").patientHistory;
+  const { patientHistory: labels, patientDetail: detailLabels } = patientMessages("ar");
+  await page.getByRole("button", { name: detailLabels.openHistory, exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: labels.title, exact: true })).toBeFocused();
   const row = page.getByRole("button", { name: new RegExp("^" + labels.openDetail + " .*" + appointmentId + "$") });
   await row.focus();
   await page.keyboard.press("Enter");
@@ -897,11 +950,26 @@ test("family registry preserves distinct identity, revision intent and role-safe
     await observeAwait("owner-activation", () => activate(owner, readFileSync(file, "utf8").trim(), ownerEmail, password));
     expect((await request<Session>(owner, "/api/session")).data.role).toBe("DOCTOR_OWNER");
     const staffId = await observeAwait("receptionist-invitation", () => inviteReceptionist(owner, reception, password));
+    // The independent U-02 clinic is freshly provisioned and has no patient seed.
+    await observeAwait("empty-directory-owner", () => emptyDirectoryProof(owner));
+    await observeAwait("empty-directory-receptionist", () => emptyDirectoryProof(reception));
     const first = await observeAwait("registration-history-recovery", () => lostRegistrationAcrossHistory(owner));
     const second = await observeAwait("second-registration", () => registerPatient(owner, secondName, "birth"));
     expect(first.id).not.toBe(second.id);
     const family = await observeAwait("distinct-family-search", () => familySearch(owner));
     expect(family.map(patient => patient.id).sort()).toEqual([first.id, second.id].sort());
+    for (const patient of family) {
+      const row = owner.getByRole("listitem").filter({ has: choosePatient(owner, patient) });
+      const patientName = patient.name_parts.join(" ");
+      await expect(row.getByRole("heading", { name: patientName, exact: true })).toBeVisible();
+      await expect(row).toContainText(patient.id);
+      await expect(row).toContainText(patient.phone_raw!);
+      await expect(row).toContainText(patient.phone_normalized!);
+      const identity = await row.innerText();
+      expect(identity.indexOf(patient.id)).toBeGreaterThan(identity.indexOf(patientName));
+      expect(identity.indexOf(patient.id)).toBeGreaterThan(identity.indexOf(patient.phone_raw!));
+      expect(identity.indexOf(patient.id)).toBeGreaterThan(identity.indexOf(patient.phone_normalized!));
+    }
     await observeAwait("open-saved-patient", () => owner.getByRole("link", { name: "Open patient", exact: true }).click());
     await expect(owner).toHaveURL(origin + "/patients/" + second.id);
     await expect(owner.getByRole("heading", { name: secondName, exact: true })).toBeVisible();
