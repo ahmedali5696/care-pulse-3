@@ -29,13 +29,26 @@ export default function AppointmentsPage() {
   const appointmentsHeading = useRef<HTMLHeadingElement>(null);
   const bookingHeading = useRef<HTMLHeadingElement>(null);
   const bookingButton = useRef<HTMLButtonElement>(null);
+  const composition = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setFilters(previous => ({ ...previous, date: cairoToday() }));
     setMounted(true);
   }, []);
   useEffect(() => {
-    if (booking) focusBooking(bookingHeading.current);
+    if (!booking) return;
+    const heading = bookingHeading.current;
+    const layout = composition.current;
+    if (!heading || !layout) return;
+    focusBooking(heading);
+    // A pending calendar read can insert rows above the focused booking panel.
+    const observer = new ResizeObserver(() => {
+      if (document.activeElement !== heading) return;
+      const { top, bottom } = heading.getBoundingClientRect();
+      if (top < 0 || bottom > window.innerHeight) heading.scrollIntoView({ block: "nearest" });
+    });
+    observer.observe(layout);
+    return () => observer.disconnect();
   }, [booking]);
 
   function refreshFacts(scope: AbortSignal) {
@@ -70,7 +83,7 @@ export default function AppointmentsPage() {
           else setBooking(true);
         }}>{t(booking ? "returnToBooking" : "newBooking")}</button>}
     </header>
-    {mounted && <div className={styles.composition}>
+    {mounted && <div ref={composition} className={styles.composition}>
       <Calendar filters={filters} onFilters={changeFilters} generation={refresh.generation} refreshScope={refresh.scope}
         patient={patient ? { id: patient.id, name: patient.name_parts.join(" ") } : null} locked={locked} />
       {booking && <section id="booking-panel" className={styles.panel} aria-labelledby="new-booking-title">

@@ -488,10 +488,51 @@ async function calendarIdentityProof(owner: Page, reception: Page, existing: Pat
     expect(detail).not.toHaveProperty("patient_name");
     await switchLocale(page, "en");
   }
+  await narrowBookingDuringCalendarRead(reception);
   await collectionOnly(owner, async () => {
     await malformedCalendar(owner, booking.date);
     await invalidCalendarDate(owner, booking.date);
   });
+}
+
+async function narrowBookingDuringCalendarRead(page: Page) {
+  const original = page.viewportSize()!;
+  await switchLocale(page, "ar");
+  const labels = displayMessages("ar").appointments;
+  await page.setViewportSize({ width: 320, height: 844 });
+  const calendar = page.getByRole("region", { name: labels.daily, exact: true });
+  await expect(calendar.getByRole("listitem")).toHaveCount(25);
+  const path = /\/api\/appointments\?/;
+  const intercepted = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await page.route(path, async route => {
+    const response = await route.fetch();
+    intercepted.resolve();
+    await release.promise;
+    await route.fulfill({ response });
+  });
+  try {
+    await calendar.getByRole("button", { name: labels.refresh, exact: true }).click();
+    await intercepted.promise;
+    await expect(calendar.getByRole("listitem")).toHaveCount(0);
+    await page.getByRole("button", { name: labels.newBooking, exact: true }).click();
+    const heading = page.getByRole("heading", { name: labels.newBooking, exact: true });
+    await expect(heading).toBeFocused();
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    await page.getByRole("button", { name: labels.backToAppointments, exact: true }).click();
+    await page.getByRole("button", { name: labels.returnToBooking, exact: true }).click();
+    await expect(heading).toBeFocused();
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    release.resolve();
+    await expect(calendar.getByRole("listitem")).toHaveCount(25);
+    await expect(heading).toBeFocused();
+    await expect(heading).toBeInViewport({ ratio: 1 });
+  } finally {
+    release.resolve();
+    await page.unroute(path);
+    await page.setViewportSize(original);
+    await switchLocale(page, "en");
+  }
 }
 
 async function commitmentReadback(page: Page, commitment: { record: Patient; date: string; quote: Quote; service: string; candidate?: Candidate }) {
