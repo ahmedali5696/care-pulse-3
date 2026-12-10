@@ -281,7 +281,7 @@ function snapshot(appointment: Appointment) {
 function displayMessages(locale: "en" | "ar") {
   return JSON.parse(readFileSync(resolve(repository, "apps/web/i18n/messages", locale + ".json"), "utf8")) as {
     appointments: { daily: string; date: string; cairoDay: string; chooseDate: string; refresh: string; nextPage: string; previousPage: string; openNamed: string; unavailable: string; openDay: string; pageResults: string };
-    booking: { snapshot: string; readback: string; net: string; service: string; newExamination: string; followUp: string; booked: string; newBooking: string; quoteNeedsChoice: string; quoteNeedsDiscount: string; discountPercentFormat: string; discountReasonRequired: string; confirmNeedsFallback: string };
+    booking: { snapshot: string; readback: string; net: string; service: string; newExamination: string; followUp: string; booked: string; confirmedSummary: string; newBooking: string; quoteNeedsChoice: string; quoteNeedsDiscount: string; discountPercentFormat: string; discountReasonRequired: string; confirmNeedsFallback: string };
     patientHistory: { appointmentDetail: string; openNamed: string; starts: string; ends: string; date: string };
   };
 }
@@ -543,7 +543,15 @@ async function intervalDisplay(page: Page, appointment: Appointment, surface: "r
 
 async function receiptContinuity(page: Page, original: Patient, receipt: Appointment, other: Patient) {
   const labels = displayMessages("en");
-  const summary = page.getByRole("region", { name: labels.booking.booked, exact: true });
+  for (const locale of ["ar", "en"] as const) {
+    await switchLocale(page, locale);
+    const { booking } = displayMessages(locale);
+    const confirmed = page.getByRole("region", { name: booking.confirmedSummary, exact: true });
+    await expect(confirmed).toBeVisible();
+    await expect(confirmed.getByRole("heading", { name: booking.booked, exact: true })).toHaveAccessibleDescription(new RegExp(original.id));
+    await expect(page.getByRole("region", { name: booking.booked, exact: true })).toHaveCount(0);
+  }
+  const summary = page.getByRole("region", { name: labels.booking.confirmedSummary, exact: true });
   const snapshot = summary.getByRole("region", { name: labels.booking.snapshot, exact: true });
   const verifyReceipt = async () => {
     await expect(summary.getByText(original.name_parts.join(" "), { exact: true })).toBeVisible();

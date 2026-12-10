@@ -314,6 +314,7 @@
     "priceVersion": "Pricing version",
     "appointmentNumber": "Appointment number",
     "booked": "Appointment booked. No attendance is recorded by booking.",
+    "confirmedSummary": "Confirmed booking",
     "confirmedReadback": "Patient: {name}. Record: {id}. Cairo date: {date}. {service}. Net service value: {net}.",
     "submit": "Confirm booking",
     "pending": "Processing…",

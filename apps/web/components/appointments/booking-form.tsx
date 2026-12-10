@@ -72,7 +72,7 @@ function ConfirmedSummary({ booking, onNext }: { booking: ConfirmedBooking; onNe
   const heading = useRef<HTMLHeadingElement>(null);
   const { receipt, patientName } = booking;
   useEffect(() => { heading.current?.focus(); }, []);
-  return <section className={styles.section} aria-labelledby="confirmed-booking-title">
+  return <section className={styles.section} aria-label={t("confirmedSummary")}>
     <h3 id="confirmed-booking-title" ref={heading} tabIndex={-1} className={styles.status}
       aria-describedby="confirmed-booking-description">{t("booked")}</h3>
     <p id="confirmed-booking-description" hidden>{t("confirmedReadback", {

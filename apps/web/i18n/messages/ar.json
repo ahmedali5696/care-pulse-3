@@ -314,6 +314,7 @@
     "priceVersion": "إصدار التسعير",
     "appointmentNumber": "رقم الموعد",
     "booked": "تم حجز الموعد. لا يُسجل الحضور بمجرد الحجز.",
+    "confirmedSummary": "الحجز المؤكد",
     "confirmedReadback": "المريض: {name}. معرّف السجل: {id}. تاريخ القاهرة: {date}. {service}. صافي قيمة الخدمة: {net}.",
     "submit": "تأكيد الحجز",
     "pending": "جارٍ المعالجة…",
