@@ -1384,8 +1384,8 @@ Fresh Arabic auth-only helper `.tools/t032-native-r10-auth-348381c.mjs`: separat
 
 | Actual role | Locale | Required prerequisite proof |
 | --- | --- | --- |
-| Owner | EN | Outside-window new-booking exception requires reason; localized associated missing-reason guidance/actionable focus, quote/confirmation withheld until valid reason; recovery with valid reason. |
-| Owner | AR | Same required-reason scenario in actual RTL, localized guidance/focus and valid reason recovery. |
+| Owner | EN | Per PRD FR-009c and `booking-form.tsx:127–137`, obtain an otherwise eligible authoritative quote with an empty exception reason; associated localized missing-reason guidance/actionable focus, booking confirmation disabled until a valid reason is entered, then enabled when all other prerequisites remain satisfied. |
+| Owner | AR | Same required-reason confirmation scenario in actual RTL: obtain the otherwise eligible authoritative quote with an empty exception reason, verify localized associated missing-reason guidance/actionable focus and disabled confirmation, then enabled confirmation with a valid reason when all other prerequisites remain satisfied. |
 | Ordinary Receptionist | EN | Outside-window new-booking exception reason visibly optional; legitimate empty reason satisfies prerequisite and authoritative quote. |
 | Ordinary Receptionist | AR | Same optional-reason scenario in actual RTL, localized guidance and legitimate empty-reason prerequisite/quote. |
 
