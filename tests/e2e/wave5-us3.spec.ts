@@ -11,6 +11,16 @@ const ownerEmail = "wave5-us3-owner@example.invalid";
 const receptionEmail = "wave5-us3-receptionist@example.invalid";
 const reason = "Synthetic U-03 acceptance";
 const none = { discount_type: "NONE", discount_value: "0.00", discount_reason: null };
+
+// Fixed checkpoints locate stalled awaits without logging request data.
+async function observeAwait<T>(stage: string, run: () => Promise<T>): Promise<T> {
+  const started = performance.now();
+  console.log("US3_AWAIT begin " + stage);
+  const completed = await run();
+  console.log("US3_AWAIT end " + stage + " ms=" + Math.round(performance.now() - started));
+  return completed;
+}
+
 type Envelope<T> = { data: T; revision: number };
 type Patient = { id: string; name_parts: string[] };
 type Session = { id: string; organization_id: string; role: string; operational_manager: boolean; revision: number; session_marker: string };
@@ -506,14 +516,14 @@ async function narrowBookingDuringCalendarRead(page: Page) {
   const intercepted = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   await page.route(path, async route => {
-    const response = await route.fetch();
+    const response = await observeAwait("narrow-calendar-transport", () => route.fetch());
     intercepted.resolve();
     await release.promise;
     await route.fulfill({ response });
   });
   try {
     await calendar.getByRole("button", { name: labels.refresh, exact: true }).click();
-    await intercepted.promise;
+    await observeAwait("narrow-calendar-intercepted", () => intercepted.promise);
     await expect(calendar.getByRole("listitem")).toHaveCount(0);
     await page.getByRole("button", { name: labels.newBooking, exact: true }).click();
     const heading = page.getByRole("heading", { name: labels.newBooking, exact: true });
@@ -529,7 +539,7 @@ async function narrowBookingDuringCalendarRead(page: Page) {
     await expect(heading).toBeInViewport({ ratio: 1 });
   } finally {
     release.resolve();
-    await page.unroute(path);
+    await observeAwait("narrow-calendar-unroute", () => page.unroute(path));
     await page.setViewportSize(original);
     await switchLocale(page, "en");
   }
@@ -774,7 +784,7 @@ async function holdCommittedBooking(page: Page) {
   await page.route(routePath, async route => {
     if (route.request().method() !== "POST") return route.continue();
     try {
-      const response = await route.fetch();
+      const response = await observeAwait("committed-booking-transport", () => route.fetch());
       const key = await route.request().headerValue("Idempotency-Key");
       const marker = await route.request().headerValue("X-CarePulse-Expected-Session");
       if (response.status() !== 201 || !key || !marker) throw new Error("Booking did not commit");
@@ -813,7 +823,7 @@ async function bookingAcrossHistory(page: Page, record: Patient, date: string, o
   const gate = await holdCommittedBooking(page);
   try {
     await confirm(page).click();
-    const committed = await gate.committed;
+    const committed = await observeAwait("history-booking-committed", () => gate.committed);
     await bookingExitGuards(page);
     const rowLink = page.getByRole("region", { name: "Daily appointments", exact: true }).getByRole("listitem").first().getByRole("link");
     await expect(rowLink).toHaveAttribute("aria-disabled", "true");
@@ -828,7 +838,7 @@ async function bookingAcrossHistory(page: Page, record: Patient, date: string, o
     await expect(page).toHaveURL(origin + "/");
     await page.goForward();
     await expect(page).toHaveURL(origin + "/appointments");
-    await gate.release();
+    await observeAwait("history-booking-release", () => gate.release());
     await expect(page.getByRole("button", { name: "New booking", exact: true })).toBeDisabled();
     const check = recovery.getByRole("button", { name: "Check original request" });
     await check.focus();
@@ -843,7 +853,7 @@ async function bookingAcrossHistory(page: Page, record: Patient, date: string, o
     const current = (await request<{ items: Appointment[] }>(page, "/api/appointments?patient_id=" + record.id + "&service_date=" + date)).data;
     expect(current.items.map(appointment => appointment.id)).toEqual([committed.id]);
     expect(privateFixture(["assert-booked-only", organization, committed.id])).toBe("BOOKED_ONLY");
-  } finally { await gate.dispose(); }
+  } finally { await observeAwait("history-booking-dispose", () => gate.dispose()); }
 }
 
 async function conflict(page: Page, record: Patient, date: string, body: object) {
@@ -877,24 +887,24 @@ async function replacementDuringRecovery(page: Page, record: Patient, date: stri
   try {
     await confirm(page).click();
     await expect(page.getByRole("button", { name: "Reconcile booking", exact: true })).toBeVisible();
-  } finally { await page.unroute(path); }
+  } finally { await observeAwait("replacement-booking-unroute", () => page.unroute(path)); }
   if (!committed) throw new Error("Original booking receipt unavailable");
   if (privateFixture(["clear-source"]) !== "SOURCE_RESET") throw new Error("Synthetic source isolation unavailable");
   const gate = await holdMutationDispatch(page, "/api/appointments");
   try {
-    const currentFacts = page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/appointments" &&
-      reply.request().method() === "GET" && new URL(reply.url()).searchParams.get("patient_id") === record.id);
+    const currentFacts = observeAwait("replacement-facts-response", () => page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/appointments" &&
+      reply.request().method() === "GET" && new URL(reply.url()).searchParams.get("patient_id") === record.id));
     await page.getByRole("button", { name: "Reconcile booking", exact: true }).click();
     const facts = await currentFacts;
     expect(facts.status()).toBe(200);
     expect((await facts.request().headerValue("X-CarePulse-Expected-Session")) === original.session_marker).toBe(true);
-    await gate.wait();
+    await observeAwait("replacement-dispatch-held", () => gate.wait());
     await request(page, "/api/auth/login", "POST", { email: receptionEmail, password });
     const replacement = (await request<Session>(page, "/api/session")).data;
     expect(replacement.id === original.id && replacement.organization_id === original.organization_id &&
       replacement.revision === original.revision && replacement.session_marker !== original.session_marker).toBe(true);
-    const denial = page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/appointments" && reply.request().method() === "POST");
-    await gate.release();
+    const denial = observeAwait("replacement-denial-response", () => page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/appointments" && reply.request().method() === "POST"));
+    await observeAwait("replacement-dispatch-release", () => gate.release());
     const response = await denial;
     expect(response.status()).toBe(401);
     const replay = response.request();
@@ -906,7 +916,7 @@ async function replacementDuringRecovery(page: Page, record: Patient, date: stri
     await expect(page.getByRole("region", { name: "Unresolved clinic request" })).toHaveCount(0);
     const current = (await request<{ items: Appointment[] }>(page, "/api/appointments?patient_id=" + record.id + "&service_date=" + date)).data;
     expect(current.items.map(appointment => appointment.id)).toEqual([committed.id]);
-  } finally { await gate.release().catch(() => {}); }
+  } finally { await observeAwait("replacement-final-release", () => gate.release()).catch(() => {}); }
 }
 
 async function lateBookingAfterReplacement(page: Page, record: Patient, date: string, password: string) {
@@ -918,14 +928,14 @@ async function lateBookingAfterReplacement(page: Page, record: Patient, date: st
   const gate = await holdCommittedBooking(page);
   try {
     await confirm(page).click();
-    const committed = await gate.committed;
+    const committed = await observeAwait("late-booking-committed", () => gate.committed);
     expect(committed.marker === original.session_marker).toBe(true);
     if (privateFixture(["clear-source"]) !== "SOURCE_RESET") throw new Error("Synthetic source isolation unavailable");
     await request(page, "/api/auth/login", "POST", { email: receptionEmail, password });
     const replacement = (await request<Session>(page, "/api/session")).data;
     expect(replacement.id === original.id && replacement.organization_id === original.organization_id &&
       replacement.revision === original.revision && replacement.session_marker !== original.session_marker).toBe(true);
-    await gate.release();
+    await observeAwait("late-booking-release", () => gate.release());
     await expect(page.getByRole("heading", { name: "Sign in to your clinic" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Price at booking" })).toHaveCount(0);
     await expect(page.getByRole("region", { name: "Unresolved clinic request" })).toHaveCount(0);
@@ -937,7 +947,7 @@ async function lateBookingAfterReplacement(page: Page, record: Patient, date: st
     await expect(page.getByRole("region", { name: "Unresolved clinic request" })).toHaveCount(0);
     const current = (await request<{ items: Appointment[] }>(page, "/api/appointments?patient_id=" + record.id + "&service_date=" + date)).data;
     expect(current.items.map(appointment => appointment.id)).toEqual([committed.id]);
-  } finally { await gate.dispose(); }
+  } finally { await observeAwait("late-booking-dispose", () => gate.dispose()); }
 }
 
 async function qualification(page: Page, source: Source, date: string) {
@@ -976,15 +986,18 @@ async function browseWithBookingDraft(page: Page, date: string, record: Patient,
   const readback = page.getByRole("region", { name: "Review booking details" });
   await expect(calendar.getByRole("status")).toHaveText(/^(Appointments on this page: \d+|No appointments match this date and filters\.)$/);
   // R16: browsing calendar rows must not discard a prepared follow-up booking.
-  for (const [key, value, change] of [
-    ["status", "Booked", () => filters.nth(0).selectOption("Booked")],
-    ["lane", "MAIN", () => filters.nth(1).selectOption("MAIN")],
-    ["patient_id", record.id, () => patientFilter.check()],
-    ["patient_id", null, () => patientFilter.uncheck()],
-    ["lane", null, () => filters.nth(1).selectOption("")],
-    ["status", null, () => filters.nth(0).selectOption("")],
+  for (const [stage, key, value, change] of [
+    ["status-apply", "status", "Booked", () => filters.nth(0).selectOption("Booked")],
+    ["lane-apply", "lane", "MAIN", () => filters.nth(1).selectOption("MAIN")],
+    ["patient-apply", "patient_id", record.id, () => patientFilter.check()],
+    ["patient-clear", "patient_id", null, () => patientFilter.uncheck()],
+    ["lane-clear", "lane", null, () => filters.nth(1).selectOption("")],
+    ["status-clear", "status", null, () => filters.nth(0).selectOption("")],
   ] as const) {
-    const [reply] = await Promise.all([calendarResponse(page, date), change()]);
+    const [reply] = await Promise.all([
+      observeAwait("r16-" + stage + "-response", () => calendarResponse(page, date)),
+      observeAwait<unknown>("r16-" + stage + "-action", change),
+    ]);
     expect(reply.status()).toBe(200);
     expect(new URL(reply.url()).searchParams.get(key)).toBe(value);
     const { data: listed } = await reply.json() as Envelope<CalendarPage>;
@@ -995,6 +1008,7 @@ async function browseWithBookingDraft(page: Page, date: string, record: Patient,
     await expect(page.getByRole("combobox", { name: "Select completed examination", exact: true })).toHaveValue(source.appointment.id);
     await expect(readback).toBeVisible();
     await expect(confirm(page)).toBeEnabled();
+    console.log("US3_PHASE r16-" + stage + "-verified");
   }
 }
 
@@ -1004,15 +1018,16 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
   const file = process.env.CP_WAVE5_US3_INVITE_LINK_FILE;
   if (!file) throw new Error("Missing private U-03 Owner invitation");
   const password = "Synthetic!" + randomBytes(24).toString("base64url");
-  const ownerContext = await browser.newContext({ baseURL: origin, locale: "en-US" });
-  const receptionContext = await browser.newContext({ baseURL: origin, locale: "en-US" });
+  const ownerContext = await observeAwait("owner-context", () => browser.newContext({ baseURL: origin, locale: "en-US" }));
+  const receptionContext = await observeAwait("reception-context", () => browser.newContext({ baseURL: origin, locale: "en-US" }));
   try {
-    const owner = await ownerContext.newPage();
-    const reception = await receptionContext.newPage();
-    await activate(owner, readFileSync(file, "utf8").trim(), ownerEmail, password);
+    const owner = await observeAwait("owner-page", () => ownerContext.newPage());
+    const reception = await observeAwait("reception-page", () => receptionContext.newPage());
+    await observeAwait("owner-activation", () => activate(owner, readFileSync(file, "utf8").trim(), ownerEmail, password));
     const session = (await request<Session>(owner, "/api/session")).data;
     expect(session.role).toBe("DOCTOR_OWNER");
-    await inviteReceptionist(owner, reception, session.organization_id, password);
+    await observeAwait("receptionist-invitation", () => inviteReceptionist(owner, reception, session.organization_id, password));
+    console.log("US3_PHASE fixture-setup");
     const configured = await pricing(owner, "100.00", true);
     const ordinary = await patient(owner, "Ordinary");
     const preferential = await patient(owner, "Preferential");
@@ -1029,6 +1044,7 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     expect((await qualification(owner, source, day7)).preferential_available).toBe(true);
     expect((await qualification(owner, source, day8)).preferential_available).toBe(false);
 
+    console.log("US3_PHASE open-booking");
     await schedule(owner, "OPEN", holiday);
     const originalViewport = reception.viewportSize()!;
     await reception.setViewportSize({ width: 390, height: 844 });
@@ -1046,14 +1062,14 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     await expect(slotRadios(reception)).toHaveCount(1);
     await slotRegion(reception).getByRole("radio", { name: "Open day · no fixed time" }).check();
     const openQuote = await quote(reception, "NEW_EXAMINATION");
-    await commitmentReadback(reception, { record: ordinary, date: openDate, quote: openQuote, service: "NEW_EXAMINATION" });
+    await observeAwait("open-readback", () => commitmentReadback(reception, { record: ordinary, date: openDate, quote: openQuote, service: "NEW_EXAMINATION" }));
     // Explicit calendar refresh still invalidates the selected slot and its quote.
     const [refreshedSlots] = await Promise.all([
-      reception.waitForResponse(reply => {
+      observeAwait("r16-refresh-slots-response", () => reception.waitForResponse(reply => {
         const url = new URL(reply.url());
         return url.pathname === "/api/slots" && url.searchParams.get("service_date") === openDate && reply.request().method() === "GET";
-      }),
-      calendarDay(reception, openDate, "en"),
+      })),
+      observeAwait("r16-calendar-refresh", () => calendarDay(reception, openDate, "en")),
     ]);
     expect(refreshedSlots.status()).toBe(200);
     await expect(slotRegion(reception).getByText("Booking mode:", { exact: false })).toBeVisible();
@@ -1062,6 +1078,7 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     await expect(reception.getByRole("region", { name: "Review booking details" })).toHaveCount(0);
     await slotRegion(reception).getByRole("radio", { name: "Open day · no fixed time" }).check();
     expect(await quote(reception, "NEW_EXAMINATION")).toEqual(openQuote);
+    console.log("US3_PHASE open-confirmation");
     const openReceipt = await booked(reception, session.organization_id, terms(ordinary, openDate, openSlots, openQuote), "NEW_EXAMINATION", "post");
     expect(openReceipt).toMatchObject({ booking_mode: "OPEN", starts_at: null, ends_at: null, base_egp: "100.00", net_egp: "100.00" });
     await expect(reception.getByRole("region", { name: "Price at booking" }).getByText("Starts (Cairo time)", { exact: true })).toHaveCount(0);
@@ -1073,8 +1090,9 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     await expect(reception.getByRole("button", { name: "New booking", exact: true })).toBeFocused();
     await expect(reception.getByRole("button", { name: "New booking", exact: true })).toBeInViewport({ ratio: 1 });
     await reception.setViewportSize(originalViewport);
-    await calendarIdentityProof(owner, reception, ordinary, { date: openDate, slots: openSlots, quote: openQuote });
+    await observeAwait("calendar-identity-proof", () => calendarIdentityProof(owner, reception, ordinary, { date: openDate, slots: openSlots, quote: openQuote }));
 
+    console.log("US3_PHASE exact-booking");
     await schedule(owner, "EXACT_TIME", holiday);
     await choosePatient(reception, preferential);
     let slots = await selectDate(reception, day7);
@@ -1087,7 +1105,7 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     let candidate = await chooseExact(reception, slots, 0);
     let evidence = await chooseSource(reception, source, day7, true);
     let current = await quote(reception, "FOLLOW_UP");
-    await browseWithBookingDraft(reception, day7, preferential, source);
+    await observeAwait("r16-browse-draft", () => browseWithBookingDraft(reception, day7, preferential, source));
     await commitmentReadback(reception, { record: preferential, date: day7, quote: current, service: "FOLLOW_UP", candidate });
     await chooseExact(reception, slots, 1);
     await expect(reception.getByRole("region", { name: "Review booking details" })).toHaveCount(0);
@@ -1095,6 +1113,7 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     candidate = await chooseExact(reception, slots, 0);
     current = await quote(reception, "FOLLOW_UP");
     // Change the real policy after quote but before the browser command.
+    console.log("US3_PHASE price-conflict");
     await pricing(owner, "120.00");
     await conflict(reception, preferential, day7, followupTerms(terms(preferential, day7, slots, current, candidate), evidence));
     slots = await selectDate(reception, day7);
@@ -1103,6 +1122,7 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     current = await quote(reception, "FOLLOW_UP");
 
     // Another authorized actor takes the exact offered interval; no simulated response.
+    console.log("US3_PHASE slot-conflict");
     await choosePatient(owner, ordinary);
     const ownerSlots = await selectDate(owner, day7);
     const ownerCandidate = await chooseExact(owner, ownerSlots, 0);
@@ -1126,6 +1146,7 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     expect(Date.parse(exactReceipt.ends_at!)).toBe(Date.parse(candidate.ends_at));
     await intervalDisplay(reception, exactReceipt, "receipt");
 
+    console.log("US3_PHASE source-conflict-fallback");
     await choosePatient(reception, fallback);
     slots = await selectDate(reception, day7);
     candidate = await chooseExact(reception, slots, 2);
@@ -1177,6 +1198,7 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     }, "NEW_EXAMINATION");
     expect(fallbackReceipt).toMatchObject({ base_egp: "120.00", net_egp: "90.00", discount_type: "PERCENT", discount_value: "25" });
     await expect(reception.getByRole("region", { name: "Price at booking" }).getByText("25%", { exact: true })).toBeVisible();
+    console.log("US3_PHASE frozen-price-history");
     await pricing(owner, "150.00");
     for (const receipt of [openReceipt, exactReceipt, fallbackReceipt]) {
       const current = (await request<Appointment>(owner, "/api/appointments/" + receipt.id)).data;
@@ -1190,10 +1212,14 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
         await intervalDisplay(page, receipt, "history");
       }
     }
-    await bookingAcrossHistory(reception, historyPatient, day7, session.organization_id);
-    await replacementDuringRecovery(reception, ordinary, dayAfter(completion, 4), password);
-    await lateBookingAfterReplacement(reception, ordinary, dayAfter(completion, 5), password);
+    await observeAwait("booking-history-recovery", () => bookingAcrossHistory(reception, historyPatient, day7, session.organization_id));
+    await observeAwait("replacement-during-recovery", () => replacementDuringRecovery(reception, ordinary, dayAfter(completion, 4), password));
+    await observeAwait("late-booking-replacement", () => lateBookingAfterReplacement(reception, ordinary, dayAfter(completion, 5), password));
+    console.log("US3_PHASE body-complete");
   } finally {
-    await Promise.all([ownerContext.close(), receptionContext.close()]);
+    await Promise.all([
+      observeAwait("owner-context-cleanup", () => ownerContext.close()),
+      observeAwait("reception-context-cleanup", () => receptionContext.close()),
+    ]);
   }
 });
