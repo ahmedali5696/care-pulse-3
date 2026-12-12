@@ -153,6 +153,21 @@ async function registerPatient(page: Page, name: string, evidence: "declared" | 
     await expect(birth).toBeFocused();
     await expect(birth).toHaveAccessibleDescription(/Enter a date that is not in the future/);
     await birth.fill("1990-01-01");
+    const declared = form.getByLabel("Declared age (years)", { exact: true });
+    const reference = form.getByLabel("Age reference date", { exact: true });
+    await form.getByLabel("Use declared age").check();
+    await expect(birth).toHaveCount(0);
+    await declared.fill("31");
+    await reference.fill("2026-01-01");
+    await form.getByLabel("Use date of birth").check();
+    await expect(birth).toHaveValue("1990-01-01");
+    await expect(declared).toHaveCount(0);
+    await expect(reference).toHaveCount(0);
+    await form.getByLabel("Use declared age").check();
+    await expect(declared).toHaveValue("31");
+    await expect(reference).toHaveValue("2026-01-01");
+    await form.getByLabel("Use date of birth").check();
+    await expect(birth).toHaveValue("1990-01-01");
   }
   const [response] = await Promise.all([
     observeAwait("register-response", () => page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/patients" && reply.request().method() === "POST")),
@@ -160,6 +175,11 @@ async function registerPatient(page: Page, name: string, evidence: "declared" | 
   ]);
   expect(response.status()).toBe(201);
   const { data: patient } = await response.json() as Envelope<ReadPatient>;
+  if (evidence === "birth") {
+    const chosen = { date_of_birth: "1990-01-01", declared_age: null, age_reference_date: null };
+    expect(response.request().postDataJSON()).toMatchObject(chosen);
+    expect(patient).toMatchObject(chosen);
+  }
   await expect(page.getByText("Patient registered: " + name, { exact: true })).toBeVisible();
   return patient;
 }
@@ -190,6 +210,12 @@ async function lostRegistrationAcrossHistory(page: Page) {
   await page.getByRole("navigation", { name: "Clinic navigation" }).getByRole("link", { name: "Patients", exact: true }).click();
   await expect(page).toHaveURL(origin + "/patients");
   const form = await registrationForm(page, firstName, "declared");
+  await form.getByLabel("Use date of birth").check();
+  await form.getByLabel("Date of birth", { exact: true }).fill("1990-01-01");
+  await form.getByLabel("Use declared age").check();
+  await expect(form.getByLabel("Declared age (years)", { exact: true })).toHaveValue("31");
+  await expect(form.getByLabel("Age reference date", { exact: true })).toHaveValue("2026-01-01");
+  await expect(form.getByLabel("Date of birth", { exact: true })).toHaveCount(0);
   const path = origin + "/api/patients";
   let original: { body: string | null; key: string; marker: string; patient: ReadPatient } | undefined;
   let replayMatched = false;
@@ -237,6 +263,8 @@ async function lostRegistrationAcrossHistory(page: Page) {
     await expect(recovery.getByText("The original request has a verified result.")).toBeVisible();
     expect(replayMatched).toBe(true);
     if (!original) throw new Error("Original committed registration unavailable");
+    expect(JSON.parse(original.body ?? "{}")).toMatchObject({ date_of_birth: null, declared_age: "31", age_reference_date: "2026-01-01" });
+    expect(original.patient).toMatchObject({ date_of_birth: null, age_reference_date: "2026-01-01" });
     await assertPrivateState(page, [original.marker, original.key, firstName, JSON.stringify(original.patient.name_parts), sharedPhone]);
     await recovery.getByRole("button", { name: "Review complete — continue" }).click();
     await expect(recovery).toHaveCount(0);
@@ -520,6 +548,15 @@ async function registryPaginationProof(page: Page) {
     const next = region.getByRole("button", { name: labels.nextPage, exact: true });
     const pageCount = (count: number) => labels.pageCount.replace("{count, number}", new Intl.NumberFormat(locale).format(count));
     await expect(status).toContainText(labels.choosePatient);
+    await page.evaluate(() => document.fonts.ready.then(() => true));
+    const controls = [page.getByLabel(labels.searchName, { exact: true }), page.getByLabel(labels.searchPhone, { exact: true }),
+      page.getByRole("combobox", { name: labels.recordStatus, exact: true }), page.getByRole("button", { name: labels.search, exact: true })];
+    const bounds = await Promise.all(controls.map(control => control.evaluate(element => {
+      const { width, height } = element.getBoundingClientRect();
+      return { width, height };
+    })));
+    expect(bounds.every(box => box.width >= 44 && box.height >= 44)).toBe(true);
+    expect(Math.max(...bounds.map(box => box.height)) - Math.min(...bounds.map(box => box.height))).toBeLessThanOrEqual(1);
     await page.getByLabel(labels.searchName, { exact: true }).fill(name);
     const pageRead = (url: URL) => url.pathname === "/api/patients" && url.searchParams.get("name") === name;
     await page.route(pageRead, route => route.abort(), { times: 1 });
@@ -538,8 +575,10 @@ async function registryPaginationProof(page: Page) {
     await page.keyboard.press("Tab");
     await expect(next).toBeFocused();
     let release!: () => void;
+    let requestedCursor: string | null = null;
     const loadingGate = new Promise<void>(resolve => { release = resolve; });
     await page.route(url => pageRead(url) && url.searchParams.has("cursor"), async route => {
+      requestedCursor = new URL(route.request().url()).searchParams.get("cursor");
       await loadingGate;
       await route.continue();
     }, { times: 1 });
@@ -556,6 +595,30 @@ async function registryPaginationProof(page: Page) {
     expect(first).not.toContain(await rows.getByRole("link").getAttribute("href"));
     await page.keyboard.press("Tab");
     await expect(rows.getByRole("link")).toBeFocused();
+    const selectedHref = await rows.getByRole("link").getAttribute("href");
+    expect(selectedHref).toBeTruthy();
+    expect(requestedCursor).toBeTruthy();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(origin + selectedHref);
+    const detail = patientMessages(locale).patientDetail;
+    await expect(page.getByRole("heading", { name: detail.title, exact: true })).toBeVisible();
+    const [returned] = await Promise.all([
+      page.waitForResponse(reply => {
+        const url = new URL(reply.url());
+        return reply.request().method() === "GET" && url.origin === origin && pageRead(url) &&
+          url.searchParams.get("cursor") === requestedCursor && url.searchParams.get("archived") === "false" &&
+          url.searchParams.get("limit") === "25" && !url.searchParams.has("phone");
+      }),
+      page.getByRole("link", { name: detail.back, exact: true }).click(),
+    ]);
+    expect(returned.status()).toBe(200);
+    expect(await returned.headerValue("cache-control")).toContain("no-store");
+    await expect(page).toHaveURL(origin + "/patients");
+    await expect(page.getByLabel(labels.searchName, { exact: true })).toHaveValue(name);
+    await expect(rows).toHaveCount(1);
+    await expect(rows.getByRole("link")).toHaveAttribute("href", selectedHref!);
+    await expect(rows.getByRole("link")).toBeFocused();
+    await assertPrivateState(page, [name, requestedCursor!]);
     await page.keyboard.press("Shift+Tab");
     await expect(next).toBeFocused();
     await page.keyboard.press("Shift+Tab");
@@ -580,6 +643,22 @@ async function registryPaginationProof(page: Page) {
     await expect(page.getByRole("combobox", { name: labels.recordStatus, exact: true })).toHaveValue("false");
     await expect(status).toContainText(labels.choosePatient);
     await expect(rows).toHaveCount(25);
+    if (locale === "en") {
+      await page.getByLabel(labels.searchName, { exact: true }).fill(name);
+      await page.getByRole("button", { name: labels.search, exact: true }).click();
+      await expect(status).toContainText(labels.choosePatient);
+      await expect(rows).toHaveCount(25);
+      await rows.getByRole("link").first().click();
+      await expect(page.getByRole("heading", { name: detail.title, exact: true })).toBeVisible();
+      await page.getByRole("link", { name: "CarePulse", exact: true }).click();
+      await expect(page).toHaveURL(origin + "/");
+      await page.getByRole("navigation", { name: "Clinic navigation" }).getByRole("link", { name: "Patients", exact: true }).click();
+      await expect(page.getByLabel(labels.searchName, { exact: true })).toHaveValue("");
+      await expect(page.getByLabel(labels.searchPhone, { exact: true })).toHaveValue("");
+      await expect(status).toContainText(labels.choosePatient);
+      await expect(previous).toBeDisabled();
+      await assertPrivateState(page, [name, requestedCursor!]);
+    }
   }
   await switchPatientLocale(page, "en");
 }
@@ -590,6 +669,7 @@ async function saveEdit(page: Page, id: string, status: number) {
     page.getByRole("button", { name: "Save changes", exact: true }).click(),
   ]);
   expect(response.status()).toBe(status);
+  return response;
 }
 
 async function loseRevisionResponse(page: Page, path: string, method: "PATCH" | "POST", buttonName: string, notice: string) {
@@ -642,15 +722,41 @@ async function loseRevisionResponse(page: Page, path: string, method: "PATCH" | 
 }
 
 async function conflictProof(owner: Page, reception: Page, patient: ReadPatient) {
+  const declared = owner.getByLabel("Declared age (years)", { exact: true });
+  const reference = owner.getByLabel("Age reference date", { exact: true });
+  const birth = owner.getByLabel("Date of birth", { exact: true });
+  await owner.getByLabel("Use date of birth").check();
+  await birth.fill("1990-01-01");
+  await owner.getByLabel("Use declared age").check();
+  await expect(declared).toHaveValue(patient.declared_age!);
+  await expect(reference).toHaveValue(patient.age_reference_date!);
+  await expect(owner.getByRole("button", { name: "Save changes", exact: true })).toBeDisabled();
   await owner.getByRole("textbox", { name: "Drug allergies", exact: true }).fill("Synthetic preserved draft");
   await reception.goto("/patients/" + patient.id);
   await reception.getByRole("textbox", { name: "Food allergies", exact: true }).fill("Synthetic concurrent edit");
   await saveEdit(reception, patient.id, 200);
-  await saveEdit(owner, patient.id, 409);
+  const stale = await saveEdit(owner, patient.id, 409);
+  expect(stale.request().postDataJSON()).toEqual({ drug_allergies: "Synthetic preserved draft", expected_demographic_revision: patient.demographic_revision });
   await expect(owner.getByRole("textbox", { name: "Drug allergies", exact: true })).toHaveValue("Synthetic preserved draft");
   await expect(owner.getByRole("textbox", { name: "Food allergies", exact: true })).toHaveValue("Synthetic concurrent edit");
   await expect(owner.getByRole("button", { name: "Save changes", exact: true })).toBeDisabled();
-  await owner.getByLabel("I have reviewed the current record and confirm these edits.").check();
+  await owner.getByLabel("Use date of birth").check();
+  await expect(birth).toHaveValue("");
+  await owner.getByLabel("Use declared age").check();
+  await expect(declared).toHaveValue(patient.declared_age!);
+  await expect(reference).toHaveValue(patient.age_reference_date!);
+  const confirmation = owner.getByLabel("I have reviewed the current record and confirm these edits.");
+  const save = owner.getByRole("button", { name: "Save changes", exact: true });
+  await expect(confirmation).not.toBeChecked();
+  await expect(confirmation).toHaveCSS("accent-color", "rgb(8, 122, 119)");
+  await confirmation.focus();
+  await owner.keyboard.press("Space");
+  await expect(confirmation).toBeChecked();
+  await expect(save).toBeEnabled();
+  await owner.keyboard.press("Space");
+  await expect(confirmation).not.toBeChecked();
+  await expect(save).toBeDisabled();
+  await confirmation.check();
   const committed = await loseRevisionResponse(owner, "/api/patients/" + patient.id, "PATCH", "Save changes",
     "The current record matches your intended changes. No further update was sent.");
   const current = (await request<ReadPatient>(owner, "/api/patients/" + patient.id)).data;

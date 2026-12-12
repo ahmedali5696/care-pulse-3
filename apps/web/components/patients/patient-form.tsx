@@ -113,6 +113,7 @@ export function PatientForm({ patient, onSaved, onRefresh, onCancel }: PatientFo
   const [baseline, setBaseline] = useState(patient);
   const [draft, setDraft] = useState(() => fieldsFrom(patient));
   const [mode, setMode] = useState<AgeMode>(() => evidenceMode(patient));
+  const inactiveAge = useRef<Pick<PatientFields, typeof ageFields[number]> | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [pending, setPending] = useState(false);
@@ -160,8 +161,18 @@ export function PatientForm({ patient, onSaved, onRefresh, onCancel }: PatientFo
 
   function switchEvidence(next: AgeMode) {
     if (isLocked() || next === mode) return;
+    const restored = inactiveAge.current;
+    inactiveAge.current = {
+      date_of_birth: draft.date_of_birth,
+      declared_age: draft.declared_age,
+      age_reference_date: draft.age_reference_date,
+    };
     setMode(next);
-    setDraft(previous => ({ ...previous, date_of_birth: null, declared_age: null, age_reference_date: null }));
+    setDraft(previous => ({ ...previous,
+      date_of_birth: next === "birth" ? restored?.date_of_birth ?? null : null,
+      declared_age: next === "declared" ? restored?.declared_age ?? null : null,
+      age_reference_date: next === "declared" ? restored?.age_reference_date ?? null : null,
+    }));
     setErrors({});
     setConfirmed(false);
     if (!reviewRequired) setNotice(null);
@@ -170,6 +181,7 @@ export function PatientForm({ patient, onSaved, onRefresh, onCancel }: PatientFo
   function acceptFresh(fresh: ReadPatient, previous: ReadPatient, reason: "conflict" | "unknownEdit") {
     const rebased = rebaseDraft(draft, previous, fresh);
     const stillEdited = Object.keys(editedFields(rebased, fresh)).length > 0;
+    inactiveAge.current = null;
     setBaseline(fresh);
     setDraft(rebased);
     setMode(rebased.declared_age !== null || rebased.age_reference_date !== null ? "declared" : rebased.date_of_birth !== null ? "birth" : mode);
@@ -223,6 +235,7 @@ export function PatientForm({ patient, onSaved, onRefresh, onCancel }: PatientFo
   }
 
   function saveConfirmed(saved: ReadPatient, command: RecoveryCommand, requestSignal: AbortSignal) {
+    inactiveAge.current = null;
     setBaseline(saved);
     setDraft(fieldsFrom(saved));
     setMode(evidenceMode(saved));

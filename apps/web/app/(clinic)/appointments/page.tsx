@@ -59,7 +59,7 @@ export default function AppointmentsPage() {
   function changeFilters(next: CalendarFilters) {
     if (recovery.isLocked()) return;
     setFilters(next);
-    refreshFacts(signal);
+    if (next.date !== filters.date) refreshFacts(signal);
   }
   function choosePatient(next: ReadPatient | null) {
     if (recovery.isLocked()) return;
@@ -85,6 +85,7 @@ export default function AppointmentsPage() {
     </header>
     {mounted && <div ref={composition} className={styles.composition}>
       <Calendar filters={filters} onFilters={changeFilters} generation={refresh.generation} refreshScope={refresh.scope}
+        onRefresh={() => { if (!recovery.isLocked()) refreshFacts(signal); }}
         patient={patient ? { id: patient.id, name: patient.name_parts.join(" ") } : null} locked={locked} />
       {booking && <section id="booking-panel" className={styles.panel} aria-labelledby="new-booking-title">
         <div className={styles.heading}><h2 id="new-booking-title" ref={bookingHeading} tabIndex={-1}>{t("newBooking")}</h2>

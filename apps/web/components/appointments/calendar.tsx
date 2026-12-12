@@ -83,16 +83,16 @@ function useCalendarRead<T>(path: string | null, generation: number | string, re
 
 type CalendarProps = {
   filters: CalendarFilters; onFilters: (filters: CalendarFilters) => void;
+  onRefresh: () => void;
   patient: { id: string; name: string } | null; locked: boolean; generation: number; refreshScope: AbortSignal;
 };
 
-export function Calendar({ filters, onFilters, patient, locked, generation, refreshScope }: CalendarProps) {
+export function Calendar({ filters, onFilters, onRefresh, patient, locked, generation, refreshScope }: CalendarProps) {
   const { recovery } = useProtectedSession();
   const t = useTranslations("appointments");
   const history = useTranslations("patientHistory");
   const locale = useLocale();
   const [pagination, setPagination] = useState<{ scope: string; cursors: string[] } | null>(null);
-  const [retry, setRetry] = useState(0);
   const scope = JSON.stringify([filters, generation]);
   const cursors = pagination?.scope === scope ? pagination.cursors : [];
   const query = new URLSearchParams({ service_date: filters.date, limit: "25" });
@@ -100,7 +100,7 @@ export function Calendar({ filters, onFilters, patient, locked, generation, refr
   if (filters.lane) query.set("lane", filters.lane);
   if (filters.patientId) query.set("patient_id", filters.patientId);
   if (cursors.length) query.set("cursor", cursors[cursors.length - 1]!);
-  const listing = useCalendarRead<AppointmentPage>(filters.date ? "/api/appointments?" + query : null, generation + ":" + retry, refreshScope);
+  const listing = useCalendarRead<AppointmentPage>(filters.date ? "/api/appointments?" + query : null, generation, refreshScope);
   const page = listing && "data" in listing && hasValidPatientNames(listing.data) ? listing.data : null;
   const error = listing && ("error" in listing ? listing.error : !page ? "unavailable" : null);
   const status = !filters.date ? t("chooseDate") : !listing ? t("loading") : error ? t(error) :
@@ -139,7 +139,7 @@ export function Calendar({ filters, onFilters, patient, locked, generation, refr
     {patient && <label><input type="checkbox" disabled={locked} checked={filters.patientId === patient.id}
       onChange={event => change({ patientId: event.target.checked ? patient.id : "" })} /> {t("onlyPatient", { name: "\u2068" + patient.name + "\u2069" })}</label>}
     <div className={`${styles.heading} ${styles.calendarRefresh}`}>
-      <button className="button-secondary" disabled={locked} onClick={() => { if (recovery.isLocked()) return; setRetry(previous => previous + 1); change({}); }}>{t("refresh")}</button>
+      <button className="button-secondary" disabled={locked} onClick={() => { if (recovery.isLocked()) return; setPagination(null); onRefresh(); }}>{t("refresh")}</button>
     </div>
     <p role="status" className={error ? styles.error : styles.muted}>{status}</p>
     <div className={styles.actions}>

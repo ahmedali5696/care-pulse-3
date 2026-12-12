@@ -968,6 +968,36 @@ function followupTerms(base: object, source: Qualification) {
     expected_visit_revision: source.visit_revision };
 }
 
+async function browseWithBookingDraft(page: Page, date: string, record: Patient, source: Source) {
+  const calendar = page.getByRole("region", { name: "Daily appointments", exact: true });
+  const filters = calendar.getByRole("combobox");
+  await expect(filters).toHaveCount(2);
+  const patientFilter = calendar.getByRole("checkbox");
+  const readback = page.getByRole("region", { name: "Review booking details" });
+  await expect(calendar.getByRole("status")).toHaveText(/^(Appointments on this page: \d+|No appointments match this date and filters\.)$/);
+  // R16: browsing calendar rows must not discard a prepared follow-up booking.
+  for (const [key, value, change] of [
+    ["status", "Booked", () => filters.nth(0).selectOption("Booked")],
+    ["lane", "MAIN", () => filters.nth(1).selectOption("MAIN")],
+    ["patient_id", record.id, () => patientFilter.check()],
+    ["patient_id", null, () => patientFilter.uncheck()],
+    ["lane", null, () => filters.nth(1).selectOption("")],
+    ["status", null, () => filters.nth(0).selectOption("")],
+  ] as const) {
+    const [reply] = await Promise.all([calendarResponse(page, date), change()]);
+    expect(reply.status()).toBe(200);
+    expect(new URL(reply.url()).searchParams.get(key)).toBe(value);
+    const { data: listed } = await reply.json() as Envelope<CalendarPage>;
+    await expect(calendar.getByRole("status")).toHaveText(listed.items.length
+      ? "Appointments on this page: " + listed.items.length : "No appointments match this date and filters.");
+    await expect(slotRadios(page).nth(0)).toBeChecked();
+    await expect(page.getByRole("combobox", { name: "Service type", exact: true })).toHaveValue("FOLLOW_UP");
+    await expect(page.getByRole("combobox", { name: "Select completed examination", exact: true })).toHaveValue(source.appointment.id);
+    await expect(readback).toBeVisible();
+    await expect(confirm(page)).toBeEnabled();
+  }
+}
+
 test("calendar booking confirms server slots, frozen terms and explicit follow-up fallback after conflicts", async ({ browser }) => {
   test.setTimeout(180_000);
   disposableProject();
@@ -1017,6 +1047,21 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     await slotRegion(reception).getByRole("radio", { name: "Open day · no fixed time" }).check();
     const openQuote = await quote(reception, "NEW_EXAMINATION");
     await commitmentReadback(reception, { record: ordinary, date: openDate, quote: openQuote, service: "NEW_EXAMINATION" });
+    // Explicit calendar refresh still invalidates the selected slot and its quote.
+    const [refreshedSlots] = await Promise.all([
+      reception.waitForResponse(reply => {
+        const url = new URL(reply.url());
+        return url.pathname === "/api/slots" && url.searchParams.get("service_date") === openDate && reply.request().method() === "GET";
+      }),
+      calendarDay(reception, openDate, "en"),
+    ]);
+    expect(refreshedSlots.status()).toBe(200);
+    await expect(slotRegion(reception).getByText("Booking mode:", { exact: false })).toBeVisible();
+    await expect(slotRadios(reception).first()).not.toBeChecked();
+    await expect(confirm(reception)).toHaveCount(0);
+    await expect(reception.getByRole("region", { name: "Review booking details" })).toHaveCount(0);
+    await slotRegion(reception).getByRole("radio", { name: "Open day · no fixed time" }).check();
+    expect(await quote(reception, "NEW_EXAMINATION")).toEqual(openQuote);
     const openReceipt = await booked(reception, session.organization_id, terms(ordinary, openDate, openSlots, openQuote), "NEW_EXAMINATION", "post");
     expect(openReceipt).toMatchObject({ booking_mode: "OPEN", starts_at: null, ends_at: null, base_egp: "100.00", net_egp: "100.00" });
     await expect(reception.getByRole("region", { name: "Price at booking" }).getByText("Starts (Cairo time)", { exact: true })).toHaveCount(0);
@@ -1042,6 +1087,8 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     let candidate = await chooseExact(reception, slots, 0);
     let evidence = await chooseSource(reception, source, day7, true);
     let current = await quote(reception, "FOLLOW_UP");
+    await browseWithBookingDraft(reception, day7, preferential, source);
+    await commitmentReadback(reception, { record: preferential, date: day7, quote: current, service: "FOLLOW_UP", candidate });
     await chooseExact(reception, slots, 1);
     await expect(reception.getByRole("region", { name: "Review booking details" })).toHaveCount(0);
     await expect(confirm(reception)).toBeDisabled();

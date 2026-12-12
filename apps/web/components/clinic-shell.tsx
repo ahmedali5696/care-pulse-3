@@ -3,15 +3,17 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { LayoutGrid, CalendarCheck, CalendarDays, LogOut, ArrowRight, Users } from "lucide-react";
 import { apiRequest, ApiError, bindProtectedRequest, getSession, sameAuthority, SESSION_LOST, SESSION_UNAVAILABLE, type Session } from "../lib/api";
 import { RecoveryNotice, useCommandRecovery, type RecoveryControl } from "./command-recovery";
 import { LocaleSwitcher } from "./locale-switcher";
+import type { PatientQuery } from "./patients/patient-choice";
 import styles from "./clinic-shell.module.css";
 
 type Phase = "ready" | "checking" | "unavailable" | "lost" | "signingOut" | "logoutFailed";
-const ProtectedContext = createContext<{ session: Session; signal: AbortSignal; request: typeof apiRequest; recovery: RecoveryControl } | null>(null);
+type DirectoryReturn = { query: PatientQuery; trail: (string | undefined)[]; patientId: string };
+const ProtectedContext = createContext<{ session: Session; signal: AbortSignal; request: typeof apiRequest; recovery: RecoveryControl; ready: boolean; directoryReturn: RefObject<DirectoryReturn | null> } | null>(null);
 
 export function useProtectedSession() {
   const scope = useContext(ProtectedContext);
@@ -193,8 +195,21 @@ export function ClinicShell({ initialSession, children }: { initialSession: Sess
   const { session, phase, signal, shell, revalidate, signOut } = useLiveSession(initialSession, pathname);
   const request = useMemo(() => bindProtectedRequest(session, signal), [session, signal]);
   const recovery = useCommandRecovery(session, signal, pathname);
+  const directoryReturn = useRef<DirectoryReturn | null>(null);
   const notice = useRef<HTMLElement>(null);
   const detached = recovery.pending?.detached;
+  useLayoutEffect(() => {
+    const clear = () => { directoryReturn.current = null; };
+    clear();
+    if (signal.aborted) return;
+    signal.addEventListener("abort", clear, { once: true });
+    return () => { signal.removeEventListener("abort", clear); clear(); };
+  }, [signal, recovery.generation]);
+  useLayoutEffect(() => {
+    const saved = directoryReturn.current;
+    if (saved && (signal.aborted || phase === "unavailable" || detached ||
+        (pathname !== "/patients" && pathname !== "/patients/" + saved.patientId))) directoryReturn.current = null;
+  }, [pathname, phase, signal, detached]);
   useEffect(() => {
     if (detached && phase === "ready") notice.current?.focus();
   }, [detached, phase]);
@@ -235,7 +250,7 @@ export function ClinicShell({ initialSession, children }: { initialSession: Sess
         </header>
         <main id="clinic-content" tabIndex={-1} className={styles.content}>
           <RecoveryNotice recovery={recovery} notice={notice} />
-          <ProtectedContext.Provider key={recovery.generation} value={{ session, signal, request, recovery }}>
+          <ProtectedContext.Provider key={recovery.generation} value={{ session, signal, request, recovery, ready: phase === "ready", directoryReturn }}>
             {children}
           </ProtectedContext.Provider>
         </main>

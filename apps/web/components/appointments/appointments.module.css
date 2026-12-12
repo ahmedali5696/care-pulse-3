@@ -43,6 +43,7 @@
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-control);
 }
+.panel[aria-labelledby="calendar-title"] > .fields select { padding-block: .1875rem; }
 .page input[aria-invalid="true"] { border-color: var(--color-danger); }
 .page button[aria-disabled="true"] { background: var(--color-mist); color: var(--color-muted); cursor: not-allowed; }
 .page :is(button, a, input, select, textarea, [tabindex]) { scroll-margin-block: .75rem; }

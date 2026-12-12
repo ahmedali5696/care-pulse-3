@@ -14,18 +14,19 @@ type Query = PatientQuery;
 type Listing = { query: Query; page?: PatientPage; error?: PatientListError };
 const activeFilters: Filters = { name: "", phone: "", archived: false };
 
-function PatientChoice({ patient }: { patient: ReadPatient }) {
+function PatientChoice({ patient, onOpen }: { patient: ReadPatient; onOpen: (id: string) => void }) {
   const t = useTranslations("patientRegistry");
   const { recovery } = useProtectedSession();
   return <li className={styles.row}>
     <PatientChoiceIdentity patient={patient} />
-    <Link className="button-secondary" href={"/patients/" + patient.id} prefetch={false} aria-disabled={recovery.locked} onNavigate={event => { if (recovery.isLocked()) event.preventDefault(); }} aria-label={t("openNamed", { name: patient.name_parts.join(" "), id: patient.id })}>{t("openPatient")}</Link>
+    <Link className="button-secondary" href={"/patients/" + patient.id} prefetch={false} aria-disabled={recovery.locked} onNavigate={event => { if (recovery.isLocked()) event.preventDefault(); else onOpen(patient.id); }} aria-label={t("openNamed", { name: patient.name_parts.join(" "), id: patient.id })}>{t("openPatient")}</Link>
   </li>;
 }
 
 export default function PatientDirectory() {
   const t = useTranslations("patientRegistry");
-  const { signal, request, recovery } = useProtectedSession();
+  const { signal, request, recovery, ready, directoryReturn } = useProtectedSession();
+  const { isLocked, locked } = recovery;
   const [mounted, setMounted] = useState(false);
   const [filters, setFilters] = useState<Filters>(activeFilters);
   const [query, setQuery] = useState<Query>(activeFilters);
@@ -39,15 +40,27 @@ export default function PatientDirectory() {
   const registrationFromEmpty = useRef(false);
   const savedLink = useRef<HTMLAnchorElement>(null);
   const resultsHeading = useRef<HTMLHeadingElement>(null);
+  const returnFocus = useRef<string | null>(null);
   const current = listing?.query === query ? listing : null;
   const page = current?.page;
   const filtersChanged = filters.name !== query.name || filters.phone !== query.phone || filters.archived !== query.archived;
   const unfiltered = !query.name && !query.phone && !query.archived && !query.cursor;
   const empty = !filtersChanged && page?.items.length === 0;
 
-  useEffect(() => setMounted(true), []);
   useEffect(() => {
-    if (filtersChanged) return;
+    const saved = directoryReturn.current;
+    directoryReturn.current = null;
+    if (saved && !signal.aborted && !isLocked()) {
+      const { name, phone, archived } = saved.query;
+      setFilters({ name, phone, archived });
+      setQuery(saved.query);
+      setTrail(saved.trail);
+      returnFocus.current = saved.patientId;
+    }
+    setMounted(true);
+  }, [directoryReturn, signal, isLocked]);
+  useEffect(() => {
+    if (!mounted || filtersChanged) return;
     const controller = new AbortController();
     const readSignal = AbortSignal.any([signal, controller.signal, AbortSignal.timeout(15_000)]);
     async function load() {
@@ -61,23 +74,46 @@ export default function PatientDirectory() {
     }
     void load();
     return () => controller.abort();
-  }, [query, signal, filtersChanged, request]);
+  }, [mounted, query, signal, filtersChanged, request]);
 
   useEffect(() => {
+    if (returnFocus.current) return;
     if (registration) registrationHeading.current?.focus();
     else if (registered) savedLink.current?.focus();
     else (registrationFromEmpty.current ? emptyRegistrationButton.current ?? registrationButton.current : registrationButton.current)?.focus();
   }, [registration, registered]);
 
+  useEffect(() => {
+    const selected = returnFocus.current;
+    if (!selected || !ready || !current || locked || signal.aborted) return;
+    const frame = requestAnimationFrame(() => {
+      if (signal.aborted || isLocked() || returnFocus.current !== selected) return;
+      returnFocus.current = null;
+      if (filtersChanged || registration) return;
+      const heading = resultsHeading.current;
+      const link = Array.from(heading?.parentElement?.querySelectorAll<HTMLAnchorElement>("a[href]") ?? [])
+        .find(anchor => anchor.getAttribute("href") === "/patients/" + selected);
+      if (document.activeElement === document.body || document.activeElement === document.getElementById("clinic-content")) (link ?? heading)?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [ready, current, filtersChanged, registration, locked, isLocked, signal]);
+
+  function rememberSelection(patientId: string) {
+    if (signal.aborted || recovery.isLocked() || filtersChanged || !current?.page) return;
+    directoryReturn.current = { query, trail, patientId };
+  }
+
   function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (recovery.isLocked()) return;
+    returnFocus.current = null;
     setTrail([undefined]);
     setQuery({ ...filters });
   }
 
   function clearFilters() {
     if (recovery.isLocked()) return;
+    returnFocus.current = null;
     resultsHeading.current?.focus();
     setFilters(activeFilters);
     setTrail([undefined]);
@@ -86,6 +122,7 @@ export default function PatientDirectory() {
 
   function openRegistration(event: MouseEvent<HTMLButtonElement>) {
     if (recovery.isLocked()) return;
+    returnFocus.current = null;
     registrationFromEmpty.current = event.currentTarget === emptyRegistrationButton.current;
     setRegistered(null);
     setRegistration(true);
@@ -147,7 +184,7 @@ export default function PatientDirectory() {
           if (page?.next_cursor) changePage([...trail, page.next_cursor]);
         }}>{t("nextPage")}</button>
       </div>
-      {!filtersChanged && !!page?.items.length && <ul className={styles.list}>{page.items.map(patient => <PatientChoice key={patient.id} patient={patient} />)}</ul>}
+      {!filtersChanged && !!page?.items.length && <ul className={styles.list}>{page.items.map(patient => <PatientChoice key={patient.id} patient={patient} onOpen={rememberSelection} />)}</ul>}
     </section>
   </div>;
 }
