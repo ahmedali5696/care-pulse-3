@@ -93,6 +93,7 @@ class DiscountInput(BaseModel):
 class QuoteQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    classification: Literal["ROUTINE", "URGENT"] | None = None
     service_type: ServiceType | None = None
     discount_type: DiscountKind | None = None
     discount_value: StrictStr | None = None
@@ -100,6 +101,12 @@ class QuoteQuery(BaseModel):
     @model_validator(mode="after")
     def valid_query(self):
         fields = (self.service_type, self.discount_type, self.discount_value)
+        if self.classification is not None and not all(
+            item is not None for item in fields
+        ):
+            raise ValueError("Quote requires service type and discount")
+        if self.classification == "URGENT" and self.service_type != "NEW_EXAMINATION":
+            raise ValueError("Urgent quote requires a New Examination")
         if any(item is not None for item in fields):
             if not all(item is not None for item in fields):
                 raise ValueError("Quote requires service type and discount")

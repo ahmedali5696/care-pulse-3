@@ -347,7 +347,7 @@ print('PASS approved signed Owner, Receptionist and recovery routes')
                 if (-not (Test-Path -LiteralPath $suite -PathType Leaf)) { throw "Missing required B-03 verification: $suite" }
             }
             if ($env:CP_FOUNDATION_LANE -eq 'ordinary-stack') {
-                foreach ($suite in @('tests/e2e/wave5-us1.spec.ts', 'tests/e2e/wave5-us1-fixture.py', 'tests/e2e/wave5-us2.spec.ts', 'tests/e2e/wave5-us3.spec.ts')) {
+                foreach ($suite in @('tests/e2e/wave5-us1.spec.ts', 'tests/e2e/wave5-us1-fixture.py', 'tests/e2e/wave5-us2.spec.ts', 'tests/e2e/wave5-us3.spec.ts', 'tests/e2e/wave5-us4.spec.ts')) {
                     if (-not (Test-Path -LiteralPath $suite -PathType Leaf)) { throw "Missing required Wave 5 verification: $suite" }
                 }
             }
@@ -2032,6 +2032,25 @@ if [ "$foundation_lane" = ordinary-stack ]; then
     PLAYWRIGHT_JUNIT_OUTPUT_FILE="$private/foundation-results/wave5-us3.xml" \
     pnpm --filter @carepulse/web test:wave5-us3 --reporter=line,junit
   echo 'PASS visible U-03 calendar, server slots and booking price evidence'
+  # Independent U-04 clinic for intake and individual-change proof.
+  docker compose --profile operator run --rm --no-deps -T operator clinics create \
+    --operator-id "$operator_id" --reason synthetic-wave5-u04-acceptance \
+    --branch 'Synthetic U-04 clinic' --owner-email wave5-us4-owner@example.invalid \
+    --idempotency-key synthetic-wave5-u04-create > "$private/wave5-us4-clinic.json"
+  wave5_us4_clinic_id="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["organization_id"])' "$private/wave5-us4-clinic.json")"
+  [[ "$wave5_us4_clinic_id" =~ ^[a-f0-9-]{36}$ && "$wave5_us4_clinic_id" != "$clinic_id" && "$wave5_us4_clinic_id" != "$wave5_clinic_id" && "$wave5_us4_clinic_id" != "$wave5_us2_clinic_id" && "$wave5_us4_clinic_id" != "$wave5_us3_clinic_id" ]]
+  if [ "$(docker compose --profile sender run --rm --no-deps -T sender --organization-id "$wave5_us4_clinic_id")" != SENT ]; then
+    echo 'FAIL U-04 synthetic Owner delivery'; exit 1
+  fi
+  docker compose --profile test run --rm --no-deps -T \
+    test python tests/e2e/extract_mailpit_invitation.py --recipient wave5-us4-owner@example.invalid --kind invite > "$private/wave5-us4-invite-link"
+  if ! grep -Eq '^http://127\.0\.0\.1:3000/auth/invite-accept#' "$private/wave5-us4-invite-link"; then
+    echo 'FAIL private U-04 invitation artifact'; exit 1
+  fi
+  CP_WAVE5_US4_INVITE_LINK_FILE="$private/wave5-us4-invite-link" CP_WAVE5_COMPOSE_CONFIG_PATH="$private/compose.json" \
+    PLAYWRIGHT_JUNIT_OUTPUT_FILE="$private/foundation-results/wave5-us4.xml" \
+    pnpm --filter @carepulse/web test:wave5-us4 --reporter=line,junit
+  echo 'PASS visible U-04 intake, replacement and individual changes'
 fi
 docker compose logs --no-color api > "$private/auth-logs"
 if grep -Fq '__foundation_bff_must_not_forward__' "$private/auth-logs"; then

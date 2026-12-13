@@ -1945,3 +1945,88 @@ def test_quote_confirm_persist_and_read_preserves_full_percentage_and_service(
         assert row[1] is None
         assert row[2] == discount
         assert row[3] == quote.net_egp
+
+
+def test_urgent_quote_for_authorized_staff_without_administration_disclosure(
+    patient_backend,
+):
+    clinic = patient_backend
+    urgent_query = {
+        "classification": "URGENT",
+        "service_type": "NEW_EXAMINATION",
+        "discount_type": "PERCENT",
+        "discount_value": "10",
+    }
+    # Disabled premium is a sanitized conflict, never a quote.
+    assert pricing_request(clinic, clinic.receptionist, query=urgent_query)[0] == 409
+    from carepulse.policies.versions import append_version
+
+    with transaction(clinic.migration, clinic.tenant) as conn:
+        append_version(
+            conn,
+            str(clinic.tenant),
+            "SCHEDULE",
+            {
+                "booking_mode": "OPEN",
+                "duration_minutes": None,
+                "holiday_booking_enabled": False,
+                "routine_walk_in_enabled": False,
+                "allow_overlap": False,
+                "no_show_cutoff": {"enabled": False, "local_time": None},
+            },
+            1,
+            intervals=[
+                {
+                    "interval_kind": "WORK",
+                    "weekday": 1,
+                    "service_date": None,
+                    "starts_at": "09:00",
+                    "ends_at": "17:00",
+                }
+            ],
+        )
+    status, result = pricing_request(
+        clinic,
+        clinic.owner,
+        method="PATCH",
+        body=_patch(
+            standard_new_exam_egp="100.00",
+            urgent_base_egp="150.00",
+            urgent_enabled=True,
+        ),
+        key=str(uuid4()),
+    )
+    assert status == 200, result
+    for actor in (clinic.owner, clinic.receptionist):
+        status, result = pricing_request(clinic, actor, query=urgent_query)
+        assert status == 200, result
+        quote = result["data"]["price_quote"]
+        assert quote["classification"] == "URGENT"
+        assert quote["service_type"] == "NEW_EXAMINATION"
+        assert quote["base_egp"] == "150.00" and quote["net_egp"] == "135.00"
+        assert quote["is_free"] is False
+        assert "discount_reason" not in quote
+        if actor == clinic.receptionist:
+            assert "urgent_base_egp" not in result["data"]
+            assert "urgent_enabled" not in result["data"]
+    # A discounted net at or below the standard base is invalid, never free.
+    assert (
+        pricing_request(
+            clinic,
+            clinic.receptionist,
+            query={**urgent_query, "discount_value": "50"},
+        )[0]
+        == 422
+    )
+    # Omitted classification preserves the Routine quote shape.
+    status, result = pricing_request(
+        clinic,
+        clinic.receptionist,
+        query={
+            "service_type": "NEW_EXAMINATION",
+            "discount_type": "NONE",
+            "discount_value": "0",
+        },
+    )
+    assert status == 200, result
+    assert "classification" not in result["data"]["price_quote"]

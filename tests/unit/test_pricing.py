@@ -12,6 +12,8 @@ from carepulse.policies.pricing import (
     quote_price,
     validate_discount_reason,
 )
+from carepulse.policies.pricing_contracts import QuoteQuery
+from pydantic import ValidationError
 
 
 @pytest.mark.parametrize(
@@ -114,6 +116,42 @@ def test_percent_has_no_fractional_digit_cap():
 def test_quote_rejects_invalid_base_and_discount(base, type_, discount):
     with pytest.raises(ValueError):
         quote_price(base, "100.00", "NEW_EXAMINATION", "ROUTINE", type_, discount)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        {"classification": "URGENT"},
+        {
+            "classification": "URGENT",
+            "service_type": "FOLLOW_UP",
+            "discount_type": "NONE",
+            "discount_value": "0",
+        },
+        {
+            "classification": "URGENT",
+            "service_type": "NEW_EXAMINATION",
+            "discount_type": "NONE",
+        },
+        {
+            "classification": "EMERGENCY",
+            "service_type": "NEW_EXAMINATION",
+            "discount_type": "NONE",
+            "discount_value": "0",
+        },
+    ],
+)
+def test_urgent_quote_query_requires_complete_new_examination_tuple(query):
+    with pytest.raises(ValidationError):
+        QuoteQuery.model_validate(query)
+    valid = {
+        "classification": "URGENT",
+        "service_type": "NEW_EXAMINATION",
+        "discount_type": "PERCENT",
+        "discount_value": "10",
+    }
+    assert QuoteQuery.model_validate(valid).classification == "URGENT"
+    assert QuoteQuery.model_validate({}).classification is None
 
 
 def test_free_zero_base_and_reason_free_advisory_quote():

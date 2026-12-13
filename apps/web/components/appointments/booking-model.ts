@@ -6,7 +6,7 @@ export type ServiceType = "NEW_EXAMINATION" | "FOLLOW_UP";
 export type DiscountType = "NONE" | "FIXED" | "PERCENT";
 export type Discount = { discount_type: DiscountType; discount_value: string; discount_reason: string | null };
 export type PriceQuote = {
-  service_type: ServiceType; base_egp: string; net_egp: string; discount_type: DiscountType;
+  service_type: ServiceType; classification?: "URGENT"; base_egp: string; net_egp: string; discount_type: DiscountType;
   discount_value: string; is_free: boolean; price_revision: number; followup_revision?: number;
 };
 export type DecisionControl = {
@@ -32,6 +32,7 @@ export type BookingBody = {
   expected_source_decision_revision?: number; expected_visit_revision?: number;
   fallback_acknowledgment?: { service_type: "NEW_EXAMINATION"; discount_reaffirmed: true };
   new_booking_date_exception?: { selected_service_date: string; reason?: string };
+  physical_presence_confirmed?: true;
 };
 export type BookingReceipt = {
   id: string; patient_id: string; service_date: string; status: string; service_type: ServiceType;
@@ -187,17 +188,65 @@ function matchingInterval(receipt: BookingReceipt, body: BookingBody) {
   }
 }
 
-export function validateReceipt(receipt: BookingReceipt, body: BookingBody): BookingReceipt {
+export function validateUrgentQuote(quote: PriceQuote, discount: Discount): PriceQuote {
+  const checked = validateQuote(quote, "NEW_EXAMINATION", discount);
+  if (checked.classification !== "URGENT" || checked.is_free || checked.net_egp === "0.00") {
+    throw new ApiError(503, "UNAVAILABLE");
+  }
+  return checked;
+}
+
+export function validateReceipt(
+  receipt: BookingReceipt, body: BookingBody,
+  expectedStatus = "Booked", expectedClassification = "ROUTINE", expectedLane = "MAIN",
+): BookingReceipt {
   const service = body.fallback_acknowledgment ? "NEW_EXAMINATION" : body.requested_service_type;
   if (!receiptFieldsValid(receipt) || receipt.patient_id !== body.patient_id || receipt.service_date !== body.service_date ||
-      receipt.status !== "Booked" || receipt.service_type !== service || receipt.classification !== "ROUTINE" ||
-      receipt.lane !== "MAIN" || receipt.base_egp !== body.expected_base_egp || receipt.net_egp !== body.expected_net_egp ||
+      receipt.status !== expectedStatus || receipt.service_type !== service || receipt.classification !== expectedClassification ||
+      receipt.lane !== expectedLane || receipt.base_egp !== body.expected_base_egp || receipt.net_egp !== body.expected_net_egp ||
       receipt.discount_type !== body.discount.discount_type || !sameDecimal(receipt.discount_value, body.discount.discount_value) ||
       receipt.discount_reason !== body.discount.discount_reason || receipt.is_free !== (receipt.net_egp === "0.00") ||
       !matchingInterval(receipt, body)) {
     throw new ApiError(503, "UNAVAILABLE");
   }
   return receipt;
+}
+
+export type FollowupControl = {
+  source_visit_id: string; claim_id: string; claim_revision: number; authorization_revision: number;
+  source_decision_revision: number; visit_revision: number; followup_revision: number;
+  decision_kind: string; decision_deadline_date: string | null; decision_actor_role: string | null;
+  can_extend: boolean; approved_deadline?: string | null;
+  current_extension?: { event_id: string; extended_deadline: string } | null;
+};
+
+export type AppointmentDetail = BookingReceipt & {
+  doctor_staff_id: string; history?: unknown[];
+  followup_control?: FollowupControl | null;
+};
+
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+export function validateFollowupControl(control: unknown): FollowupControl {
+  if (!control || typeof control !== "object") throw new ApiError(503, "UNAVAILABLE");
+  const value = control as FollowupControl;
+  if (!UUID.test(value.source_visit_id) || !UUID.test(value.claim_id) ||
+      ![value.claim_revision, value.authorization_revision, value.source_decision_revision,
+        value.visit_revision, value.followup_revision].every(revision) ||
+      typeof value.decision_kind !== "string" || typeof value.can_extend !== "boolean" ||
+      (value.approved_deadline !== null && value.approved_deadline !== undefined &&
+        (typeof value.approved_deadline !== "string" || !DATE_ONLY.test(value.approved_deadline))) ||
+      (value.current_extension !== null && value.current_extension !== undefined &&
+        (!value.current_extension || !UUID.test(value.current_extension.event_id) ||
+          !DATE_ONLY.test(value.current_extension.extended_deadline)))) {
+    throw new ApiError(503, "UNAVAILABLE");
+  }
+  return value;
+}
+
+export function hasRescheduleEvidence(control: FollowupControl | null | undefined): boolean {
+  return !!control && "approved_deadline" in control && "current_extension" in control &&
+    control.approved_deadline !== undefined && control.current_extension !== undefined;
 }
 
 export function verifyFrozenSnapshot(current: BookingReceipt, receipt: BookingReceipt) {

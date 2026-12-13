@@ -318,6 +318,13 @@ def test_receptionist_extension_flag_tracks_doctor_deadline_and_effective_claim(
         return response["data"]["followup_control"]
 
     assert read(clinic.receptionist)["can_extend"] is True
+    with transaction(clinic.migration, clinic.tenant) as connection:
+        frozen_deadline = _frozen_claim(connection, confirmed["claim"], clinic.tenant)[
+            2
+        ]
+    initial_control = read(clinic.receptionist)
+    assert initial_control["approved_deadline"] == frozen_deadline.isoformat()
+    assert initial_control["current_extension"] is None
     command = _extension(
         source,
         confirmed["id"],
@@ -340,6 +347,12 @@ def test_receptionist_extension_flag_tracks_doctor_deadline_and_effective_claim(
         == (source["day"] + timedelta(days=9)).isoformat()
     )
     assert read(clinic.receptionist)["can_extend"] is True
+    extended_control = read(clinic.receptionist)
+    assert extended_control["approved_deadline"] == frozen_deadline.isoformat()
+    assert extended_control["current_extension"] == {
+        "event_id": written["data"]["event_id"],
+        "extended_deadline": (source["day"] + timedelta(days=9)).isoformat(),
+    }
     next_command = _extension(
         source,
         confirmed["id"],
@@ -357,6 +370,11 @@ def test_receptionist_extension_flag_tracks_doctor_deadline_and_effective_claim(
     )
     assert status == 201, written
     assert read(clinic.receptionist)["can_extend"] is False
+    latest_control = read(clinic.receptionist)
+    assert latest_control["current_extension"] == {
+        "event_id": written["data"]["event_id"],
+        "extended_deadline": deadline.isoformat(),
+    }
     assert read(clinic.owner)["can_extend"] is True
 
     before = _effects(clinic, source["visit"], "visits.extend_followup")

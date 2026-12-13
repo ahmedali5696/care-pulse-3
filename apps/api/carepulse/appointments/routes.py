@@ -161,7 +161,7 @@ def get_appointment(appointment_id: UUID, request: Request):
         projection = appointment_detail(connection, actor, appointment_id)
         if projection["service_type"] == "FOLLOW_UP":
             projection["followup_control"] = confirmed_followup_control(
-                connection, actor, appointment_id
+                connection, actor, appointment_id, projection["revision"]
             )
         if preview is not None:
             projection["followup_qualification"] = followup_qualification(

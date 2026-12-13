@@ -6,6 +6,7 @@ import { useProtectedSession } from "../../../components/clinic-shell";
 import { BookingForm } from "../../../components/appointments/booking-form";
 import { Calendar, SlotPicker, cairoToday, type CalendarFilters, type SlotSelection } from "../../../components/appointments/calendar";
 import { PatientChooser } from "../../../components/appointments/patient-chooser";
+import { IndividualChange } from "../../../components/appointments/individual-change";
 import type { ReadPatient } from "../../../components/patients/patient-model";
 import styles from "../../../components/appointments/appointments.module.css";
 
@@ -24,6 +25,7 @@ export default function AppointmentsPage() {
   const [booking, setBooking] = useState(false);
   const [patient, setPatient] = useState<ReadPatient | null>(null);
   const [selection, setSelection] = useState<SlotSelection | null>(null);
+  const [selectedAppointmentId, setSelectedAppointmentId] = useState<string | null>(null);
   const [refresh, setRefresh] = useState<{ generation: number; scope: AbortSignal }>({ generation: 0, scope: signal });
   const locked = recovery.locked;
   const appointmentsHeading = useRef<HTMLHeadingElement>(null);
@@ -86,6 +88,7 @@ export default function AppointmentsPage() {
     {mounted && <div ref={composition} className={styles.composition}>
       <Calendar filters={filters} onFilters={changeFilters} generation={refresh.generation} refreshScope={refresh.scope}
         onRefresh={() => { if (!recovery.isLocked()) refreshFacts(signal); }}
+        onSelectAppointment={next => { if (!recovery.isLocked()) setSelectedAppointmentId(next); }}
         patient={patient ? { id: patient.id, name: patient.name_parts.join(" ") } : null} locked={locked} />
       {booking && <section id="booking-panel" className={styles.panel} aria-labelledby="new-booking-title">
         <div className={styles.heading}><h2 id="new-booking-title" ref={bookingHeading} tabIndex={-1}>{t("newBooking")}</h2>
@@ -101,5 +104,8 @@ export default function AppointmentsPage() {
         }} />
       </section>}
     </div>}
+    {mounted && selectedAppointmentId && <IndividualChange appointmentId={selectedAppointmentId}
+      onClose={() => { if (!recovery.isLocked()) setSelectedAppointmentId(null); }}
+      onRefreshFacts={refreshFacts} />}
   </div>;
 }

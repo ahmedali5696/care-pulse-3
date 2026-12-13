@@ -75,6 +75,64 @@ def expired_invite(connection, args):
     )
 
 
+def enable_walk_in(connection, args):
+    # Append one immutable SCHEDULE successor with walk-in enabled for the
+    # independently provisioned U-04 clinic, mirroring the W3 intake fixture.
+    # The upstream B-07 writer cannot toggle this flag (U-08 owns that surface).
+    authority = connection.execute(
+        """SELECT count(*) FROM public.staff_accounts s
+           WHERE s.organization_id = %s AND s.verified_email = 'wave5-us4-owner@example.invalid'
+             AND s.role = 'DOCTOR_OWNER' AND s.enabled AND s.verified""",
+        (args.organization,),
+    ).fetchone()
+    if authority != (1,):
+        raise ValueError("Unverified synthetic U-04 fixture")
+    connection.execute(
+        "SELECT set_config('app.organization_id', %s, true)", (str(args.organization),)
+    )
+    head = connection.execute(
+        """SELECT h.current_version, v.payload FROM public.clinic_policy_heads h
+           JOIN public.clinic_policy_versions v
+             ON (v.organization_id, v.kind, v.version) = (h.organization_id, h.kind, h.current_version)
+           WHERE h.organization_id = %s AND h.kind = 'SCHEDULE' FOR UPDATE OF h""",
+        (args.organization,),
+    ).fetchone()
+    if head is None:
+        raise ValueError("Unverified synthetic U-04 fixture")
+    current_version, payload = head
+    successor = dict(payload)
+    successor["routine_walk_in_enabled"] = True
+    connection.execute(
+        """INSERT INTO public.clinic_policy_versions
+             (organization_id, kind, version, payload, created_by_staff_id)
+           VALUES (%s, 'SCHEDULE', %s, %s::jsonb, NULL)""",
+        (args.organization, current_version + 1, json.dumps(successor)),
+    )
+    connection.execute(
+        """INSERT INTO public.clinic_schedule_intervals
+             (organization_id, policy_version, interval_kind, weekday, service_date, starts_at, ends_at)
+           SELECT organization_id, %s, interval_kind, weekday, service_date, starts_at, ends_at
+           FROM public.clinic_schedule_intervals
+           WHERE organization_id = %s AND policy_kind = 'SCHEDULE' AND policy_version = %s""",
+        (current_version + 1, args.organization, current_version),
+    )
+    connection.execute(
+        """INSERT INTO public.clinic_schedule_holidays
+             (organization_id, policy_version, service_date)
+           SELECT organization_id, %s, service_date FROM public.clinic_schedule_holidays
+           WHERE organization_id = %s AND policy_kind = 'SCHEDULE' AND policy_version = %s
+           ON CONFLICT DO NOTHING""",
+        (current_version + 1, args.organization, current_version),
+    )
+    connection.execute(
+        """UPDATE public.clinic_policy_heads
+           SET current_version = %s, revision = revision + 1
+           WHERE organization_id = %s AND kind = 'SCHEDULE'""",
+        (current_version + 1, args.organization),
+    )
+    return "WALK_IN_ENABLED"
+
+
 def assert_booked_only(connection, args):
     # Scope the read-only persistence witness to the independently provisioned U-03 clinic.
     witness = connection.execute(
@@ -108,6 +166,8 @@ def main():
     booked = commands.add_parser("assert-booked-only")
     booked.add_argument("organization", type=UUID)
     booked.add_argument("appointment", type=UUID)
+    walk_in = commands.add_parser("enable-walk-in")
+    walk_in.add_argument("organization", type=UUID)
     args = parser.parse_args()
     verify_disposable_project()
     with psycopg.connect(
@@ -124,6 +184,8 @@ def main():
         elif args.command == "assert-booked-only":
             connection.execute("SET TRANSACTION READ ONLY")
             output = assert_booked_only(connection, args)
+        elif args.command == "enable-walk-in":
+            output = enable_walk_in(connection, args)
         else:
             output = expired_invite(connection, args)
     print(output)

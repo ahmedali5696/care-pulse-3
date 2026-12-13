@@ -1,0 +1,663 @@
+import { execFileSync } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+import { captureNativeMatrix } from "./native-evidence";
+
+const origin = "http://127.0.0.1:3000";
+const repository = resolve(__dirname, "../..");
+const ownerEmail = "wave5-us4-owner@example.invalid";
+const receptionEmail = "wave5-us4-receptionist@example.invalid";
+const reason = "Synthetic U-04 acceptance";
+const none = { discount_type: "NONE", discount_value: "0.00", discount_reason: null };
+const presenceLabel = "I confirm the patient is physically present now.";
+
+async function observeAwait<T>(stage: string, run: () => Promise<T>): Promise<T> {
+  const started = performance.now();
+  console.log("US4_AWAIT begin " + stage);
+  try {
+    const completed = await run();
+    console.log("US4_AWAIT end " + stage + " ms=" + Math.round(performance.now() - started));
+    return completed;
+  } catch (error) {
+    console.log("US4_AWAIT reject " + stage + " ms=" + Math.round(performance.now() - started));
+    throw error;
+  }
+}
+
+type Envelope<T> = { data: T; revision: number };
+type Patient = { id: string; name_parts: string[] };
+type Session = { id: string; organization_id: string; role: string; operational_manager: boolean; revision: number; session_marker: string };
+type Quote = { base_egp: string; net_egp: string; price_revision: number; followup_revision?: number; classification?: string };
+type Slots = { booking_mode: string; open_eligible: boolean; candidates: unknown[]; schedule_revision: number; capacity_revision?: number };
+type FollowupControl = {
+  claim_revision: number; authorization_revision: number; source_decision_revision: number;
+  visit_revision: number; followup_revision: number; approved_deadline: string | null;
+  current_extension: { event_id: string; extended_deadline: string } | null;
+};
+type Appointment = {
+  id: string; patient_id: string; service_date: string; status: string; service_type: string;
+  classification: string; lane: string; number: number; revision: number;
+  base_egp: string; net_egp: string; is_free: boolean;
+  followup_control?: FollowupControl | null;
+  followup_qualification?: {
+    source_visit_id: string; source_decision_revision: number; visit_revision: number;
+    followup_revision: number; price_quote: Quote;
+  };
+};
+type Source = { appointment: Appointment; visitId: string };
+type Queue = { control_revision: number; capacity_policy_version: number; entries: {
+  appointment_id: string; appointment_revision: number; queue_entry_revision: number;
+}[] };
+
+function disposableProject() {
+  const project = process.env.CP_CI_PROJECT ?? "";
+  if (process.env.CI !== "true" || !/^carepulse-ci-[0-9]+-[0-9]+$/.test(project) ||
+      process.env.COMPOSE_PROJECT_NAME !== project) throw new Error("U-04 requires disposable Compose CI");
+  return project;
+}
+
+function compose(profile: "test" | "sender", args: string[]) {
+  try {
+    return execFileSync("docker", ["compose", "-p", disposableProject(), "--profile", profile, "run", "--rm", "--no-deps", "-T", ...args], {
+      cwd: repository, encoding: "utf8", timeout: 30_000, maxBuffer: 64 * 1024, stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  } catch { throw new Error("Disposable U-04 fixture process failed"); }
+}
+
+function privateFixture(args: string[]) {
+  const migration = process.env.CP_MIGRATION_SECRET_FILE;
+  const config = process.env.CP_WAVE5_COMPOSE_CONFIG_PATH;
+  if (!migration || !config) throw new Error("Missing private U-04 fixture inputs");
+  return compose("test", ["-e", "CI=true", "-e", "CP_CI_PROJECT=" + disposableProject(),
+    "-e", "COMPOSE_PROJECT_NAME=" + disposableProject(), "-e", "CP_COMPOSE_CONFIG_PATH=/tmp/foundation-compose.json",
+    "-v", migration + ":/run/secrets/migration_password:ro", "-v", config + ":/tmp/foundation-compose.json:ro",
+    "test", "python", "tests/e2e/wave5-us1-fixture.py", ...args]);
+}
+
+async function request<T>(page: Page, path: string, method: "GET" | "POST" | "PATCH" = "GET", body?: object, expected = 200): Promise<Envelope<T>> {
+  const reply = await page.evaluate(async ({ path, method, body, key }) => {
+    const headers: Record<string, string> = { "X-Requested-With": "XMLHttpRequest" };
+    const route = new URL(path, location.origin).pathname;
+    if ((route === "/api/patients" && ["GET", "POST"].includes(method)) ||
+        (/^\/api\/patients\/[^/]+$/.test(route) && ["GET", "PATCH"].includes(method)) ||
+        (/^\/api\/patients\/[^/]+\/(archive|unarchive)$/.test(route) && method === "POST") ||
+        (route === "/api/appointments" && ["GET", "POST"].includes(method)) ||
+        (method === "GET" && (/^\/api\/(appointments|visits)\/[^/]+$/.test(route) || ["/api/settings/pricing", "/api/slots"].includes(route)))) {
+      const session = await fetch("/api/session", { cache: "no-store" });
+      if (session.status !== 200) throw new Error("Synthetic session discovery failed");
+      const marker = (await session.json()).data.session_marker;
+      if (typeof marker !== "string" || !/^[0-9a-f]{64}$/.test(marker)) throw new Error("Invalid session projection");
+      headers["X-CarePulse-Expected-Session"] = marker;
+    }
+    if (body) headers["Content-Type"] = "application/json";
+    if (method !== "GET") headers["Idempotency-Key"] = key;
+    const response = await fetch(path, { method, headers, credentials: "same-origin", cache: "no-store",
+      ...(body ? { body: JSON.stringify(body) } : {}) });
+    return { status: response.status, payload: await response.json() };
+  }, { path, method, body, key: randomUUID() });
+  expect(reply.status).toBe(expected);
+  return reply.payload as Envelope<T>;
+}
+
+async function activate(page: Page, link: string, email: string, password: string) {
+  try {
+    const url = new URL(link);
+    if (url.origin !== origin || url.pathname !== "/auth/invite-accept" || url.search || !url.hash) throw new Error();
+    const params = new URLSearchParams(url.hash.slice(1));
+    const intent = { organization_id: params.get("organization_id"), invitation_id: params.get("proof_reference"),
+      proof: params.get("proof"), name: "Synthetic U-04 staff", password };
+    if (!intent.organization_id || !intent.invitation_id || !intent.proof) throw new Error();
+    if (privateFixture(["clear-source"]) !== "SOURCE_RESET") throw new Error();
+    await page.goto("/auth/login");
+    await request(page, "/api/auth/invite-accept", "POST", intent);
+    await request(page, "/api/auth/login", "POST", { email, password });
+    await page.goto("/appointments");
+    await expect(page.getByRole("heading", { name: "Appointments", exact: true })).toBeVisible();
+  } catch { throw new Error("Synthetic U-04 activation/login failed"); }
+}
+
+async function inviteReceptionist(owner: Page, reception: Page, organization: string, password: string) {
+  const { data: staff } = await request<{ id: string; revision: number; security_revision: number }>(
+    owner, "/api/staff/receptionists", "POST", { email: receptionEmail, name: "Synthetic U-04 Receptionist", reason }, 201);
+  await request(owner, "/api/staff/receptionists/" + staff.id + "/invite", "POST", {
+    reason, expected_revision: staff.revision, expected_security_revision: staff.security_revision,
+  });
+  if (!/^[0-9a-f-]{36}$/i.test(organization) ||
+      compose("sender", ["sender", "--organization-id", organization]) !== "SENT") throw new Error("Synthetic U-04 invitation unavailable");
+  const link = compose("test", ["test", "python", "tests/e2e/extract_mailpit_invitation.py", "--recipient", receptionEmail, "--kind", "invite"]);
+  await activate(reception, link, receptionEmail, password);
+  const actor = (await request<Session>(reception, "/api/session")).data;
+  expect(actor).toMatchObject({ organization_id: organization, role: "RECEPTIONIST", operational_manager: false });
+}
+
+async function readPricing(page: Page) {
+  return request<{ price_revision: number; followup_revision: number }>(page, "/api/settings/pricing");
+}
+
+async function pricing(page: Page, standard: string, initialize = false) {
+  const current = await readPricing(page);
+  const full = await request<{ followup_last_day_inclusive: number }>(page, "/api/settings/pricing");
+  return request(page, "/api/settings/pricing", "PATCH", {
+    standard_new_exam_egp: standard, expected_price_revision: current.revision, reason,
+    ...(initialize ? { preferential_followup_egp: "40.00" } : {}),
+    ...(initialize && full.data.followup_last_day_inclusive !== 7 ?
+      { followup_last_day_inclusive: 7, expected_followup_revision: full.data.followup_revision } : {}),
+  });
+}
+
+async function setUrgent(owner: Page, base: string) {
+  const current = await readPricing(owner);
+  await request(owner, "/api/settings/pricing", "PATCH", {
+    urgent_base_egp: base, urgent_enabled: true, expected_price_revision: current.revision, reason,
+  });
+}
+
+async function scheduleOpen(owner: Page) {
+  const current = await request(owner, "/api/settings/schedule");
+  const weekdays = [1, 2, 3, 4, 5, 6, 7];
+  const config = {
+    booking_mode: "OPEN", duration_minutes: null, holiday_booking_enabled: false, allow_overlap: false,
+    no_show_cutoff: { enabled: false, local_time: null }, working_weekdays: weekdays,
+    weekly_work_periods: weekdays.map(weekday => ({ weekday, starts_at: "00:00", ends_at: "23:59" })),
+    weekly_breaks: [], weekly_manual_slots: [], open_override_dates: [], override_work_periods: [],
+    manual_slots_by_date: {}, holidays: ["2035-01-01"],
+  };
+  const { data: preview } = await request<{ preview_id: string; revisions: { schedule: number; capacity: number | null } }>(
+    owner, "/api/settings/schedule/preview", "POST", {
+      expected_schedule_revision: current.revision, reason, config, overlap_capacity_confirmation: null,
+    });
+  await request(owner, "/api/settings/schedule/activate", "POST", {
+    preview_id: preview.preview_id, expected_schedule_revision: preview.revisions.schedule,
+    expected_capacity_revision: preview.revisions.capacity, reason,
+  });
+}
+
+async function patient(owner: Page, suffix: string) {
+  return (await request<Patient>(owner, "/api/patients", "POST", {
+    name_parts: ["Synthetic", "Intake", suffix], phone_raw: "01012345678", date_of_birth: "1990-01-01",
+  }, 201)).data;
+}
+
+function cairoToday() {
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Cairo", calendar: "gregory",
+    numberingSystem: "latn", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+  const part = (type: string) => parts.find(entry => entry.type === type)?.value;
+  return [part("year"), part("month"), part("day")].join("-");
+}
+
+function dayAfter(date: string, days: number) {
+  const fixtureDate = new Date(date + "T12:00:00Z");
+  fixtureDate.setUTCDate(fixtureDate.getUTCDate() + days);
+  return fixtureDate.toISOString().slice(0, 10);
+}
+
+async function detailOf(page: Page, id: string) {
+  return (await request<Appointment>(page, "/api/appointments/" + id)).data;
+}
+
+async function completedSource(owner: Page, record: Patient): Promise<Source> {
+  const priceRevision = (await readPricing(owner)).data.price_revision;
+  const { data: appointment } = await request<Appointment>(owner, "/api/intake/emergency", "POST", {
+    patient_id: record.id, physical_presence_confirmed: true, discount: none,
+    expected_base_egp: "100.00", expected_net_egp: "100.00", expected_price_revision: priceRevision,
+  }, 201);
+  const queue = await request<Queue>(owner, "/api/queue?date=" + appointment.service_date + "&lane=EMERGENCY");
+  const selected = queue.data.entries.find(entry => entry.appointment_id === appointment.id);
+  if (!selected) throw new Error("Synthetic source queue entry missing");
+  const admission = await request(owner, "/api/settings/admission");
+  const { data: admitted } = await request<{ visit_id: string; status: string }>(owner, "/api/queue/admit", "POST", {
+    appointment_id: appointment.id, patient_id: record.id, date: appointment.service_date, lane: "EMERGENCY",
+    expected_appointment_revision: selected.appointment_revision, expected_queue_day_revision: queue.revision,
+    expected_control_revision: queue.data.control_revision, expected_capacity_revision: queue.data.capacity_policy_version,
+    expected_admission_revision: admission.revision, expected_queue_entry_revision: selected.queue_entry_revision,
+    expected_head_appointment_id: selected.appointment_id, physical_presence_confirmed: true,
+  });
+  expect(admitted.status).toBe("In Examination");
+  const detail = await detailOf(owner, appointment.id);
+  const visit = await request(owner, "/api/visits/" + admitted.visit_id);
+  const completed = await request<{ status: string }>(owner, "/api/visits/" + admitted.visit_id + "/complete", "POST", {
+    expected_appointment_revision: detail.revision, expected_visit_revision: visit.revision, examination_occurred: true,
+  });
+  expect(completed.data.status).toBe("Completed");
+  return { appointment, visitId: admitted.visit_id };
+}
+
+async function apiBook(page: Page, record: Patient, date: string) {
+  const slots = (await request<Slots>(page, "/api/slots?service_date=" + date)).data;
+  const quote = (await request<{ price_quote: Quote }>(page,
+    "/api/settings/pricing?service_type=NEW_EXAMINATION&discount_type=NONE&discount_value=0.00")).data.price_quote;
+  return (await request<Appointment>(page, "/api/appointments", "POST", {
+    patient_id: record.id, service_date: date, requested_service_type: "NEW_EXAMINATION", discount: none,
+    expected_base_egp: quote.base_egp, expected_net_egp: quote.net_egp, expected_price_revision: quote.price_revision,
+    expected_schedule_revision: slots.schedule_revision,
+    ...(slots.capacity_revision !== undefined ? { expected_capacity_revision: slots.capacity_revision } : {}),
+  }, 201)).data;
+}
+
+async function followupBook(page: Page, sourceId: string, date: string) {
+  const source = await request<Appointment & { followup_qualification: NonNullable<Appointment["followup_qualification"]> }>(
+    page, "/api/appointments/" + sourceId + "?intended_service_date=" + date);
+  const q = source.data.followup_qualification;
+  return (await request<Appointment>(page, "/api/appointments", "POST", {
+    patient_id: source.data.patient_id, service_date: date, requested_service_type: "FOLLOW_UP", discount: none,
+    expected_base_egp: q.price_quote.base_egp, expected_net_egp: q.price_quote.net_egp,
+    expected_price_revision: q.price_quote.price_revision, expected_schedule_revision: (await request<Slots>(page, "/api/slots?service_date=" + date)).data.schedule_revision,
+    expected_followup_revision: q.followup_revision, source_visit_id: q.source_visit_id,
+    expected_source_decision_revision: q.source_decision_revision, expected_visit_revision: q.visit_revision,
+  }, 201)).data;
+}
+
+async function gotoIntake(page: Page, mode: string) {
+  await page.goto("/intake");
+  await expect(page.getByRole("heading", { name: "Patient intake", exact: true })).toBeVisible();
+  await page.getByRole("radio", { name: mode, exact: true }).check();
+}
+
+async function selectPatient(page: Page, record: Patient) {
+  const heading = page.getByRole("heading", { name: "Selected patient" });
+  if (await heading.isVisible().catch(() => false)) return;
+  await page.getByLabel("Search by phone", { exact: true }).fill("01012345678");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await page.getByRole("button", { name: "Select patient " + record.name_parts.join(" ") + ", record " + record.id, exact: true }).click();
+  await expect(heading).toBeVisible();
+}
+
+async function openSlotIn(scope: Page | import("@playwright/test").Locator) {
+  await scope.getByRole("radio", { name: "Open day · no fixed time" }).check();
+}
+
+async function capturePost(page: Page, pathname: string, action: () => Promise<unknown>) {
+  const [response] = await Promise.all([
+    page.waitForResponse(reply => new URL(reply.url()).pathname === pathname && reply.request().method() === "POST"),
+    action(),
+  ]);
+  return response;
+}
+
+async function captureQuote(page: Page, scope: Page | import("@playwright/test").Locator) {
+  const [response] = await Promise.all([
+    page.waitForResponse(reply => {
+      const url = new URL(reply.url());
+      return url.pathname === "/api/settings/pricing" && reply.request().method() === "GET";
+    }),
+    scope.getByRole("button", { name: "Get price quote", exact: true }).click(),
+  ]);
+  expect(response.status()).toBe(200);
+  return response.json() as Promise<Envelope<{ price_quote: Quote; urgent_base_egp?: string }>>;
+}
+
+const moveForm = (page: Page) => page.locator("form", { has: page.getByRole("heading", { name: "Move appointment", exact: true }) });
+const cancelForm = (page: Page) => page.locator("form", { has: page.getByRole("heading", { name: "Cancel appointment", exact: true }) });
+const replacementForm = (page: Page) => page.locator("form", { has: page.getByRole("heading", { name: "Replace with paid urgent", exact: true }) });
+
+async function openChange(page: Page, date: string, record: Patient, number: number) {
+  await page.goto("/appointments");
+  await expect(page.getByRole("heading", { name: "Appointments", exact: true })).toBeVisible();
+  const field = page.getByLabel("Cairo service date", { exact: true });
+  if ((await field.inputValue()) !== date) await field.fill(date);
+  const button = page.getByRole("button", {
+    name: "Change appointment for " + record.name_parts.join(" ") + ", number " + number, exact: true,
+  });
+  await expect(button).toBeVisible();
+  await button.click();
+  await expect(page.getByRole("heading", { name: "Change appointment", exact: true })).toBeVisible();
+}
+
+async function switchLocale(page: Page, locale: "en" | "ar") {
+  if (await page.locator("html").getAttribute("lang") !== locale) {
+    await page.locator(`.locale-switcher button[lang="${locale}"]`).click();
+  }
+  await expect(page.locator("html")).toHaveAttribute("lang", locale);
+  await expect(page.locator("html")).toHaveAttribute("dir", locale === "ar" ? "rtl" : "ltr");
+}
+
+test("intake and individual changes confirm attendance replacement and reschedule evidence", async ({ browser }) => {
+  test.setTimeout(300_000);
+  disposableProject();
+  const file = process.env.CP_WAVE5_US4_INVITE_LINK_FILE;
+  if (!file) throw new Error("Missing private U-04 Owner invitation");
+  const password = "Synthetic!" + randomBytes(24).toString("base64url");
+  const ownerContext = await observeAwait("owner-context", () => browser.newContext({ baseURL: origin, locale: "en-US" }));
+  const receptionContext = await observeAwait("reception-context", () => browser.newContext({ baseURL: origin, locale: "en-US" }));
+  try {
+    const owner = await observeAwait("owner-page", () => ownerContext.newPage());
+    const reception = await observeAwait("reception-page", () => receptionContext.newPage());
+    await observeAwait("owner-activation", () => activate(owner, readFileSync(file, "utf8").trim(), ownerEmail, password));
+    const session = (await request<Session>(owner, "/api/session")).data;
+    expect(session.role).toBe("DOCTOR_OWNER");
+    await observeAwait("receptionist-invitation", () => inviteReceptionist(owner, reception, session.organization_id, password));
+
+    console.log("US4_PHASE fixture-setup");
+    await pricing(owner, "100.00", true);
+    await scheduleOpen(owner);
+    expect(privateFixture(["enable-walk-in", session.organization_id])).toBe("WALK_IN_ENABLED");
+    await setUrgent(owner, "150.00");
+    const today = cairoToday();
+    const patientA = await patient(owner, "Alpha");
+    const patientB = await patient(owner, "Bravo");
+    const patientC = await patient(owner, "Charlie");
+    const patientD = await patient(owner, "Delta");
+
+    console.log("US4_PHASE emergency-intake");
+    {
+      await gotoIntake(reception, "Emergency");
+      await selectPatient(reception, patientA);
+      const priced = (await readPricing(reception)).data.price_revision;
+      const quoteReply = await captureQuote(reception, reception);
+      expect(quoteReply.data.price_quote).toMatchObject({ base_egp: "100.00", net_egp: "100.00", price_revision: priced });
+      await captureNativeMatrix(reception, "u04-intake-ready");
+      await reception.getByLabel(presenceLabel, { exact: true }).check();
+      const response = await capturePost(reception, "/api/intake/emergency", async () => {
+        await reception.getByRole("button", { name: "Confirm attendance", exact: true }).click();
+      });
+      expect([200, 201]).toContain(response.status());
+      expect(response.request().postDataJSON()).toEqual({
+        patient_id: patientA.id, discount: none, expected_base_egp: "100.00", expected_net_egp: "100.00",
+        expected_price_revision: priced, physical_presence_confirmed: true,
+      });
+      await expect(reception.getByRole("heading", { name: "Checked in and waiting. No visit is recorded yet.", exact: true })).toBeVisible();
+      const recorded = (await response.json() as Envelope<Appointment>).data;
+      const detail = await detailOf(reception, recorded.id);
+      expect(detail).toMatchObject({ status: "Waiting", classification: "EMERGENCY", lane: "EMERGENCY", service_type: "NEW_EXAMINATION" });
+    }
+
+    console.log("US4_PHASE prebooked-checkin");
+    let checkedInId = "";
+    {
+      const booked = await apiBook(owner, patientA, today);
+      await gotoIntake(reception, "Prebooked check-in");
+      await selectPatient(reception, patientA);
+      const option = reception.locator("label", { hasText: "#" + booked.number }).getByRole("radio");
+      await expect(option).toBeVisible();
+      await option.check();
+      await reception.getByLabel(presenceLabel, { exact: true }).check();
+      const response = await capturePost(reception, "/api/appointments/" + booked.id + "/check-in", async () => {
+        await reception.getByRole("button", { name: "Confirm attendance", exact: true }).click();
+      });
+      expect([200, 201]).toContain(response.status());
+      const body = response.request().postDataJSON();
+      expect(body).toMatchObject({ physical_presence_confirmed: true, expected_appointment_revision: booked.revision });
+      expect(typeof body.expected_queue_day_revision).toBe("number");
+      await expect(reception.getByRole("heading", { name: "Checked in and waiting. No visit is recorded yet.", exact: true })).toBeVisible();
+      checkedInId = booked.id;
+      expect(await detailOf(reception, booked.id)).toMatchObject({ status: "Waiting", service_date: today });
+    }
+
+    console.log("US4_PHASE routine-followup-intake");
+    const sourceB = await completedSource(owner, patientB);
+    const completionB = sourceB.appointment.service_date;
+    {
+      await gotoIntake(reception, "Routine walk-in");
+      await selectPatient(reception, patientB);
+      await openSlotIn(reception);
+      await reception.getByLabel("Service type", { exact: true }).selectOption("FOLLOW_UP");
+      await reception.getByLabel("Select completed examination", { exact: true }).selectOption(sourceB.appointment.id);
+      await expect(reception.getByText("This examination qualifies for the follow-up rate on this date.", { exact: true })).toBeVisible();
+      await captureQuote(reception, reception);
+      await reception.getByLabel(presenceLabel, { exact: true }).check();
+      const response = await capturePost(reception, "/api/intake/routine", async () => {
+        await reception.getByRole("button", { name: "Confirm booking", exact: true }).click();
+      });
+      expect([200, 201]).toContain(response.status());
+      const body = response.request().postDataJSON();
+      expect(body).toMatchObject({
+        requested_service_type: "FOLLOW_UP", source_visit_id: sourceB.visitId,
+        expected_base_egp: "40.00", expected_net_egp: "40.00", physical_presence_confirmed: true,
+      });
+      const recorded = (await response.json() as Envelope<Appointment>).data;
+      const detail = await detailOf(reception, recorded.id);
+      expect(detail).toMatchObject({ status: "Waiting", service_type: "FOLLOW_UP", classification: "ROUTINE", net_egp: "40.00" });
+      expect(detail.followup_control?.approved_deadline).toBe(dayAfter(completionB, 7));
+      expect(detail.followup_control?.current_extension).toBeNull();
+    }
+
+    console.log("US4_PHASE routine-fallback-intake");
+    {
+      const day8 = dayAfter(completionB, 8);
+      await gotoIntake(reception, "Routine walk-in");
+      const dateField = reception.getByLabel("Cairo service date", { exact: true });
+      await dateField.fill(day8);
+      await selectPatient(reception, patientB);
+      await openSlotIn(reception);
+      await reception.getByLabel("Service type", { exact: true }).selectOption("FOLLOW_UP");
+      await reception.getByLabel("Select completed examination", { exact: true }).selectOption(sourceB.appointment.id);
+      await expect(reception.getByText(/does not qualify|is not available on this date/)).toBeVisible();
+      await reception.getByLabel("Book a new examination instead", { exact: true }).check();
+      await captureQuote(reception, reception);
+      await reception.getByLabel("I confirm the new examination and the selected discount again.", { exact: true }).check();
+      await reception.getByLabel(presenceLabel, { exact: true }).check();
+      const response = await capturePost(reception, "/api/intake/routine", async () => {
+        await reception.getByRole("button", { name: "Confirm booking", exact: true }).click();
+      });
+      expect([200, 201]).toContain(response.status());
+      const body = response.request().postDataJSON();
+      expect(body.fallback_acknowledgment).toEqual({ service_type: "NEW_EXAMINATION", discount_reaffirmed: true });
+      const detail = await detailOf(reception, (await response.json() as Envelope<Appointment>).data.id);
+      expect(detail).toMatchObject({ status: "Waiting", service_type: "NEW_EXAMINATION", net_egp: "100.00", service_date: day8 });
+    }
+
+    console.log("US4_PHASE urgent-intake");
+    let urgentId = "";
+    {
+      await gotoIntake(owner, "Paid urgent");
+      await selectPatient(owner, patientC);
+      await expect(owner.getByText("Paid urgent attendance can only be recorded by reception staff. Your session cannot confirm this path.", { exact: true })).toBeVisible();
+      await expect(owner.getByRole("button", { name: "Confirm attendance", exact: true })).toBeDisabled();
+
+      await gotoIntake(reception, "Paid urgent");
+      await selectPatient(reception, patientC);
+      await openSlotIn(reception);
+      const slots = (await request<Slots>(reception, "/api/slots?service_date=" + today)).data;
+      const quoteReply = await captureQuote(reception, reception);
+      expect(quoteReply.data.price_quote).toMatchObject({ classification: "URGENT", base_egp: "150.00", net_egp: "150.00", is_free: false });
+      expect(quoteReply.data.urgent_base_egp).toBeUndefined();
+      await switchLocale(reception, "ar");
+      await captureNativeMatrix(reception, "u04-intake");
+      await switchLocale(reception, "en");
+      await reception.getByLabel(presenceLabel, { exact: true }).check();
+      const response = await capturePost(reception, "/api/intake/urgent", async () => {
+        await reception.getByRole("button", { name: "Confirm attendance", exact: true }).click();
+      });
+      expect([200, 201]).toContain(response.status());
+      expect(response.request().postDataJSON()).toMatchObject({
+        patient_id: patientC.id, expected_base_egp: "150.00", expected_net_egp: "150.00",
+        expected_schedule_revision: slots.schedule_revision, physical_presence_confirmed: true,
+      });
+      urgentId = (await response.json() as Envelope<Appointment>).data.id;
+      expect(await detailOf(reception, urgentId)).toMatchObject({
+        status: "Waiting", classification: "URGENT", lane: "MAIN", net_egp: "150.00", is_free: false,
+      });
+    }
+
+    console.log("US4_PHASE stale-urgent-quote");
+    {
+      await gotoIntake(reception, "Paid urgent");
+      await selectPatient(reception, patientC);
+      await openSlotIn(reception);
+      await captureQuote(reception, reception);
+      await reception.getByLabel(presenceLabel, { exact: true }).check();
+      await setUrgent(owner, "160.00");
+      const response = await capturePost(reception, "/api/intake/urgent", async () => {
+        await reception.getByRole("button", { name: "Confirm attendance", exact: true }).click();
+      });
+      expect(response.status()).toBe(409);
+      await expect(reception.getByText("Attendance not confirmed. Refresh current facts and review before trying again.", { exact: true })).toBeVisible();
+      const listed = (await request<{ items: Appointment[] }>(reception,
+        "/api/appointments?patient_id=" + patientC.id + "&service_date=" + today + "&limit=25")).data;
+      expect(listed.items.map(item => item.id)).toEqual([urgentId]);
+      await setUrgent(owner, "150.00");
+    }
+
+    console.log("US4_PHASE urgent-replacement");
+    {
+      const booked = await apiBook(owner, patientC, today);
+      await openChange(reception, today, patientC, booked.number);
+      await captureNativeMatrix(reception, "u04-change-panel");
+      const form = replacementForm(reception);
+      await expect(form).toBeVisible();
+      const fillReplacement = async () => {
+        await openSlotIn(form);
+        await captureQuote(reception, form);
+        await form.getByLabel("Replacement reason", { exact: true }).fill("Synthetic U-04 replacement");
+        await form.getByLabel("I confirm replacing this appointment with a paid urgent attendance.", { exact: true }).check();
+        await form.getByLabel(presenceLabel, { exact: true }).check();
+      };
+      await fillReplacement();
+      await setUrgent(owner, "170.00");
+      const stale = await capturePost(reception, "/api/appointments/" + booked.id + "/replace-urgent", async () => {
+        await form.getByRole("button", { name: "Confirm urgent replacement", exact: true }).click();
+      });
+      expect(stale.status()).toBe(409);
+      expect(await detailOf(reception, booked.id)).toMatchObject({ status: "Booked", revision: booked.revision });
+      await setUrgent(owner, "150.00");
+      await fillReplacement();
+      const response = await capturePost(reception, "/api/appointments/" + booked.id + "/replace-urgent", async () => {
+        await form.getByRole("button", { name: "Confirm urgent replacement", exact: true }).click();
+      });
+      expect([200, 201]).toContain(response.status());
+      const body = response.request().postDataJSON();
+      expect(body).toMatchObject({
+        confirmation: "REPLACE", physical_presence_confirmed: true, reason: "Synthetic U-04 replacement",
+        expected_base_egp: "150.00", expected_net_egp: "150.00", expected_appointment_revision: booked.revision,
+      });
+      const receipt = (await response.json() as Envelope<{ replacement_appointment_id: string }>).data;
+      await expect(reception.getByRole("heading", { name: new RegExp(receipt.replacement_appointment_id) })).toBeVisible();
+      expect(await detailOf(reception, booked.id)).toMatchObject({ status: "Cancelled" });
+      expect(await detailOf(reception, receipt.replacement_appointment_id)).toMatchObject({
+        status: "Waiting", classification: "URGENT", net_egp: "150.00",
+      });
+    }
+
+    console.log("US4_PHASE cancel");
+    {
+      const booked = await apiBook(owner, patientA, today);
+      await openChange(reception, today, patientA, booked.number);
+      const form = cancelForm(reception);
+      await form.getByLabel("Reason", { exact: true }).fill("Synthetic U-04 cancellation");
+      const response = await capturePost(reception, "/api/appointments/" + booked.id + "/cancel", async () => {
+        await form.getByRole("button", { name: "Confirm cancellation", exact: true }).click();
+      });
+      expect(response.status()).toBe(200);
+      expect(response.request().postDataJSON()).toEqual({
+        reason: "Synthetic U-04 cancellation", expected_appointment_revision: booked.revision,
+      });
+      await expect(reception.getByRole("heading", { name: "Appointment cancelled. No replacement was created.", exact: true })).toBeVisible();
+      expect(await detailOf(reception, booked.id)).toMatchObject({ status: "Cancelled" });
+    }
+
+    console.log("US4_PHASE cross-day-reschedule");
+    {
+      const waiting = await detailOf(reception, checkedInId);
+      await openChange(reception, today, patientA, waiting.number);
+      const form = moveForm(reception);
+      await expect(form.getByText("A waiting routine appointment cannot be moved on the same day from here. Choose another Cairo date.", { exact: true })).toBeVisible();
+      await expect(form.getByRole("button", { name: "Confirm move", exact: true })).toBeDisabled();
+      const tomorrow = dayAfter(today, 1);
+      await form.getByLabel("New Cairo service date", { exact: true }).fill(tomorrow);
+      await openSlotIn(form);
+      await form.getByLabel("Reason", { exact: true }).fill("Synthetic U-04 move");
+      const response = await capturePost(reception, "/api/appointments/" + waiting.id + "/reschedule", async () => {
+        await form.getByRole("button", { name: "Confirm move", exact: true }).click();
+      });
+      expect(response.status()).toBe(200);
+      const body = response.request().postDataJSON();
+      expect(body.service_date).toBe(tomorrow);
+      expect(typeof body.expected_queue_day_revision).toBe("number");
+      expect(body).not.toHaveProperty("extension_event_id");
+      expect(body).not.toHaveProperty("expected_claim_revision");
+      await expect(reception.getByRole("heading", { name: /Appointment moved to/ })).toBeVisible();
+      const moved = await detailOf(reception, waiting.id);
+      expect(moved).toMatchObject({ status: "Booked", service_date: tomorrow });
+      expect(moved.number).not.toBe(waiting.number);
+      const listed = (await request<{ items: Appointment[] }>(reception,
+        "/api/appointments?patient_id=" + patientA.id + "&service_date=" + tomorrow + "&limit=25")).data;
+      expect(listed.items.map(item => item.id)).toContain(waiting.id);
+    }
+
+    console.log("US4_PHASE urgent-same-day-move");
+    {
+      const urgent = await detailOf(reception, urgentId);
+      const priceRevision = (await readPricing(reception)).data.price_revision;
+      await openChange(reception, today, patientC, urgent.number);
+      const form = moveForm(reception);
+      await openSlotIn(form);
+      await form.getByLabel("Reason", { exact: true }).fill("Synthetic U-04 urgent move");
+      await expect(form.getByRole("button", { name: "Confirm move", exact: true })).toBeDisabled();
+      await form.getByLabel("I confirm the patient is physically present now for this move.", { exact: true }).check();
+      const response = await capturePost(reception, "/api/appointments/" + urgent.id + "/reschedule", async () => {
+        await form.getByRole("button", { name: "Confirm move", exact: true }).click();
+      });
+      expect(response.status()).toBe(200);
+      expect(response.request().postDataJSON()).toMatchObject({
+        service_date: today, physical_presence_confirmed: true, expected_price_revision: priceRevision,
+      });
+      expect(await detailOf(reception, urgent.id)).toMatchObject({
+        status: "Waiting", classification: "URGENT", net_egp: "150.00", service_date: today,
+      });
+    }
+
+    console.log("US4_PHASE followup-reschedule");
+    {
+      const sourceD = await completedSource(owner, patientD);
+      const completionD = sourceD.appointment.service_date;
+      const bookedF = await followupBook(owner, sourceD.appointment.id, dayAfter(completionD, 1));
+      // Fresh receptionist session: no retained receipt is needed to read evidence.
+      const freshControl = (await detailOf(reception, bookedF.id)).followup_control;
+      expect(freshControl?.approved_deadline).toBe(dayAfter(completionD, 7));
+      expect(freshControl?.current_extension).toBeNull();
+      const approved = freshControl!.approved_deadline!;
+      await openChange(reception, bookedF.service_date, patientD, bookedF.number);
+      const form = moveForm(reception);
+      await form.getByLabel("New Cairo service date", { exact: true }).fill(approved);
+      await expect(form.getByText(/Frozen follow-up deadline:/)).toBeVisible();
+      await openSlotIn(form);
+      await form.getByLabel("Reason", { exact: true }).fill("Synthetic U-04 follow-up move");
+      let response = await capturePost(reception, "/api/appointments/" + bookedF.id + "/reschedule", async () => {
+        await form.getByRole("button", { name: "Confirm move", exact: true }).click();
+      });
+      expect(response.status()).toBe(200);
+      let body = response.request().postDataJSON();
+      expect(body).not.toHaveProperty("extension_event_id");
+      expect(body).toMatchObject({
+        expected_claim_revision: freshControl!.claim_revision,
+        expected_source_decision_revision: freshControl!.source_decision_revision,
+        expected_visit_revision: freshControl!.visit_revision,
+        expected_followup_revision: freshControl!.followup_revision,
+        expected_authorization_revision: freshControl!.authorization_revision,
+      });
+      expect(await detailOf(reception, bookedF.id)).toMatchObject({ status: "Booked", service_date: approved });
+
+      const extendedDeadline = dayAfter(approved, 3);
+      const current = await detailOf(owner, bookedF.id);
+      const control = current.followup_control!;
+      const extension = await request<{ event_id: string; extended_deadline: string }>(owner,
+        "/api/visits/" + sourceD.visitId + "/extend-followup", "POST", {
+          appointment_id: bookedF.id, extended_deadline: extendedDeadline, reason: "Synthetic U-04 extension",
+          expected_source_decision_revision: control.source_decision_revision,
+          expected_visit_revision: control.visit_revision, expected_followup_revision: control.followup_revision,
+          expected_claim_revision: control.claim_revision,
+          expected_authorization_revision: control.authorization_revision,
+          expected_appointment_revision: current.revision,
+        }, 201);
+      const moved = await detailOf(reception, bookedF.id);
+      await openChange(reception, approved, patientD, moved.number);
+      const extendedForm = moveForm(reception);
+      const extendedTo = dayAfter(approved, 2);
+      await extendedForm.getByLabel("New Cairo service date", { exact: true }).fill(extendedTo);
+      await expect(extendedForm.getByText(/Current extension until:/)).toBeVisible();
+      await openSlotIn(extendedForm);
+      await extendedForm.getByLabel("Reason", { exact: true }).fill("Synthetic U-04 extended move");
+      response = await capturePost(reception, "/api/appointments/" + bookedF.id + "/reschedule", async () => {
+        await extendedForm.getByRole("button", { name: "Confirm move", exact: true }).click();
+      });
+      expect(response.status()).toBe(200);
+      expect(response.request().postDataJSON()).toMatchObject({ extension_event_id: extension.data.event_id });
+      expect(await detailOf(reception, bookedF.id)).toMatchObject({ status: "Booked", service_date: extendedTo });
+    }
+  } finally {
+    await ownerContext.close().catch(() => undefined);
+    await receptionContext.close().catch(() => undefined);
+  }
+});

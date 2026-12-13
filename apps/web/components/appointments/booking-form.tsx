@@ -18,6 +18,8 @@ type Props = {
   patient: ReadPatient | null; selection: SlotSelection | null;
   onRefresh: (scope: AbortSignal) => void;
   onNextBooking: () => void;
+  endpoint?: string; requirePresence?: boolean;
+  expectedStatus?: string; expectedClassification?: string; expectedLane?: string;
 };
 type ConfirmedBooking = { receipt: BookingReceipt; patientName: string };
 type DraftProps = Omit<Props, "onNextBooking"> & { onConfirmed: (booking: ConfirmedBooking) => void };
@@ -74,7 +76,7 @@ function ConfirmedSummary({ booking, onNext }: { booking: ConfirmedBooking; onNe
   useEffect(() => { heading.current?.focus(); }, []);
   return <section className={styles.section} aria-label={t("confirmedSummary")}>
     <h3 id="confirmed-booking-title" ref={heading} tabIndex={-1} className={styles.status}
-      aria-describedby="confirmed-booking-description">{t("booked")}</h3>
+      aria-describedby="confirmed-booking-description">{receipt.status === "Waiting" ? t("intakeWaiting") : t("booked")}</h3>
     <p id="confirmed-booking-description" hidden>{t("confirmedReadback", {
       name: patientName, id: receipt.patient_id, date: formatCalendarDay(receipt.service_date, locale),
       service: t(receipt.service_type === "FOLLOW_UP" ? "followUp" : "newExamination"),
@@ -91,7 +93,11 @@ function ConfirmedSummary({ booking, onNext }: { booking: ConfirmedBooking; onNe
   </section>;
 }
 
-function BookingDraft({ patient, selection, onRefresh, onConfirmed }: DraftProps) {
+function BookingDraft({
+  patient, selection, onRefresh, onConfirmed,
+  endpoint = "/api/appointments", requirePresence = false,
+  expectedStatus = "Booked", expectedClassification = "ROUTINE", expectedLane = "MAIN",
+}: DraftProps) {
   const t = useTranslations("booking");
   const { session, signal, request, recovery } = useProtectedSession();
   const { begin, finish, detach, rememberReceipt, isLocked } = recovery;
@@ -102,6 +108,7 @@ function BookingDraft({ patient, selection, onRefresh, onConfirmed }: DraftProps
   const [fallbackAck, setFallbackAck] = useState(false);
   const [exceptionReason, setExceptionReason] = useState("");
   const [discount, setDiscount] = useState<Discount>(noDiscount);
+  const [presence, setPresence] = useState(false);
   const [quoted, setQuoted] = useState<Quoted | null>(null);
   const [sourceGeneration, setSourceGeneration] = useState(0);
   const [quoteBusy, setQuoteBusy] = useState(false);
@@ -132,9 +139,11 @@ function BookingDraft({ patient, selection, onRefresh, onConfirmed }: DraftProps
     (session.role !== "DOCTOR_OWNER" || !!exceptionReason.trim()) &&
     ![...exceptionReason].some(character => character.charCodeAt(0) < 32)
   );
-  const canSubmit = canQuote && !!quote && exceptionReady && (intent !== "fallback" || fallbackAck);
+  const canSubmit = canQuote && !!quote && exceptionReady && (intent !== "fallback" || fallbackAck) &&
+    (!requirePresence || presence);
   const confirmPrerequisite = !quote ? "confirmNeedsQuote" : !exceptionReady ? "confirmNeedsReason" :
-    intent === "fallback" && !fallbackAck ? "confirmNeedsFallback" : null;
+    intent === "fallback" && !fallbackAck ? "confirmNeedsFallback" :
+      requirePresence && !presence ? "confirmNeedsPresence" : null;
 
   useEffect(() => () => {
     quoteRequest.current?.abort(); bookingRequest.current?.abort();
@@ -144,6 +153,7 @@ function BookingDraft({ patient, selection, onRefresh, onConfirmed }: DraftProps
     setSelectedSource(null); setChoice(null); setFallbackAck(false);
     setQuoted(null);
   }, [date]);
+  useEffect(() => { setPresence(false); }, [quoteKey]);
   useEffect(() => { if (notice) summary.current?.focus(); }, [notice]);
 
   function editSource(next: SourceChoice | null) {
@@ -236,7 +246,7 @@ function BookingDraft({ patient, selection, onRefresh, onConfirmed }: DraftProps
           method: "POST", body: command.body, idempotencyKey: command.key, signal: requestSignal,
         });
         retainLock = true;
-        receipt = validateReceipt(booked, command.body as BookingBody);
+        receipt = validateReceipt(booked, command.body as BookingBody, expectedStatus, expectedClassification, expectedLane);
         rememberReceipt(command, receipt);
       }
       const { data: current } = await request<ApiEnvelope<BookingReceipt>>("/api/appointments/" + receipt.id, { signal: requestSignal });
@@ -268,7 +278,8 @@ function BookingDraft({ patient, selection, onRefresh, onConfirmed }: DraftProps
     const body = bookingBody({ patientId: patient.id, selection, intent, discount: {
       ...discount, discount_reason: discount.discount_reason?.trim() ?? null,
     }, quote, source, exceptionReason });
-    void sendBooking({ ...createCommand("/api/appointments", body), method: "POST" });
+    if (requirePresence) body.physical_presence_confirmed = true;
+    void sendBooking({ ...createCommand(endpoint, body), method: "POST" });
   }
 
   if (!patient || !selection || patient.archived) return <section className={styles.section}>
@@ -310,6 +321,8 @@ function BookingDraft({ patient, selection, onRefresh, onConfirmed }: DraftProps
     {intent === "fallback" && <label><input type="checkbox" checked={fallbackAck} disabled={locked || quoteBusy || !quote}
       onChange={event => setFallbackAck(event.target.checked)} /> {t("fallbackAck")}</label>}
     {quote && <BookingReadback patient={patient} selection={selection} quote={quote} />}
+    {requirePresence && <label><input type="checkbox" checked={presence} disabled={locked || quoteBusy || !quote}
+      onChange={event => setPresence(event.target.checked)} /> {t("presenceConfirm")}</label>}
     {confirmPrerequisite && !locked && !quoteBusy &&
       <p className={styles.muted} id={uid + "-confirm-prerequisite"}>{t(confirmPrerequisite)}</p>}
     <div className={styles.actions}>

@@ -379,7 +379,10 @@ def followup_qualification(
 
 
 def confirmed_followup_control(
-    connection: Connection, actor: AuthorizedStaff, appointment_id: UUID
+    connection: Connection,
+    actor: AuthorizedStaff,
+    appointment_id: UUID,
+    outer_revision: int | None = None,
 ) -> dict | None:
     """Action-specific extension tokens for this visible claim, without Visit content."""
     claim = (
@@ -415,7 +418,18 @@ def confirmed_followup_control(
                         FROM public.followup_authorization_events e
                         WHERE e.organization_id=c.organization_id AND e.claim_id=c.id)
                         AS authorization_revision,
-                       h.revision AS followup_revision
+                       t.revision AS target_revision,
+                       t.classification AS target_classification,
+                       t.lane AS target_lane,
+                       t.status AS target_status,
+                       EXISTS (SELECT 1 FROM public.appointment_price_snapshots ps
+                        WHERE ps.organization_id=c.organization_id
+                          AND ps.appointment_id=t.id
+                          AND ps.entitlement_provenance=c.policy_snapshot)
+                        AS price_provenance_matches,
+                       h.revision AS followup_revision,
+                       ext.extension_id,
+                       ext.extension_deadline
                 FROM public.followup_claims c
                 JOIN public.visits v
                   ON v.organization_id=c.organization_id AND v.id=c.source_visit_id
@@ -427,6 +441,23 @@ def confirmed_followup_control(
                   ON s.organization_id=v.organization_id AND s.visit_id=v.id
                 JOIN public.clinic_policy_heads h
                   ON h.organization_id=c.organization_id AND h.kind='FOLLOWUP'
+                LEFT JOIN LATERAL (
+                    SELECT e.id AS extension_id, e.new_deadline AS extension_deadline
+                    FROM public.followup_authorization_events e
+                    WHERE e.organization_id=c.organization_id AND e.claim_id=c.id
+                      AND e.appointment_id=t.id AND e.source_visit_id=v.id
+                      AND e.kind='EXTENSION'
+                      AND e.authorization_revision = (
+                          SELECT max(e2.authorization_revision)
+                          FROM public.followup_authorization_events e2
+                          WHERE e2.organization_id=c.organization_id AND e2.claim_id=c.id)
+                      AND e.claim_revision=c.revision
+                      AND e.appointment_revision<=t.revision
+                      AND e.new_deadline>=e.prior_deadline
+                      AND e.reason IS NOT NULL AND btrim(e.reason)<>''
+                      AND e.new_deadline>c.approved_deadline
+                    LIMIT 1
+                ) ext ON true
                 WHERE c.organization_id=:tenant AND c.appointment_id=:appointment
             """),
             {"tenant": actor.organization_id, "appointment": appointment_id},
@@ -436,7 +467,8 @@ def confirmed_followup_control(
     )
     if claim is None:
         return None
-    if claim["source_decision_revision"] is None:
+    legacy_fallback = claim["source_decision_revision"] is None
+    if legacy_fallback:
         proof = connection.scalar(
             text("SELECT public.b10_operational_source_proof(:tenant, :visit)"),
             {"tenant": actor.organization_id, "visit": claim["source_visit_id"]},
@@ -481,6 +513,44 @@ def confirmed_followup_control(
             actor.role != "DOCTOR_OWNER" or actor.staff_id == claim["source_doctor_id"]
         )
     )
+    # T009 evidence is independent of can_extend: only the frozen claim deadline
+    # and the lateral current-extension candidate from the same statement.
+    evidence_eligible = (
+        claim["state"] == "ACTIVE"
+        and claim["provenance_state"] == "VERIFIED"
+        and source_eligible
+        and claim["target_status"] in ("Booked", "Waiting")
+        and claim["target_classification"] == "ROUTINE"
+        and claim["target_lane"] == "MAIN"
+        and claim["price_provenance_matches"] is True
+        and claim["approved_deadline"] is not None
+        and (outer_revision is None or claim["target_revision"] == outer_revision)
+    )
+    if evidence_eligible and legacy_fallback:
+        recheck = (
+            connection.execute(
+                text("""
+                SELECT c.revision AS claim_revision, t.revision AS target_revision,
+                       s.source_revision AS source_decision_revision
+                FROM public.followup_claims c
+                JOIN public.appointments t
+                  ON t.organization_id=c.organization_id AND t.id=c.appointment_id
+                LEFT JOIN public.followup_source_state s
+                  ON s.organization_id=c.organization_id AND s.visit_id=c.source_visit_id
+                WHERE c.organization_id=:tenant AND c.appointment_id=:appointment
+                """),
+                {"tenant": actor.organization_id, "appointment": appointment_id},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        evidence_eligible = (
+            recheck is not None
+            and recheck["claim_revision"] == claim["claim_revision"]
+            and recheck["target_revision"] == claim["target_revision"]
+            and recheck["source_decision_revision"] is None
+        )
+    frozen_deadline = claim["approved_deadline"]
     return {
         "source_visit_id": str(claim["source_visit_id"]),
         "claim_id": str(claim["id"]),
@@ -500,6 +570,25 @@ def confirmed_followup_control(
             decision.get("deadline_date") if isinstance(decision, dict) else None
         ),
         "decision_actor_role": claim["decision_actor_role"],
+        "approved_deadline": (
+            frozen_deadline.isoformat()
+            if hasattr(frozen_deadline, "isoformat")
+            else frozen_deadline
+        )
+        if evidence_eligible
+        else None,
+        "current_extension": (
+            {
+                "event_id": str(claim["extension_id"]),
+                "extended_deadline": (
+                    claim["extension_deadline"].isoformat()
+                    if hasattr(claim["extension_deadline"], "isoformat")
+                    else claim["extension_deadline"]
+                ),
+            }
+            if evidence_eligible and claim["extension_id"] is not None
+            else None
+        ),
         "can_extend": (
             claim["state"] == "ACTIVE"
             and claim["provenance_state"] == "VERIFIED"

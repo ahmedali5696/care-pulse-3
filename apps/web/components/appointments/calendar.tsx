@@ -85,9 +85,10 @@ type CalendarProps = {
   filters: CalendarFilters; onFilters: (filters: CalendarFilters) => void;
   onRefresh: () => void;
   patient: { id: string; name: string } | null; locked: boolean; generation: number; refreshScope: AbortSignal;
+  onSelectAppointment?: (appointmentId: string) => void;
 };
 
-export function Calendar({ filters, onFilters, onRefresh, patient, locked, generation, refreshScope }: CalendarProps) {
+export function Calendar({ filters, onFilters, onRefresh, patient, locked, generation, refreshScope, onSelectAppointment }: CalendarProps) {
   const { recovery } = useProtectedSession();
   const t = useTranslations("appointments");
   const history = useTranslations("patientHistory");
@@ -149,12 +150,15 @@ export function Calendar({ filters, onFilters, onRefresh, patient, locked, gener
         onClick={() => { if (page?.next_cursor) pageTo([...cursors, page.next_cursor]); }}>{t("nextPage")}</button>
     </div>
     {page && page.items.length > 0 && <ul className={styles.list}>
-      {page.items.map(appointment => <AppointmentRow key={appointment.id} appointment={appointment} />)}
+      {page.items.map(appointment => <AppointmentRow key={appointment.id} appointment={appointment}
+        onSelectAppointment={onSelectAppointment} locked={locked} />)}
     </ul>}
   </section>;
 }
 
-function AppointmentRow({ appointment }: { appointment: Appointment }) {
+function AppointmentRow({ appointment, onSelectAppointment, locked }: {
+  appointment: Appointment; onSelectAppointment?: (appointmentId: string) => void; locked: boolean;
+}) {
   const { recovery } = useProtectedSession();
   const t = useTranslations("appointments");
   const h = useTranslations("patientHistory");
@@ -171,6 +175,11 @@ function AppointmentRow({ appointment }: { appointment: Appointment }) {
     <Link href={"/patients/" + appointment.patient_id} prefetch={false} aria-disabled={recovery.locked}
       aria-label={t("openNamed", { name: appointment.patient_name, id: appointment.patient_id })}
       onNavigate={event => { if (recovery.isLocked()) event.preventDefault(); }}>{t("openPatient")}</Link>
+    {onSelectAppointment && (appointment.status === "Booked" || appointment.status === "Waiting") &&
+      <button type="button" className="button-secondary" disabled={locked || recovery.locked}
+        aria-label={t("changeNamed", { name: appointment.patient_name, number: appointment.number })}
+        onClick={() => { if (!recovery.isLocked()) onSelectAppointment(appointment.id); }}>
+        {t("changeAppointment")}</button>}
   </li>;
 }
 

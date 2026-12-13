@@ -163,20 +163,36 @@ def read_pricing(
         state, can_manage_operational_settings(actor), actor.role == "DOCTOR_OWNER"
     )
     if quote_query.service_type is not None:
-        base_key = (
-            "standard_new_exam_egp"
-            if quote_query.service_type == "NEW_EXAMINATION"
-            else "preferential_followup_egp"
-        )
-        base = result[base_key]
-        if base is None:
-            raise ContractError(409)
+        urgent = quote_query.classification == "URGENT"
+        if urgent:
+            price = state["PRICE"]["payload"]
+            standard = result["standard_new_exam_egp"]
+            premium_raw = price["urgent_base_egp"]
+            premium = None
+            if (
+                price["urgent_enabled"]
+                and standard is not None
+                and _noncanonical_legacy_money(premium_raw) is None
+            ):
+                premium = _money_output(premium_raw)
+            if premium is None or Decimal(premium) <= Decimal(standard):
+                raise ContractError(409)
+            base = premium
+        else:
+            base_key = (
+                "standard_new_exam_egp"
+                if quote_query.service_type == "NEW_EXAMINATION"
+                else "preferential_followup_egp"
+            )
+            base = result[base_key]
+            if base is None:
+                raise ContractError(409)
         try:
             quotation = quote_price(
                 base,
                 result["standard_new_exam_egp"] or base,
                 quote_query.service_type,
-                "ROUTINE",
+                "URGENT" if urgent else "ROUTINE",
                 quote_query.discount_type,
                 quote_query.discount_value,
             )
@@ -184,6 +200,7 @@ def read_pricing(
             raise ContractError(422) from invalid
         result["price_quote"] = {
             "service_type": quotation.service_type,
+            **({"classification": "URGENT"} if urgent else {}),
             "base_egp": format(quotation.base_egp, ".2f"),
             "discount_type": quotation.discount_type,
             "discount_value": format(
