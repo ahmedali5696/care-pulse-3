@@ -618,7 +618,7 @@ async function intervalDisplay(page: Page, appointment: Appointment, surface: "r
         await expect(field.locator("xpath=following-sibling::dd")).toHaveText(expected);
       }
     }
-    await captureNativeMatrix(page, ["r01", role, appointment.booking_mode, appointment.service_type, surface].join("-").toLowerCase());
+    await captureNativeMatrix(page, ["r01", role, appointment.booking_mode, appointment.service_type, surface].join("-").toLowerCase().replaceAll("_", "-"));
   }
   await observeAwait("interval-display-restore-locale", () => switchLocale(page, "en"));
 }

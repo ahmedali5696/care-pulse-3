@@ -39,14 +39,22 @@ async function measuredView(page: Page) {
     })(),
     safe: !location.hash && !location.search &&
       !Array.from(document.querySelectorAll<HTMLInputElement>('input[type="password"]')).some(field => field.value),
-    timedGeometry: Array.from(document.querySelectorAll('time, label:has(input[type="radio"])')).map(node => {
-      const bounds = node.getBoundingClientRect();
-      const element = node as HTMLElement;
-      return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height,
-        wraps: element.scrollHeight > parseFloat(getComputedStyle(element).lineHeight),
-        clipped: element.scrollWidth > element.clientWidth + 1,
-        offsetCount: (node.textContent?.match(/GMT|غرينتش/g) ?? []).length };
-    }),
+    timedGeometry: Array.from(document.querySelectorAll("bdi"))
+      .filter(node => /GMT|غرينتش/.test(node.textContent ?? ""))
+      .map(node => {
+        const container = node.closest('label:has(input[type="radio"]), li');
+        const bounds = (container ?? node).getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const fragments = Array.from(range.getClientRects());
+        return {
+          surface: container?.matches("label") ? "slot" : container?.matches("li") ? "calendar" : "other",
+          lineCount: new Set(fragments.map(fragment => Math.round(fragment.top))).size,
+          fragments: fragments.map(({ x, y, width, height }) => ({ x, y, width, height })),
+          clipped: fragments.some(fragment => fragment.left < bounds.left - 1 || fragment.right > bounds.right + 1),
+          offsetCount: (node.textContent?.match(/GMT|غرينتش/g) ?? []).length,
+        };
+      }),
   }));
 }
 
@@ -69,7 +77,9 @@ export async function captureNativeMatrix(page: Page, state: string) {
       expect(observed.overflow).toBe(false);
       expect(observed.locale === locale && observed.direction === (locale === "ar" ? "rtl" : "ltr")).toBe(true);
       if (state.startsWith("r18-")) {
-        expect(observed.timedGeometry.some(entry => entry.offsetCount === 2)).toBe(true);
+        for (const surface of ["slot", "calendar"]) {
+          expect(observed.timedGeometry.some(entry => entry.surface === surface && entry.offsetCount === 2 && entry.lineCount > 0)).toBe(true);
+        }
         expect(observed.timedGeometry.some(entry => entry.clipped)).toBe(false);
       }
       const filename = index + ".png";
