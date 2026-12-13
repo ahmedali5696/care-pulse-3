@@ -78,7 +78,10 @@ export async function captureNativeMatrix(page: Page, state: string) {
       expect(observed.locale === locale && observed.direction === (locale === "ar" ? "rtl" : "ltr")).toBe(true);
       if (state.startsWith("r18-")) {
         for (const surface of ["slot", "calendar"]) {
-          expect(observed.timedGeometry.some(entry => entry.surface === surface && entry.offsetCount === 2 && entry.lineCount > 0)).toBe(true);
+          const intervals = observed.timedGeometry.filter(entry => entry.surface === surface);
+          const repeated = intervals.filter(entry => entry.offsetCount === 2 && entry.lineCount > 0);
+          console.log("R18_GEOMETRY view=" + index + " surface=" + surface + " intervals=" + intervals.length + " repeated=" + repeated.length);
+          expect(repeated.length > 0, "Settled " + surface + " interval geometry").toBe(true);
         }
         expect(observed.timedGeometry.some(entry => entry.clipped)).toBe(false);
       }

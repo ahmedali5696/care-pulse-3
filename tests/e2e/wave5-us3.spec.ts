@@ -1081,6 +1081,8 @@ async function timedGeometry(page: Page, proof: { record: Patient; date: string;
     await switchLocale(page, locale);
     const listed = await calendarDay(page, proof.date, locale);
     expect(listed.items.some(appointment => appointment.booking_mode === "EXACT_TIME")).toBe(true);
+    await calendarRows(page, listed, locale);
+    await expect(page.locator('input[name="booking-slot"]')).toHaveCount(slots.candidates.length);
     await captureNativeMatrix(page, "r18-timed-" + proof.role);
   }
   await switchLocale(page, "en");
