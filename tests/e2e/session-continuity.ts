@@ -3,6 +3,21 @@ import type { Page } from "@playwright/test";
 type Gate = { held: boolean; release: () => void };
 type TestWindow = Window & { __continuityDispatchGate?: Gate };
 
+// An observation of the browser's event, never a synthetic PageTransitionEvent.
+export async function persistedHistoryReturn(page: Page) {
+  await page.evaluate(() => {
+    const host = window as Window & { __nativePersistedReturn?: boolean };
+    host.__nativePersistedReturn = false;
+    addEventListener("pageshow", event => { host.__nativePersistedReturn = event.persisted; }, { once: true });
+  });
+  await page.goto("/");
+  await page.goBack();
+  const persisted = await page.evaluate(() =>
+    (window as Window & { __nativePersistedReturn?: boolean }).__nativePersistedReturn === true);
+  console.log(persisted ? "BFCACHE_NATIVE_RESTORED" : "BFCACHE_NATIVE_NOT_RESTORED_UNVERIFIED");
+  return persisted;
+}
+
 // Pause immediately before native fetch so the real browser uses the cookie present
 // at dispatch, while the production command keeps its original expectation.
 export async function holdMutationDispatch(page: Page, pathname: string) {

@@ -423,7 +423,13 @@ test("localized authentication preserves intent and enforces live session author
     await expect(publicPage).toHaveTitle("Sign in to your clinic | CarePulse");
     await switchProofLocale(publicPage, "ar");
     await expect(publicPage).toHaveTitle("تسجيل الدخول إلى العيادة | CarePulse");
+    await publicPage.getByLabel("البريد الإلكتروني", { exact: true }).fill("t035-unknown@example.invalid");
+    await fillCredential(publicPage.getByLabel("كلمة المرور", { exact: true }), initialPassword);
+    await submit(publicPage, publicPage.getByRole("button", { name: "تسجيل الدخول", exact: true }), "/api/auth/login", 401);
+    await expect(publicPage.locator("main [role=alert]")).toBeVisible();
+    await expect(publicPage).toHaveTitle("تسجيل الدخول إلى العيادة | CarePulse");
     await switchProofLocale(publicPage, "en");
+    await expect(publicPage).toHaveTitle("Sign in to your clinic | CarePulse");
     await publicPage.goto("/reconciliation");
     await expect(publicPage.getByRole("heading", { name: "Sign in to your clinic" })).toBeVisible();
     await expect(publicPage.getByLabel("Service date", { exact: true })).toHaveCount(0);

@@ -14,6 +14,7 @@ export default defineConfig({
     trace: "off",
     screenshot: "off",
     video: "off",
+    launchOptions: { ignoreDefaultArgs: ["--disable-back-forward-cache"] },
     ...devices["Desktop Chrome"],
   },
   projects: [{ name: "chromium", use: { browserName: "chromium" } }],

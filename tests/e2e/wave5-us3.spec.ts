@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test, type Page, type Request } from "@playwright/test";
 import { holdMutationDispatch } from "./session-continuity";
+import { captureNativeMatrix } from "./native-evidence";
 
 const origin = "http://127.0.0.1:3000";
 const repository = resolve(__dirname, "../..");
@@ -262,11 +263,12 @@ async function quote(page: Page, service: string, kind = "NONE", value = "0.00")
       return url.pathname === "/api/settings/pricing" && url.searchParams.get("service_type") === service &&
         url.searchParams.get("discount_type") === kind && url.searchParams.get("discount_value") === value;
     }),
-    quoteButton(page).click(),
+    page.getByRole("button", { name: displayMessages(await page.locator("html").getAttribute("lang") === "ar" ? "ar" : "en").booking.quoteRequest, exact: true }).click(),
   ]);
   expect(response.status()).toBe(200);
   const { data } = await response.json() as Envelope<{ price_quote: Quote }>;
-  await expect(page.getByRole("region", { name: "Review booking details" }).getByText("Net service value", { exact: true })).toBeVisible();
+  const labels = displayMessages(await page.locator("html").getAttribute("lang") === "ar" ? "ar" : "en").booking;
+  await expect(page.getByRole("region", { name: labels.readback }).getByText(labels.net, { exact: true })).toBeVisible();
   return data.price_quote;
 }
 
@@ -299,7 +301,7 @@ function snapshot(appointment: Appointment) {
 function displayMessages(locale: "en" | "ar") {
   return JSON.parse(readFileSync(resolve(repository, "apps/web/i18n/messages", locale + ".json"), "utf8")) as {
     appointments: { daily: string; date: string; cairoDay: string; chooseDate: string; refresh: string; nextPage: string; previousPage: string; openNamed: string; unavailable: string; openDay: string; pageResults: string; title: string; newBooking: string; returnToBooking: string; backToAppointments: string; selectedPatient: string };
-    booking: { snapshot: string; readback: string; net: string; service: string; newExamination: string; followUp: string; booked: string; confirmedSummary: string; newBooking: string; quoteNeedsChoice: string; quoteNeedsDiscount: string; discountPercentFormat: string; discountReasonRequired: string; confirmNeedsFallback: string };
+    booking: Record<string, string>;
     patientHistory: { appointmentDetail: string; openNamed: string; starts: string; ends: string; date: string };
   };
 }
@@ -576,6 +578,7 @@ async function commitmentReadback(page: Page, commitment: { record: Patient; dat
 }
 
 async function intervalDisplay(page: Page, appointment: Appointment, surface: "receipt" | "history") {
+  const role = (await request<Session>(page, "/api/session")).data.role === "DOCTOR_OWNER" ? "owner" : "receptionist";
   for (const locale of ["en", "ar"] as const) {
     await observeAwait("interval-display-locale", () => switchLocale(page, locale));
     const { booking, patientHistory: h } = displayMessages(locale);
@@ -615,6 +618,7 @@ async function intervalDisplay(page: Page, appointment: Appointment, surface: "r
         await expect(field.locator("xpath=following-sibling::dd")).toHaveText(expected);
       }
     }
+    await captureNativeMatrix(page, ["r01", role, appointment.booking_mode, appointment.service_type, surface].join("-").toLowerCase());
   }
   await observeAwait("interval-display-restore-locale", () => switchLocale(page, "en"));
 }
@@ -967,19 +971,19 @@ async function qualification(page: Page, source: Source, date: string) {
 }
 
 async function chooseSource(page: Page, source: Source, date: string, eligible: boolean) {
-  await page.getByRole("combobox", { name: "Service type", exact: true }).selectOption("FOLLOW_UP");
+  const labels = displayMessages(await page.locator("html").getAttribute("lang") === "ar" ? "ar" : "en").booking;
+  await page.getByRole("combobox", { name: labels.service, exact: true }).selectOption("FOLLOW_UP");
   const [response] = await Promise.all([
     page.waitForResponse(reply => {
       const url = new URL(reply.url());
       return url.pathname === "/api/appointments/" + source.appointment.id && url.searchParams.get("intended_service_date") === date;
     }),
-    page.getByRole("combobox", { name: "Select completed examination", exact: true }).selectOption(source.appointment.id),
+    page.getByRole("combobox", { name: labels.sourceSelect, exact: true }).selectOption(source.appointment.id),
   ]);
   expect(response.status()).toBe(200);
   const { data } = await response.json() as Envelope<{ followup_qualification: Qualification }>;
   expect(data.followup_qualification).toMatchObject({ preferential_available: eligible, source_visit_id: source.visitId });
-  await expect(page.getByText(eligible ? "This examination qualifies for the follow-up rate on this date." :
-    "The follow-up rate is not available on this date. Book a new examination or, if offered, request a new follow-up for this date as an exception.", { exact: true })).toBeVisible();
+  await expect(page.getByText(eligible ? labels.sourceEligible : labels.sourceIneligible, { exact: true })).toBeVisible();
   return data.followup_qualification;
 }
 
@@ -987,6 +991,99 @@ function followupTerms(base: object, source: Qualification) {
   return { ...base, requested_service_type: "FOLLOW_UP", source_visit_id: source.source_visit_id,
     expected_followup_revision: source.followup_revision, expected_source_decision_revision: source.source_decision_revision,
     expected_visit_revision: source.visit_revision };
+}
+
+async function followupPrerequisites(page: Page, proof: { record: Patient; source: Source; day7: string; day8: string; role: "owner" | "receptionist" }) {
+  const before = await qualification(page, proof.source, proof.day8);
+  let writes = 0;
+  const countWrite = (incoming: Request) => {
+    if (new URL(incoming.url()).pathname.startsWith("/api/") && incoming.method() !== "GET") writes++;
+  };
+  page.on("request", countWrite);
+  try {
+    for (const locale of ["en", "ar"] as const) {
+      // The two independently accepted Owner EN cells retain their native provenance.
+      if (proof.role !== "owner" || locale !== "en") {
+        await prepareFollowup(page, proof, proof.day7, locale);
+        const qualified = await chooseSource(page, proof.source, proof.day7, true);
+        expect(qualified.source_visit_id === proof.source.visitId).toBe(true);
+        const current = await quote(page, "FOLLOW_UP");
+        const labels = displayMessages(locale).booking;
+        await expect(page.getByRole("button", { name: labels.submit, exact: true })).toBeEnabled();
+        await captureNativeMatrix(page, "r15-qualified-" + proof.role);
+        expect(current.net_egp).toBe("40.00");
+
+        await prepareFollowup(page, proof, proof.day8, locale);
+        const outside = await chooseSource(page, proof.source, proof.day8, false);
+        expect(outside.decision_control.kind).toBe("NO_DECISION");
+        await page.getByRole("radio", { name: labels.newDate, exact: true }).check();
+        const field = page.getByRole("textbox", { name: labels[proof.role === "owner" ? "exceptionReason" : "exceptionReasonOptional"], exact: true });
+        await expect(field).toHaveValue("");
+        if (proof.role === "owner") await expect(field).toHaveAttribute("required", "");
+        else await expect(field).not.toHaveAttribute("required");
+        await quote(page, "FOLLOW_UP");
+        const submit = page.getByRole("button", { name: labels.submit, exact: true });
+        if (proof.role === "owner") {
+          await expect(field).toHaveAttribute("aria-invalid", "true");
+          await expect(field).toHaveAccessibleDescription(labels.confirmNeedsReason);
+          await expect(submit).toBeDisabled();
+          await field.focus();
+          await expect(field).toBeFocused();
+          await captureNativeMatrix(page, "r10-empty-reason-" + proof.role);
+          await field.fill(reason);
+        }
+        await expect(submit).toBeEnabled();
+        await captureNativeMatrix(page, "r10-ready-" + proof.role);
+      }
+
+      await prepareFollowup(page, proof, proof.day8, locale);
+      await chooseSource(page, proof.source, proof.day8, false);
+      const labels = displayMessages(locale).booking;
+      await page.getByRole("radio", { name: labels.fallback, exact: true }).check();
+      await quote(page, "NEW_EXAMINATION");
+      const submit = page.getByRole("button", { name: labels.submit, exact: true });
+      await expect(submit).toBeDisabled();
+      await expect(submit).toHaveAccessibleDescription(labels.confirmNeedsFallback);
+      const acknowledgment = page.getByRole("checkbox", { name: labels.fallbackAck, exact: true });
+      await acknowledgment.focus();
+      await page.keyboard.press("Space");
+      await expect(acknowledgment).toBeChecked();
+      await expect(submit).toBeEnabled();
+      await captureNativeMatrix(page, "r15-fallback-" + proof.role);
+    }
+    expect(JSON.stringify(await qualification(page, proof.source, proof.day8)) === JSON.stringify(before)).toBe(true);
+    for (const day of [proof.day7, proof.day8]) {
+      const listed = await request<{ items: Appointment[] }>(page, "/api/appointments?patient_id=" + proof.record.id + "&service_date=" + day);
+      expect(listed.data.items.length).toBe(0);
+    }
+    expect(writes).toBe(0);
+  } finally {
+    page.off("request", countWrite);
+    await switchLocale(page, "en");
+  }
+}
+
+async function prepareFollowup(page: Page, proof: { record: Patient }, date: string, locale: "en" | "ar") {
+  await switchLocale(page, "en");
+  await choosePatient(page, proof.record);
+  await selectDate(page, date);
+  await slotRegion(page).getByRole("radio", { name: "Open day · no fixed time" }).check();
+  await switchLocale(page, locale);
+}
+
+async function timedGeometry(page: Page, proof: { record: Patient; date: string; role: string }) {
+  await switchLocale(page, "en");
+  await choosePatient(page, proof.record);
+  const slots = await selectDate(page, proof.date);
+  expect(slots.booking_mode).toBe("EXACT_TIME");
+  expect(slots.candidates.some(candidate => candidate.available)).toBe(true);
+  for (const locale of ["en", "ar"] as const) {
+    await switchLocale(page, locale);
+    const listed = await calendarDay(page, proof.date, locale);
+    expect(listed.items.some(appointment => appointment.booking_mode === "EXACT_TIME")).toBe(true);
+    await captureNativeMatrix(page, "r18-timed-" + proof.role);
+  }
+  await switchLocale(page, "en");
 }
 
 async function browseWithBookingDraft(page: Page, date: string, record: Patient, source: Source) {
@@ -1057,6 +1154,9 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
 
     console.log("US3_PHASE open-booking");
     await schedule(owner, "OPEN", holiday);
+    for (const [page, role] of [[owner, "owner"], [reception, "receptionist"]] as const) {
+      await observeAwait("followup-prerequisites-" + role, () => followupPrerequisites(page, { record: preferential, source, day7, day8, role }));
+    }
     const originalViewport = reception.viewportSize()!;
     await reception.setViewportSize({ width: 390, height: 844 });
     await choosePatient(reception, ordinary);
@@ -1095,6 +1195,13 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     await expect(reception.getByRole("region", { name: "Price at booking" }).getByText("Starts (Cairo time)", { exact: true })).toHaveCount(0);
     await observeAwait("open-interval-display", () => intervalDisplay(reception, openReceipt, "receipt"));
     await observeAwait("open-receipt-continuity", () => receiptContinuity(reception, ordinary, openReceipt, preferential));
+    await choosePatient(owner, ordinary);
+    const ownerOpenDate = dayAfter(completion, 6);
+    const ownerOpenSlots = await selectDate(owner, ownerOpenDate);
+    await slotRegion(owner).getByRole("radio", { name: "Open day · no fixed time" }).check();
+    const ownerOpenQuote = await quote(owner, "NEW_EXAMINATION");
+    const ownerOpenReceipt = await booked(owner, session.organization_id, terms(ordinary, ownerOpenDate, ownerOpenSlots, ownerOpenQuote), "NEW_EXAMINATION");
+    await intervalDisplay(owner, ownerOpenReceipt, "receipt");
     await observeAwait("open-close-narrow-viewport", () => reception.setViewportSize({ width: 390, height: 844 }));
     await observeAwait("open-close-booking-click", () => reception.getByRole("button", { name: "Close booking", exact: true }).click());
     await expect(reception.getByRole("region", { name: "New booking", exact: true })).toHaveCount(0);
@@ -1222,6 +1329,9 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
         await page.goto("/patients/" + receipt.patient_id);
         await intervalDisplay(page, receipt, "history");
       }
+    }
+    for (const [page, role] of [[owner, "owner"], [reception, "receptionist"]] as const) {
+      await timedGeometry(page, { record: ordinary, date: day7, role });
     }
     await observeAwait("booking-history-recovery", () => bookingAcrossHistory(reception, historyPatient, day7, session.organization_id));
     await observeAwait("replacement-during-recovery", () => replacementDuringRecovery(reception, ordinary, dayAfter(completion, 4), password));

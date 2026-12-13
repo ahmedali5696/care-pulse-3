@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import type { ReadPatient } from "../../apps/web/components/patients/patient-model";
-import { holdMutationDispatch } from "./session-continuity";
+import { holdMutationDispatch, persistedHistoryReturn } from "./session-continuity";
+import { captureNativeMatrix } from "./native-evidence";
 
 const origin = "http://127.0.0.1:3000";
 const repository = resolve(__dirname, "../..");
@@ -333,6 +334,10 @@ async function fullDocumentExitClearsRegistration(page: Page) {
   try {
     await form.getByRole("button", { name: "Register patient", exact: true }).click();
     await expect(page.getByRole("button", { name: "Reconcile original registration" })).toBeVisible();
+    await page.unroute(path);
+    await observeAwait("document-exit-native-history", () => persistedHistoryReturn(page));
+    await expect(page.getByRole("region", { name: "Unresolved clinic request" })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Patient registration" })).toHaveCount(0);
     await observeAwait("document-exit-reload", () => page.reload());
     await expect(page.getByRole("button", { name: "Register patient", exact: true })).toBeEnabled();
     await expect(page.getByRole("region", { name: "Unresolved clinic request" })).toHaveCount(0);
@@ -498,12 +503,31 @@ function patientMessages(locale: "en" | "ar") {
 }
 
 async function emptyDirectoryProof(page: Page) {
-  const { patientRegistry: labels, patientForm: formLabels } = patientMessages("en");
+  const actor = (await request<Session>(page, "/api/session")).data;
+  expect(actor.role === "DOCTOR_OWNER" || (actor.role === "RECEPTIONIST" && !actor.operational_manager)).toBe(true);
+  const role = actor.role === "DOCTOR_OWNER" ? "owner" : "receptionist";
+  for (const archived of [false, true]) {
+    const current = await request<{ items: ReadPatient[]; next_cursor: string | null }>(page, "/api/patients?archived=" + archived);
+    expect(current.data.items.length === 0 && current.data.next_cursor === null).toBe(true);
+  }
+  for (const locale of ["en", "ar"] as const) {
+    await switchPatientLocale(page, locale);
+    await emptyDirectoryLocale(page, { locale, role });
+  }
+  await switchPatientLocale(page, "en");
+}
+
+async function emptyDirectoryLocale(page: Page, proof: { locale: "en" | "ar"; role: string }) {
+  const { patientRegistry: labels, patientForm: formLabels } = patientMessages(proof.locale);
   const results = page.getByRole("region", { name: labels.results, exact: true });
   await expect(results.getByRole("status")).toHaveText(labels.emptyDirectory);
+  await expect(page.getByLabel(labels.searchName, { exact: true })).toHaveValue("");
+  await expect(page.getByLabel(labels.searchPhone, { exact: true })).toHaveValue("");
+  await expect(page.getByLabel(labels.recordStatus, { exact: true })).toHaveValue("false");
   await expect(results.getByRole("button", { name: labels.clearFilters, exact: true })).toHaveCount(0);
   const register = results.getByRole("button", { name: labels.registerFirst, exact: true });
   await register.focus();
+  await captureNativeMatrix(page, "empty-directory-" + proof.role);
   await page.keyboard.press("Enter");
   const registration = page.getByRole("region", { name: labels.register, exact: true });
   await expect(registration).toBeFocused();
