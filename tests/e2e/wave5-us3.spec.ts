@@ -650,8 +650,19 @@ async function receiptContinuity(page: Page, original: Patient, receipt: Appoint
   await observeAwait("receipt-continuity-calendar-date", () => calendarDay(page, dayAfter(receipt.service_date, 1), "en"));
   await observeAwait("receipt-continuity-change-patient", () => page.getByRole("button", { name: "Change patient", exact: true }).click());
   await observeAwait("receipt-continuity-fill-search", () => page.getByLabel("Search by phone", { exact: true }).fill("01012345678"));
-  await observeAwait("receipt-continuity-submit-search", () => page.getByRole("button", { name: "Search", exact: true }).click());
-  await observeAwait("receipt-continuity-select-patient", () => page.getByRole("button", { name: "Select patient " + other.name_parts.join(" ") + ", record " + other.id, exact: true }).click());
+  const [searchReply] = await Promise.all([
+    observeAwait("receipt-continuity-search-response", () => page.waitForResponse(reply => {
+      const url = new URL(reply.url());
+      return url.pathname === "/api/patients" && url.searchParams.get("phone") === "01012345678" && reply.request().method() === "GET";
+    })),
+    observeAwait("receipt-continuity-submit-search", () => page.getByRole("button", { name: "Search", exact: true }).click()),
+  ]);
+  expect(searchReply.status()).toBe(200);
+  const selectPatient = page.getByRole("button", { name: "Select patient " + other.name_parts.join(" ") + ", record " + other.id, exact: true });
+  await observeAwait("receipt-continuity-select-patient", async () => {
+    await expect(selectPatient).toBeVisible();
+    await selectPatient.click();
+  });
   await observeAwait("receipt-continuity-after-change", verifyReceipt);
   await expect(confirm(page)).toHaveCount(0);
   await observeAwait("receipt-continuity-new-booking", () => summary.getByRole("button", { name: labels.booking.newBooking, exact: true }).click());
