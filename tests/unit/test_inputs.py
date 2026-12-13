@@ -454,12 +454,19 @@ def test_node24_artifacts_are_immutable_and_integrity_errors_are_fatal():
         "continue-on-error:",
         "ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION",
         "FORCE_JAVASCRIPT_ACTIONS_TO_NODE24",
-        "retention-days: 1",
         "pull_request_target:",
         "workflow_run:",
         "artifact@v",
     ):
         assert forbidden not in workflow
+    receipt_upload = workflow.split(
+        "Upload post-cleanup Full Foundation lane receipt", 1
+    )[1].split("Upload ciphertext-only native evidence packet", 1)[0]
+    assert "retention-days:" not in receipt_upload
+    packet_upload = workflow.split("Upload ciphertext-only native evidence packet", 1)[
+        1
+    ]
+    assert packet_upload.count("retention-days: 1") == 1
 
 
 @pytest.mark.parametrize(
