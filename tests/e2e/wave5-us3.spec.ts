@@ -660,7 +660,20 @@ async function receiptContinuity(page: Page, original: Patient, receipt: Appoint
   expect(searchReply.status()).toBe(200);
   const selectPatient = page.getByRole("button", { name: "Select patient " + other.name_parts.join(" ") + ", record " + other.id, exact: true });
   await observeAwait("receipt-continuity-select-patient", async () => {
-    await expect(selectPatient).toBeVisible();
+    try {
+      await expect(selectPatient).toBeVisible();
+    } catch (error) {
+      try {
+        const searchItems = ((await searchReply.json()) as Envelope<{ items: { id: string; archived: boolean }[] }>).data.items;
+        const chooserStatus = await page.evaluate(() =>
+          document.querySelector('section[aria-labelledby="chooser-title"] [role="status"]')?.textContent?.slice(0, 80) ?? "unavailable");
+        console.log("US3_SEARCH_DIAGNOSTIC items=" + searchItems.length +
+          " containsOther=" + searchItems.some(record => record.id === other.id) +
+          " archived=" + searchItems.filter(record => record.archived).length +
+          " status=" + chooserStatus);
+      } catch { console.log("US3_SEARCH_DIAGNOSTIC unavailable"); }
+      throw error;
+    }
     await selectPatient.click();
   });
   await observeAwait("receipt-continuity-after-change", verifyReceipt);
