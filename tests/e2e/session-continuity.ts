@@ -15,6 +15,16 @@ export async function persistedHistoryReturn(page: Page) {
   const persisted = await page.evaluate(() =>
     (window as Window & { __nativePersistedReturn?: boolean }).__nativePersistedReturn === true);
   console.log(persisted ? "BFCACHE_NATIVE_RESTORED" : "BFCACHE_NATIVE_NOT_RESTORED_UNVERIFIED");
+  if (!persisted) {
+    const reasons = await page.evaluate(() => {
+      type Navigation = PerformanceNavigationTiming & { notRestoredReasons?: { reasons?: { reason?: string }[] } | null };
+      const navigation = performance.getEntriesByType("navigation")[0] as Navigation | undefined;
+      return (navigation?.notRestoredReasons?.reasons ?? []).slice(0, 32)
+        .map(entry => typeof entry.reason === "string" && /^[a-z][a-z-]{0,79}$/.test(entry.reason) ? entry.reason : "redacted");
+    });
+    for (const reason of reasons) console.log("BFCACHE_NATIVE_REASON " + reason);
+    if (!reasons.length) console.log("BFCACHE_NATIVE_REASON unavailable");
+  }
   return persisted;
 }
 
