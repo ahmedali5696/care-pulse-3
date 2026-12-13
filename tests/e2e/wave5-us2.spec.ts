@@ -523,7 +523,7 @@ async function emptyDirectoryLocale(page: Page, proof: { locale: "en" | "ar"; ro
   await expect(results.getByRole("status")).toHaveText(labels.emptyDirectory);
   await expect(page.getByLabel(labels.searchName, { exact: true })).toHaveValue("");
   await expect(page.getByLabel(labels.searchPhone, { exact: true })).toHaveValue("");
-  await expect(page.getByLabel(labels.recordStatus, { exact: true })).toHaveValue("false");
+  await expect(page.getByRole("combobox", { name: labels.recordStatus, exact: true })).toHaveValue("false");
   await expect(results.getByRole("button", { name: labels.clearFilters, exact: true })).toHaveCount(0);
   const register = results.getByRole("button", { name: labels.registerFirst, exact: true });
   await register.focus();
