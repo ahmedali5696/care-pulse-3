@@ -7,8 +7,6 @@ import stat
 import subprocess
 import sys
 
-from fastapi import APIRouter
-from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -25,7 +23,6 @@ from carepulse.db import create_db_engine, transaction
 
 PROBE_DEADLINE_SECONDS = 4
 COMPATIBLE_REVISION = "0087_f7_collection_names"
-router = APIRouter()
 
 
 def _sender_socket_ready(mail_settings: WorkerMailSettings) -> bool:
@@ -88,21 +85,6 @@ def _database_ready(consumer: Consumer) -> bool:
         engine.dispose()
 
 
-@router.get("/health/live")
-def live() -> JSONResponse:
-    return JSONResponse({"status": "alive"}, headers={"Cache-Control": "no-store"})
-
-
-@router.get("/health/ready")
-def ready() -> JSONResponse:
-    healthy = probe_readiness("api")
-    return JSONResponse(
-        {"status": "ready" if healthy else "not_ready"},
-        status_code=200 if healthy else 503,
-        headers={"Cache-Control": "no-store"},
-    )
-
-
 if __name__ == "__main__":
     if sys.argv[1:] not in (["api"], ["worker"]):
         raise SystemExit(1)
@@ -110,3 +92,24 @@ if __name__ == "__main__":
         raise SystemExit(0 if _database_ready(sys.argv[1]) else 1)
     except (ConfigError, SQLAlchemyError, OSError):
         raise SystemExit(1) from None
+
+
+# HTTP-only initialization must not consume the standalone probe deadline.
+if __name__ != "__main__":
+    from fastapi import APIRouter
+    from fastapi.responses import JSONResponse
+
+    router = APIRouter()
+
+    @router.get("/health/live")
+    def live() -> JSONResponse:
+        return JSONResponse({"status": "alive"}, headers={"Cache-Control": "no-store"})
+
+    @router.get("/health/ready")
+    def ready() -> JSONResponse:
+        healthy = probe_readiness("api")
+        return JSONResponse(
+            {"status": "ready" if healthy else "not_ready"},
+            status_code=200 if healthy else 503,
+            headers={"Cache-Control": "no-store"},
+        )

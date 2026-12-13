@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+import sys
 
 import pytest
 from carepulse import health
@@ -40,6 +41,31 @@ def test_readiness_is_sanitized_and_timeout_is_unready(monkeypatch, outcome):
         "status": "ready" if outcome == "ready" else "not_ready"
     }
     assert response.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.parametrize("consumer", ["api", "worker", "invalid"])
+def test_standalone_probe_denies_without_loading_http_dependencies(consumer):
+    # T035: HTTP-only imports must not consume the probe budget.
+    script = """
+import runpy
+import sys
+try:
+    runpy.run_module('carepulse.health', run_name='__main__')
+except SystemExit as error:
+    assert error.code == 1
+else:
+    raise AssertionError('Probe did not exit')
+assert not any(name == 'fastapi' or name.startswith('fastapi.') for name in sys.modules)
+"""
+    process = subprocess.run(
+        [sys.executable, "-c", script, consumer],
+        env={**os.environ, "CP_ENV": "invalid", "PYTHONPATH": "apps/api"},
+        capture_output=True,
+        timeout=15,
+        check=False,
+    )
+    assert process.returncode == 0
+    assert process.stdout == process.stderr == b""
 
 
 @pytest.fixture
