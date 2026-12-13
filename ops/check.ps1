@@ -2035,17 +2035,22 @@ if [ "$foundation_lane" = ordinary-stack ]; then
   # Independent U-04 clinic for intake and individual-change proof. The
   # synthetic operator authenticates at most 4 times per 10-minute window
   # (0008 bound), already spent by B-03/U-01/U-02/U-03 creates in this lane,
-  # so U-04 uses its own disposable operator identity with the same credential.
+  # and credential digests are unique per identity, so U-04 uses its own
+  # disposable operator identity with a distinct derived synthetic credential.
+  wave5_us4_credential="$(cat "$CP_OPERATOR_CREDENTIAL_SOURCE_FILE")"
+  printf %s "${wave5_us4_credential}-wave5-u04" > "$private/wave5-us4-operator-secret"
+  chmod 600 "$private/wave5-us4-operator-secret"
+  unset wave5_us4_credential
   docker compose --profile test run --rm --no-deps -T \
     -v "$CP_MIGRATION_SECRET_FILE:/run/secrets/migration_password:ro" \
-    -v "$CP_OPERATOR_CREDENTIAL_SOURCE_FILE:/run/secrets/operator_credential:ro" \
+    -v "$private/wave5-us4-operator-secret:/run/secrets/operator_credential_u04:ro" \
     test python - <<'PY' > "$private/wave5-us4-operator-id"
 import hashlib
 from pathlib import Path
 from uuid import uuid4
 import psycopg
 password = Path('/run/secrets/migration_password').read_text().strip()
-credential = Path('/run/secrets/operator_credential').read_text().strip()
+credential = Path('/run/secrets/operator_credential_u04').read_text().strip()
 actor = uuid4()
 with psycopg.connect(host='db', dbname='carepulse', user='carepulse_migration', password=password) as connection:
     connection.execute('''INSERT INTO public.operator_identities
@@ -2056,7 +2061,8 @@ print(actor)
 PY
   wave5_us4_operator_id="$(tail -n 1 "$private/wave5-us4-operator-id")"
   if ! [[ "$wave5_us4_operator_id" =~ ^[a-f0-9-]{36}$ ]]; then echo 'FAIL synthetic U-04 operator identity'; exit 1; fi
-  docker compose --profile operator run --rm --no-deps -T operator clinics create \
+  CP_OPERATOR_CREDENTIAL_SOURCE_FILE="$private/wave5-us4-operator-secret" \
+    docker compose --profile operator run --rm --no-deps -T operator clinics create \
     --operator-id "$wave5_us4_operator_id" --reason synthetic-wave5-u04-acceptance \
     --branch 'Synthetic U-04 clinic' --owner-email wave5-us4-owner@example.invalid \
     --idempotency-key synthetic-wave5-u04-create > "$private/wave5-us4-clinic.json"
