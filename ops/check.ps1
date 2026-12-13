@@ -2032,9 +2032,32 @@ if [ "$foundation_lane" = ordinary-stack ]; then
     PLAYWRIGHT_JUNIT_OUTPUT_FILE="$private/foundation-results/wave5-us3.xml" \
     pnpm --filter @carepulse/web test:wave5-us3 --reporter=line,junit
   echo 'PASS visible U-03 calendar, server slots and booking price evidence'
-  # Independent U-04 clinic for intake and individual-change proof.
+  # Independent U-04 clinic for intake and individual-change proof. The
+  # synthetic operator authenticates at most 4 times per 10-minute window
+  # (0008 bound), already spent by B-03/U-01/U-02/U-03 creates in this lane,
+  # so U-04 uses its own disposable operator identity with the same credential.
+  docker compose --profile test run --rm --no-deps -T \
+    -v "$CP_MIGRATION_SECRET_FILE:/run/secrets/migration_password:ro" \
+    -v "$CP_OPERATOR_CREDENTIAL_SOURCE_FILE:/run/secrets/operator_credential:ro" \
+    test python - <<'PY' > "$private/wave5-us4-operator-id"
+import hashlib
+from pathlib import Path
+from uuid import uuid4
+import psycopg
+password = Path('/run/secrets/migration_password').read_text().strip()
+credential = Path('/run/secrets/operator_credential').read_text().strip()
+actor = uuid4()
+with psycopg.connect(host='db', dbname='carepulse', user='carepulse_migration', password=password) as connection:
+    connection.execute('''INSERT INTO public.operator_identities
+        (id, credential_digest, issued_by_reference, issued_at)
+        VALUES (%s, %s, 'synthetic-wave5-u04-CI', clock_timestamp())''',
+        (actor, hashlib.sha256(credential.encode()).hexdigest()))
+print(actor)
+PY
+  wave5_us4_operator_id="$(tail -n 1 "$private/wave5-us4-operator-id")"
+  if ! [[ "$wave5_us4_operator_id" =~ ^[a-f0-9-]{36}$ ]]; then echo 'FAIL synthetic U-04 operator identity'; exit 1; fi
   docker compose --profile operator run --rm --no-deps -T operator clinics create \
-    --operator-id "$operator_id" --reason synthetic-wave5-u04-acceptance \
+    --operator-id "$wave5_us4_operator_id" --reason synthetic-wave5-u04-acceptance \
     --branch 'Synthetic U-04 clinic' --owner-email wave5-us4-owner@example.invalid \
     --idempotency-key synthetic-wave5-u04-create > "$private/wave5-us4-clinic.json"
   wave5_us4_clinic_id="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["organization_id"])' "$private/wave5-us4-clinic.json")"
