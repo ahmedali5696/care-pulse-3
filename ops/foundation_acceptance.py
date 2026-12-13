@@ -216,14 +216,21 @@ def validate_request(env: dict[str, str]) -> dict[str, str]:
     diagnostic = env.get("INPUT_POSTGRES_DIAGNOSTIC", "") or "full"
     if diagnostic not in DIAGNOSTICS | {"full"}:
         raise ValueError("unknown PostgreSQL diagnostic selection")
-    for key in ("INPUT_B04_SPIKE", "INPUT_T133_TERMINAL"):
+    for key in (
+        "INPUT_B04_SPIKE",
+        "INPUT_T133_TERMINAL",
+        "INPUT_NATIVE_EVIDENCE_TRANSFER",
+    ):
         if env.get(key, "") not in ("", "true", "false"):
             raise ValueError(f"invalid {key}")
     spike = env.get("INPUT_B04_SPIKE") == "true"
     terminal = env.get("INPUT_T133_TERMINAL") == "true"
+    native_evidence = env.get("INPUT_NATIVE_EVIDENCE_TRANSFER") == "true"
     terminal_sha = env.get("INPUT_T133_SHA", "")
-    if (spike and terminal) or (
-        diagnostic != "full" and (spike or terminal or terminal_sha)
+    if (
+        (spike and terminal)
+        or (diagnostic != "full" and (spike or terminal or terminal_sha))
+        or (native_evidence and (spike or terminal or diagnostic != "full"))
     ):
         raise ValueError("conflicting Foundation modes")
     if terminal:
@@ -237,7 +244,7 @@ def validate_request(env: dict[str, str]) -> dict[str, str]:
     elif terminal_sha:
         raise ValueError("T133 SHA without terminal mode")
     if context["event"] != "workflow_dispatch" and (
-        diagnostic != "full" or spike or terminal or terminal_sha
+        diagnostic != "full" or spike or terminal or terminal_sha or native_evidence
     ):
         raise ValueError("nonstandard Foundation mode requires manual dispatch")
 
@@ -263,6 +270,7 @@ def validate_request(env: dict[str, str]) -> dict[str, str]:
         "attempt": context["attempt"],
         "repository": context["repository"],
         "workflow": context["workflow"],
+        "native_evidence_transfer": "true" if native_evidence else "false",
     }
 
 

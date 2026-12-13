@@ -349,6 +349,42 @@ async function fullDocumentExitClearsRegistration(page: Page) {
   } finally { await page.unroute(path); }
 }
 
+async function documentExitRevokedBackDenial(owner: Page, reception: Page, staffId: string, password: string) {
+  const control = (await request<Session>(reception, "/api/session")).data;
+  expect(control.operational_manager).toBe(true);
+  await reception.goto("/patients");
+  await observeAwait("document-exit-control-history", () => persistedHistoryReturn(reception));
+  const retained = (await request<Session>(reception, "/api/session")).data;
+  expect({ id: retained.id, marker: retained.session_marker }).toEqual({ id: control.id, marker: control.session_marker });
+  await expect(reception.getByRole("button", { name: "Register patient", exact: true })).toBeEnabled();
+  await reception.goto("/patients");
+  await reception.goto("/");
+  const path = "/api/staff/receptionists/" + staffId;
+  const { data: staff } = await request<Staff>(owner, path);
+  await request(owner, path + "/permissions", "PATCH", {
+    reason: "Synthetic U-02 document-exit revocation", expected_revision: staff.revision,
+    expected_security_revision: staff.security_revision, operational_manager: false,
+  });
+  const denial = await reception.evaluate(async () => {
+    const session = await fetch("/api/session", { cache: "no-store" });
+    const patients = await fetch("/api/patients?archived=false&limit=25", { cache: "no-store" });
+    return [session.status, patients.status];
+  });
+  expect(denial).toEqual([401, 401]);
+  await reception.goBack();
+  await expect(reception.getByRole("heading", { name: "Sign in to your clinic" })).toBeVisible();
+  await expect(reception.getByRole("region", { name: "Unresolved clinic request" })).toHaveCount(0);
+  await expect(reception.getByRole("heading", { name: "Patient registration" })).toHaveCount(0);
+  clearSourceThrottle();
+  await reception.goto("/auth/login");
+  await request(reception, "/api/auth/login", "POST", { email: staffEmail, password });
+  const restored = (await request<Session>(reception, "/api/session")).data;
+  expect(restored.role).toBe("RECEPTIONIST");
+  expect(restored.operational_manager).toBe(false);
+  await reception.goto("/patients");
+  await expect(reception.getByRole("heading", { name: "Patient directory" })).toBeVisible();
+}
+
 // Retain the actual completed fetch until the test orders a subsequent UI/session transition.
 type ResponseGate = { patient?: ReadPatient; status?: number; release: () => Promise<void> };
 type ResponseGateWindow = Window & { __patientResponseGate?: ResponseGate };
@@ -1122,6 +1158,7 @@ test("family registry preserves distinct identity, revision intent and role-safe
     await observeAwait("replacement-before-registration", () => replacementBeforeRegistration(owner, password));
     await observeAwait("late-registration-replacement", () => lateRegistrationAfterReplacement(owner, password));
     await observeAwait("full-document-exit", () => fullDocumentExitClearsRegistration(owner));
+    await observeAwait("document-exit-revoked-back", () => documentExitRevokedBackDenial(owner, reception, staffId, password));
     await observeAwait("late-registration-logout", () => lateRegistrationAfterFailedLogout(reception, owner));
   } finally {
     await observeAwait("context-cleanup", () => Promise.all([ownerContext.close(), receptionContext.close()]));

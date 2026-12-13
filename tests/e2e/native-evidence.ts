@@ -63,6 +63,7 @@ async function measuredView(page: Page) {
 export async function captureNativeMatrix(page: Page, state: string) {
   if (!/^[a-z][a-z0-9-]{0,95}$/.test(state)) throw new Error("Invalid native state identity");
   const locale = await page.locator("html").getAttribute("lang");
+  if (locale !== "en" && locale !== "ar") throw new Error("Invalid native locale");
   const folder = resolve(privateRoot(), "native-" + state + "-" + locale);
   mkdirSync(folder, { mode: 0o700 });
   const original = page.viewportSize();

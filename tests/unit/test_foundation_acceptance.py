@@ -24,6 +24,7 @@ def env():
         "INPUT_B04_SPIKE": "false",
         "INPUT_T133_TERMINAL": "false",
         "INPUT_T133_SHA": "",
+        "INPUT_NATIVE_EVIDENCE_TRANSFER": "false",
     }
 
 
@@ -94,6 +95,7 @@ def test_request_classifies_full_and_exclusive_modes(env):
         "attempt": "2",
         "repository": env["GITHUB_REPOSITORY"],
         "workflow": env["GITHUB_WORKFLOW_REF"],
+        "native_evidence_transfer": "false",
     }
     for name, changes in (
         ("postgres-diagnostic", {"INPUT_POSTGRES_DIAGNOSTIC": "booking-races"}),
@@ -204,6 +206,12 @@ def test_wave3_diagnostic_remains_isolated_from_full_acceptance(env, diagnostic)
             "INPUT_T133_SHA": "a" * 40,
         },
         {"INPUT_B04_SPIKE": "true", "INPUT_POSTGRES_DIAGNOSTIC": "booking-races"},
+        {"INPUT_NATIVE_EVIDENCE_TRANSFER": "yes"},
+        {"INPUT_NATIVE_EVIDENCE_TRANSFER": "true", "INPUT_B04_SPIKE": "true"},
+        {
+            "INPUT_NATIVE_EVIDENCE_TRANSFER": "true",
+            "INPUT_POSTGRES_DIAGNOSTIC": "booking-races",
+        },
         {"INPUT_T133_SHA": "a" * 40},
         {"INPUT_T133_SHA": "b" * 40},
         {"INPUT_T133_TERMINAL": "true", "INPUT_T133_SHA": "b" * 40},
@@ -261,6 +269,23 @@ def test_unapproved_modes_on_push_fail(env):
         acceptance.validate_request(
             {**push, "INPUT_POSTGRES_DIAGNOSTIC": "booking-races"}
         )
+    with pytest.raises(ValueError):
+        acceptance.validate_request({**push, "INPUT_NATIVE_EVIDENCE_TRANSFER": "true"})
+
+
+def test_native_evidence_transfer_stays_full_mode(env):
+    normalized = acceptance.validate_request(
+        {**env, "INPUT_NATIVE_EVIDENCE_TRANSFER": "true"}
+    )
+    assert normalized["mode"] == "full"
+    assert normalized["native_evidence_transfer"] == "true"
+    assert json.loads(normalized["matrix"]) == [
+        "ordinary-db-core",
+        "ordinary-db-clinical",
+        "ordinary-stack",
+        "historical",
+        "compat",
+    ]
 
 
 def test_pr_merge_context_is_included_and_checked(tmp_path, env):

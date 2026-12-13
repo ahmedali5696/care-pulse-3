@@ -2237,6 +2237,13 @@ PY
   test "$foundation_tests" -gt 0
   foundation_coverage_verified=true
 fi
+if [ "${CP_NATIVE_EVIDENCE_TRANSFER:-false}" = true ] && [ "$foundation_lane" = ordinary-stack ]; then
+  test "$foundation_full" = true
+  test -n "${CP_NATIVE_EVIDENCE_PUBLIC_KEY:-}"
+  printf '%s' "$CP_NATIVE_EVIDENCE_PUBLIC_KEY" > "$RUNNER_TEMP/native-evidence-pubkey.pem"
+  node ops/native-evidence-transfer.mjs pack --root "$private" --key "$RUNNER_TEMP/native-evidence-pubkey.pem" --out "$RUNNER_TEMP/native-evidence-packet.json" --sha "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --expect-matrices 39 --expect-fingerprint 0ae83e1a1e79173a50bd371d432ef85e617e9a1463615c79847bae15ab877f5a
+  rm -f "$RUNNER_TEMP/native-evidence-pubkey.pem"
+fi
 if [ "$foundation_lane" = ordinary-stack ]; then
   printf '### Provisional ordinary-stack checks (before scoped cleanup)\n- %s mandatory JUnit/TAP cases, zero skips; service and runtime probes passed.\n' "$foundation_tests" >> "$GITHUB_STEP_SUMMARY"
 else
