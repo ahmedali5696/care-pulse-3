@@ -12,8 +12,16 @@ export async function persistedHistoryReturn(page: Page) {
   });
   await page.goto("/");
   await page.goBack();
-  const persisted = await page.evaluate(() =>
-    (window as Window & { __nativePersistedReturn?: boolean }).__nativePersistedReturn === true);
+  await page.waitForLoadState("load").catch(() => {});
+  let persisted;
+  try {
+    persisted = await page.evaluate(() =>
+      (window as Window & { __nativePersistedReturn?: boolean }).__nativePersistedReturn === true);
+  } catch {
+    await page.waitForLoadState("load").catch(() => {});
+    persisted = await page.evaluate(() =>
+      (window as Window & { __nativePersistedReturn?: boolean }).__nativePersistedReturn === true).catch(() => false);
+  }
   console.log(persisted ? "BFCACHE_NATIVE_RESTORED" : "BFCACHE_NATIVE_NOT_RESTORED_UNVERIFIED");
   if (!persisted) {
     const reasons = await page.evaluate(() => {
