@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { expect, test, type Page, type Request } from "@playwright/test";
+import { expect, test, type Page, type Request, type Response } from "@playwright/test";
 import { holdMutationDispatch } from "./session-continuity";
 import { captureNativeMatrix } from "./native-evidence";
 
@@ -131,6 +131,7 @@ async function inviteReceptionist(owner: Page, reception: Page, organization: st
   await activate(reception, link, receptionEmail, password);
   const actor = (await request<Session>(reception, "/api/session")).data;
   expect(actor).toMatchObject({ organization_id: organization, role: "RECEPTIONIST", operational_manager: false });
+  return actor;
 }
 
 async function pricing(owner: Page, standard: string, initialize = false) {
@@ -623,7 +624,85 @@ async function intervalDisplay(page: Page, appointment: Appointment, surface: "r
   await observeAwait("interval-display-restore-locale", () => switchLocale(page, "en"));
 }
 
-async function receiptContinuity(page: Page, original: Patient, receipt: Appointment, other: Patient) {
+type SearchObservation = {
+  request: Request; search: boolean; phase: "deselect" | "fill" | "submit";
+  start: number; responseOrder: number; finish: number; failed: boolean; response?: Response;
+};
+
+function observeReceiptSearch(page: Page) {
+  const observed = new Map<Request, SearchObservation>();
+  let phase: SearchObservation["phase"] = "deselect";
+  let count = 0, order = 0;
+  const started = (incoming: Request) => {
+    const url = new URL(incoming.url());
+    if (url.origin !== origin || incoming.method() !== "GET" || !["/api/patients", "/api/session"].includes(url.pathname)) return;
+    count++;
+    const start = ++order;
+    if (observed.size < 32) observed.set(incoming, { request: incoming, search: url.pathname === "/api/patients", phase, start, responseOrder: 0, finish: 0, failed: false });
+  };
+  const replied = (response: Response) => {
+    const entry = observed.get(response.request());
+    if (entry) { entry.response = response; entry.responseOrder = ++order; }
+  };
+  const finished = (incoming: Request) => {
+    const entry = observed.get(incoming);
+    if (entry) entry.finish = ++order;
+  };
+  const failed = (incoming: Request) => {
+    const entry = observed.get(incoming);
+    if (entry) { entry.failed = true; entry.finish = ++order; }
+  };
+  page.on("request", started); page.on("response", replied);
+  page.on("requestfinished", finished); page.on("requestfailed", failed);
+  return {
+    mark(next: SearchObservation["phase"]) { phase = next; },
+    stop() {
+      page.off("request", started); page.off("response", replied);
+      page.off("requestfinished", finished); page.off("requestfailed", failed);
+    },
+    snapshot() { return { count, entries: [...observed.values()] }; },
+  };
+}
+
+async function reportSearchObservation(entry: SearchObservation, expected: Session, other: Patient, matched?: Response) {
+  const query = new URL(entry.request.url()).searchParams;
+  const http200 = entry.response?.status() === 200;
+  const prefix = `US3_SEARCH_EVENT search=${entry.search} phase=${entry.phase} start=${entry.start} response=${entry.responseOrder} finish=${entry.finish} failed=${entry.failed} http200=${http200}`;
+  if (entry.search) {
+    const markerMatch = entry.request.headers()["x-carepulse-expected-session"] === expected.session_marker;
+    const filters = `phoneMatch=${query.get("phone") === "01012345678"} nameEmpty=${!query.has("name")} activeMatch=${query.get("archived") === "false"} limitMatch=${query.get("limit") === "25"} cursorAbsent=${!query.has("cursor")} parameterCount=${[...query].length}`;
+    console.log(`${prefix} ${filters} markerMatch=${markerMatch} matched=${entry.response !== undefined && entry.response === matched}`);
+  } else console.log(prefix);
+  if (!entry.response || !http200 || !entry.finish || entry.failed) return;
+  try {
+    if (entry.search) {
+      const items = ((await entry.response.json()) as Envelope<{ items: { id: string; archived: boolean }[] }>).data.items;
+      console.log(`US3_SEARCH_BODY start=${entry.start} items=${items.length} containsOther=${items.some(record => record.id === other.id)} archived=${items.filter(record => record.archived).length}`);
+    } else {
+      const actor = ((await entry.response.json()) as Envelope<Session>).data;
+      console.log(`US3_SEARCH_SESSION start=${entry.start} actorMatch=${actor.id === expected.id} tenantMatch=${actor.organization_id === expected.organization_id} roleMatch=${actor.role === expected.role} markerMatch=${actor.session_marker === expected.session_marker} revisionMatch=${actor.revision === expected.revision} managerMatch=${actor.operational_manager === expected.operational_manager}`);
+    }
+  } catch { console.log(`US3_SEARCH_BODY_UNAVAILABLE start=${entry.start}`); }
+}
+
+async function reportReceiptSearchFailure(page: Page, observer: ReturnType<typeof observeReceiptSearch>, proof: { other: Patient; expected: Session; matched?: Response }) {
+  observer.stop();
+  const { count, entries } = observer.snapshot();
+  console.log(`US3_SEARCH_TRACE count=${count} captured=${entries.length} truncated=${count > entries.length}`);
+  for (const entry of entries) await reportSearchObservation(entry, proof.expected, proof.other, proof.matched);
+  try {
+    const empty = await page.evaluate(() => document.querySelector('section[aria-labelledby="chooser-title"] [role="status"]')?.textContent === "No patients match these filters.");
+    console.log(`US3_SEARCH_CHOOSER empty=${empty}`);
+  } catch { console.log("US3_SEARCH_CHOOSER_UNAVAILABLE"); }
+  try {
+    const witness = privateFixture(["observe-us3-patient-state", proof.expected.organization_id, proof.other.id, proof.expected.id, proof.expected.role]);
+    if (!/^US3_POST_FAILURE_DB exists=[01] active=[01] phone=[01] family=\d+ actor=[01] enabled=[01]$/.test(witness)) throw new Error("Invalid diagnostic projection");
+    console.log(witness);
+  } catch { console.log("US3_POST_FAILURE_DB_UNAVAILABLE"); }
+}
+
+async function receiptContinuity(page: Page, original: Patient, receipt: Appointment, proof: { other: Patient; expected: Session }) {
+  const { other, expected } = proof;
   const labels = displayMessages("en");
   for (const locale of ["ar", "en"] as const) {
     await observeAwait("receipt-continuity-locale", () => switchLocale(page, locale));
@@ -648,34 +727,32 @@ async function receiptContinuity(page: Page, original: Patient, receipt: Appoint
   };
   await observeAwait("receipt-continuity-before-change", verifyReceipt);
   await observeAwait("receipt-continuity-calendar-date", () => calendarDay(page, dayAfter(receipt.service_date, 1), "en"));
-  await observeAwait("receipt-continuity-change-patient", () => page.getByRole("button", { name: "Change patient", exact: true }).click());
-  await observeAwait("receipt-continuity-fill-search", () => page.getByLabel("Search by phone", { exact: true }).fill("01012345678"));
-  const [searchReply] = await Promise.all([
-    observeAwait("receipt-continuity-search-response", () => page.waitForResponse(reply => {
-      const url = new URL(reply.url());
-      return url.pathname === "/api/patients" && url.searchParams.get("phone") === "01012345678" && reply.request().method() === "GET";
-    })),
-    observeAwait("receipt-continuity-submit-search", () => page.getByRole("button", { name: "Search", exact: true }).click()),
-  ]);
-  expect(searchReply.status()).toBe(200);
-  const selectPatient = page.getByRole("button", { name: "Select patient " + other.name_parts.join(" ") + ", record " + other.id, exact: true });
-  await observeAwait("receipt-continuity-select-patient", async () => {
-    try {
+  const observer = observeReceiptSearch(page);
+  let searchReply: Response | undefined;
+  try {
+    await observeAwait("receipt-continuity-change-patient", () => page.getByRole("button", { name: "Change patient", exact: true }).click());
+    observer.mark("fill");
+    await observeAwait("receipt-continuity-fill-search", () => page.getByLabel("Search by phone", { exact: true }).fill("01012345678"));
+    observer.mark("submit");
+    const [reply] = await Promise.all([
+      observeAwait("receipt-continuity-search-response", () => page.waitForResponse(reply => {
+        const url = new URL(reply.url());
+        return url.pathname === "/api/patients" && url.searchParams.get("phone") === "01012345678" && reply.request().method() === "GET";
+      })),
+      observeAwait("receipt-continuity-submit-search", () => page.getByRole("button", { name: "Search", exact: true }).click()),
+    ]);
+    searchReply = reply;
+    expect(searchReply.status()).toBe(200);
+    const selectPatient = page.getByRole("button", { name: "Select patient " + other.name_parts.join(" ") + ", record " + other.id, exact: true });
+    await observeAwait("receipt-continuity-select-patient", async () => {
       await expect(selectPatient).toBeVisible();
-    } catch (error) {
-      try {
-        const searchItems = ((await searchReply.json()) as Envelope<{ items: { id: string; archived: boolean }[] }>).data.items;
-        const chooserStatus = await page.evaluate(() =>
-          document.querySelector('section[aria-labelledby="chooser-title"] [role="status"]')?.textContent?.slice(0, 80) ?? "unavailable");
-        console.log("US3_SEARCH_DIAGNOSTIC items=" + searchItems.length +
-          " containsOther=" + searchItems.some(record => record.id === other.id) +
-          " archived=" + searchItems.filter(record => record.archived).length +
-          " status=" + chooserStatus);
-      } catch { console.log("US3_SEARCH_DIAGNOSTIC unavailable"); }
-      throw error;
-    }
-    await selectPatient.click();
-  });
+      await selectPatient.click();
+    });
+  } catch (error) {
+    try { await reportReceiptSearchFailure(page, observer, { other, expected, matched: searchReply }); }
+    catch { console.log("US3_SEARCH_TRACE_UNAVAILABLE"); }
+    throw error;
+  } finally { observer.stop(); }
   await observeAwait("receipt-continuity-after-change", verifyReceipt);
   await expect(confirm(page)).toHaveCount(0);
   await observeAwait("receipt-continuity-new-booking", () => summary.getByRole("button", { name: labels.booking.newBooking, exact: true }).click());
@@ -1160,7 +1237,7 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     await observeAwait("owner-activation", () => activate(owner, readFileSync(file, "utf8").trim(), ownerEmail, password));
     const session = (await request<Session>(owner, "/api/session")).data;
     expect(session.role).toBe("DOCTOR_OWNER");
-    await observeAwait("receptionist-invitation", () => inviteReceptionist(owner, reception, session.organization_id, password));
+    const receptionSession = await observeAwait("receptionist-invitation", () => inviteReceptionist(owner, reception, session.organization_id, password));
     console.log("US3_PHASE fixture-setup");
     const configured = await pricing(owner, "100.00", true);
     const ordinary = await patient(owner, "Ordinary");
@@ -1220,7 +1297,7 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     expect(openReceipt).toMatchObject({ booking_mode: "OPEN", starts_at: null, ends_at: null, base_egp: "100.00", net_egp: "100.00" });
     await expect(reception.getByRole("region", { name: "Price at booking" }).getByText("Starts (Cairo time)", { exact: true })).toHaveCount(0);
     await observeAwait("open-interval-display", () => intervalDisplay(reception, openReceipt, "receipt"));
-    await observeAwait("open-receipt-continuity", () => receiptContinuity(reception, ordinary, openReceipt, preferential));
+    await observeAwait("open-receipt-continuity", () => receiptContinuity(reception, ordinary, openReceipt, { other: preferential, expected: receptionSession }));
     await choosePatient(owner, ordinary);
     const ownerOpenDate = dayAfter(completion, 6);
     const ownerOpenSlots = await selectDate(owner, ownerOpenDate);
@@ -1275,7 +1352,7 @@ test("calendar booking confirms server slots, frozen terms and explicit follow-u
     await commitmentReadback(owner, { record: ordinary, date: day7, quote: competingQuote, service: "NEW_EXAMINATION", candidate: ownerCandidate });
     const ownerReceipt = await booked(owner, session.organization_id, terms(ordinary, day7, ownerSlots, competingQuote, ownerCandidate), "NEW_EXAMINATION", "detail");
     await intervalDisplay(owner, ownerReceipt, "receipt");
-    await receiptContinuity(owner, ordinary, ownerReceipt, preferential);
+    await receiptContinuity(owner, ordinary, ownerReceipt, { other: preferential, expected: session });
     await conflict(reception, preferential, day7, followupTerms(terms(preferential, day7, slots, current, candidate), evidence));
     slots = await selectDate(reception, day7);
     expect(slots.candidates[0].available).toBe(false);

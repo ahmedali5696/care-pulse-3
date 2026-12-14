@@ -154,6 +154,45 @@ def assert_booked_only(connection, args):
     return "BOOKED_ONLY"
 
 
+def observe_us3_patient_state(connection, args):
+    # This later migration-role snapshot cannot establish the failed API transaction's RLS context.
+    clinic = connection.execute(
+        """SELECT count(*) FROM public.staff_accounts s
+           WHERE s.organization_id = %s AND s.verified_email = 'wave5-us3-owner@example.invalid'
+             AND s.role = 'DOCTOR_OWNER' AND s.enabled AND s.verified""",
+        (args.organization,),
+    ).fetchone()
+    if clinic != (1,):
+        raise ValueError("Unverified synthetic U-03 fixture")
+    patient = connection.execute(
+        """SELECT count(*) FILTER (WHERE id = %s),
+                  count(*) FILTER (WHERE id = %s AND NOT archived),
+                  count(*) FILTER (WHERE id = %s AND phone_normalized = '+201012345678'),
+                  count(*) FILTER (WHERE NOT archived AND phone_normalized = '+201012345678')
+           FROM public.patients WHERE organization_id = %s""",
+        (args.patient, args.patient, args.patient, args.organization),
+    ).fetchone()
+    actor = connection.execute(
+        """SELECT count(*) FILTER (WHERE s.id = %s),
+                  count(*) FILTER (WHERE s.id = %s AND s.enabled AND s.verified
+                    AND s.reset_block_operation_id IS NULL AND o.state = 'ACTIVE')
+           FROM public.staff_accounts s JOIN public.organizations o ON o.id = s.organization_id
+           WHERE s.organization_id = %s AND s.role = %s AND s.verified_email = %s""",
+        (
+            args.actor,
+            args.actor,
+            args.organization,
+            args.role,
+            "wave5-us3-owner@example.invalid"
+            if args.role == "DOCTOR_OWNER"
+            else "wave5-us3-receptionist@example.invalid",
+        ),
+    ).fetchone()
+    return "US3_POST_FAILURE_DB exists={} active={} phone={} family={} actor={} enabled={}".format(
+        *patient, *actor
+    )
+
+
 def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
@@ -166,6 +205,11 @@ def main():
     booked = commands.add_parser("assert-booked-only")
     booked.add_argument("organization", type=UUID)
     booked.add_argument("appointment", type=UUID)
+    observe = commands.add_parser("observe-us3-patient-state")
+    observe.add_argument("organization", type=UUID)
+    observe.add_argument("patient", type=UUID)
+    observe.add_argument("actor", type=UUID)
+    observe.add_argument("role", choices=("DOCTOR_OWNER", "RECEPTIONIST"))
     walk_in = commands.add_parser("enable-walk-in")
     walk_in.add_argument("organization", type=UUID)
     args = parser.parse_args()
@@ -184,6 +228,9 @@ def main():
         elif args.command == "assert-booked-only":
             connection.execute("SET TRANSACTION READ ONLY")
             output = assert_booked_only(connection, args)
+        elif args.command == "observe-us3-patient-state":
+            connection.execute("SET TRANSACTION READ ONLY")
+            output = observe_us3_patient_state(connection, args)
         elif args.command == "enable-walk-in":
             output = enable_walk_in(connection, args)
         else:
