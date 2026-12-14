@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sys
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -238,41 +239,81 @@ def _require(condition: bool) -> None:
         raise ValueError("invalid or incomplete mandatory report coverage")
 
 
+class _ReportRejection(ValueError):
+    """Carries only a source-defined rejection code, never report data."""
+
+
+def _report_require(condition: bool, reason: str) -> None:
+    if not condition:
+        raise _ReportRejection(reason)
+
+
+def _report_diagnostic(name: str, reason: str) -> None:
+    # Callers supply only reviewed inventory labels and source-defined codes.
+    print(f"FOUNDATION_REPORT_REJECTED report={name} reason={reason}", file=sys.stderr)
+
+
+def _require_inventory(folder: Path, filenames: dict[str, str]) -> None:
+    try:
+        _require(
+            folder.is_dir()
+            and not any(path.is_symlink() for path in (folder, *folder.parents))
+        )
+        present = {path.name for path in folder.iterdir()}
+    except OSError:
+        _report_diagnostic("inventory", "INVENTORY_IO_ERROR")
+        raise ValueError("invalid or incomplete mandatory report coverage") from None
+    if present != set(filenames):
+        for filename in sorted(filenames.keys() - present):
+            _report_diagnostic(filenames[filename], "REPORT_MISSING")
+        if present - set(filenames):
+            _report_diagnostic("inventory", "UNEXPECTED_REPORT")
+        _require(False)
+
+
 def _junit_identities(path: Path, count: int) -> list[tuple[str, str]]:
     root = ElementTree.parse(path).getroot()
-    _require(root.tag in {"testsuite", "testsuites"})
+    _report_require(root.tag in {"testsuite", "testsuites"}, "JUNIT_ROOT_TAG")
     suites = [root] if root.tag == "testsuite" else list(root)
-    _require(bool(suites) and all(suite.tag == "testsuite" for suite in suites))
+    _report_require(
+        bool(suites) and all(suite.tag == "testsuite" for suite in suites),
+        "JUNIT_SUITE_STRUCTURE",
+    )
     identities = []
     for suite in suites:
         cases = suite.findall("testcase")
-        _require(int(suite.get("tests", "-1")) == len(cases))
-        _require(
-            all(suite.get(field) == "0" for field in ("errors", "failures", "skipped"))
-        )
+        try:
+            declared = int(suite.get("tests", "-1"))
+        except ValueError:
+            raise _ReportRejection("JUNIT_TESTS_NOT_INTEGER") from None
+        _report_require(declared == len(cases), "JUNIT_SUITE_TEST_COUNT")
+        for field in ("errors", "failures", "skipped"):
+            _report_require(suite.get(field) == "0", f"JUNIT_SUITE_{field.upper()}")
         for case in cases:
-            _require(
+            _report_require(
                 not any(
                     case.find(tag) is not None
                     for tag in ("error", "failure", "skipped")
-                )
+                ),
+                "JUNIT_CASE_NOT_PASSING",
             )
             classname, name = case.get("classname"), case.get("name")
-            _require(bool(classname) and bool(name))
-            identities.append((classname, name))
-    _require(len(identities) == count and len(set(identities)) == count)
-    if root.tag == "testsuites":
-        _require(
-            all(
-                root.get(field, expected) == expected
-                for field, expected in (
-                    ("tests", str(count)),
-                    ("errors", "0"),
-                    ("failures", "0"),
-                    ("skipped", "0"),
-                )
+            _report_require(
+                bool(classname) and bool(name), "JUNIT_CASE_IDENTITY_MISSING"
             )
-        )
+            identities.append((classname, name))
+    _report_require(len(identities) == count, "JUNIT_EXPECTED_CASE_COUNT")
+    _report_require(len(set(identities)) == count, "JUNIT_DUPLICATE_CASE")
+    if root.tag == "testsuites":
+        for field, expected in (
+            ("tests", str(count)),
+            ("errors", "0"),
+            ("failures", "0"),
+            ("skipped", "0"),
+        ):
+            _report_require(
+                root.get(field, expected) == expected, f"JUNIT_ROOT_{field.upper()}"
+            )
     return identities
 
 
@@ -281,9 +322,9 @@ def _tap_identities(path: Path, count: int) -> list[str]:
     summaries = re.findall(
         r"(?m)^# (tests|pass|fail|cancelled|skipped|todo) ([0-9]+)$", report
     )
-    _require(
-        len(summaries) == 6
-        and dict(summaries)
+    _report_require(len(summaries) == 6, "TAP_SUMMARY_COUNT")
+    _report_require(
+        dict(summaries)
         == {
             "tests": str(count),
             "pass": str(count),
@@ -291,28 +332,44 @@ def _tap_identities(path: Path, count: int) -> list[str]:
             "cancelled": "0",
             "skipped": "0",
             "todo": "0",
-        }
+        },
+        "TAP_SUMMARY_VALUES",
     )
     cases = re.findall(r"(?m)^[ ]*ok [0-9]+ - (.+)$", report)
-    _require(len(cases) == count and len(set(cases)) == count)
-    _require(not re.search(r"(?im)^[ ]*(?:not ok\b|ok\b.*# (?:skip|todo)\b)", report))
+    _report_require(len(cases) == count, "TAP_EXPECTED_CASE_COUNT")
+    _report_require(len(set(cases)) == count, "TAP_DUPLICATE_CASE")
+    _report_require(
+        not re.search(r"(?im)^[ ]*(?:not ok\b|ok\b.*# (?:skip|todo)\b)", report),
+        "TAP_CASE_NOT_PASSING",
+    )
     return cases
 
 
-def _report_digest(path: Path, count: int) -> str:
-    _require(
-        path.is_file()
-        and not path.is_symlink()
-        and 0 < path.stat().st_size <= 32 * 1024 * 1024
-    )
+def _report_digest(path: Path, count: int, name: str) -> str:
     try:
+        _report_require(path.is_file(), "REPORT_NOT_FILE")
+        _report_require(not path.is_symlink(), "REPORT_SYMLINK")
+        _report_require(0 < path.stat().st_size <= 32 * 1024 * 1024, "REPORT_SIZE")
         identities = (
             _tap_identities(path, count)
             if path.suffix == ".tap"
             else _junit_identities(path, count)
         )
-    except (ElementTree.ParseError, UnicodeError, ValueError) as error:
-        raise ValueError("invalid mandatory report") from error
+    except _ReportRejection as error:
+        _report_diagnostic(name, error.args[0])
+        raise ValueError("invalid mandatory report") from None
+    except ElementTree.ParseError:
+        _report_diagnostic(name, "XML_PARSE_ERROR")
+        raise ValueError("invalid mandatory report") from None
+    except (UnicodeError, LookupError):
+        _report_diagnostic(name, "REPORT_ENCODING")
+        raise ValueError("invalid mandatory report") from None
+    except OSError:
+        _report_diagnostic(name, "REPORT_IO_ERROR")
+        raise ValueError("invalid mandatory report") from None
+    except (ValueError, TypeError):
+        _report_diagnostic(name, "REPORT_INVALID_VALUE")
+        raise ValueError("invalid mandatory report") from None
     return _digest(sorted(identities))
 
 
@@ -335,32 +392,30 @@ def verify_us4_diagnostic(report: Path) -> None:
     """Require the existing mandatory US4 identity without constructing Full evidence."""
     name = "wave5-us4"
     _require(report.name == f"{name}.xml")
-    _require(not any(path.is_symlink() for path in report.parents))
-    _require(report.parent.is_dir())
-    _require({path.name for path in report.parent.iterdir()} == {report.name})
-    _require(
-        _report_digest(report, REPORT_COUNTS["ordinary-stack"][name])
-        == EXPECTED_IDENTITY_DIGESTS[name]
-    )
+    _require_inventory(report.parent, {f"{name}.xml": name})
+    if (
+        _report_digest(report, REPORT_COUNTS["ordinary-stack"][name], name)
+        != EXPECTED_IDENTITY_DIGESTS[name]
+    ):
+        _report_diagnostic(name, "IDENTITY_DIGEST_MISMATCH")
+        _require(False)
 
 
 def collect(lane: str, folder: Path) -> dict:
     """Validate the independently specified inventory before reports are destroyed."""
     _require(lane in REPORT_COUNTS)
-    _require(
-        folder.is_dir()
-        and not any(path.is_symlink() for path in (folder, *folder.parents))
-    )
     expected = expected_evidence(lane)
     filenames = {
         f"{name}.{'tap' if name in TAP_REPORTS else 'xml'}": name
         for name in expected["report_counts"]
     }
-    _require({path.name for path in folder.iterdir()} == set(filenames))
+    _require_inventory(folder, filenames)
     evidence = {
         **expected,
         "report_identity_sha256": {
-            name: _report_digest(folder / filename, expected["report_counts"][name])
+            name: _report_digest(
+                folder / filename, expected["report_counts"][name], name
+            )
             for filename, name in filenames.items()
         },
     }
@@ -392,4 +447,7 @@ def validate_evidence(lane: str, evidence: object) -> None:
             for digest in digests.values()
         )
     )
-    _require(all(digests[name] == EXPECTED_IDENTITY_DIGESTS[name] for name in digests))
+    for name in expected["report_counts"]:
+        if digests[name] != EXPECTED_IDENTITY_DIGESTS[name]:
+            _report_diagnostic(name, "IDENTITY_DIGEST_MISMATCH")
+            _require(False)

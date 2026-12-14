@@ -860,22 +860,38 @@ def test_seal_rejects_changed_exact_report_inventory(tmp_path, env, field):
 
 
 @pytest.mark.parametrize(
-    "change",
+    ("change", "rejections"),
     [
-        "missing",
-        "extra",
-        "wrong-name",
-        "wrong-case",
-        "skip",
-        "duplicate",
-        "wrong-tap-case",
-        "tap-skipped",
-        "tap-duplicate-summary",
-        None,
+        ("missing", [("health-2", "REPORT_MISSING")]),
+        ("extra", [("inventory", "UNEXPECTED_REPORT")]),
+        (
+            "wrong-name",
+            [("health-2", "REPORT_MISSING"), ("inventory", "UNEXPECTED_REPORT")],
+        ),
+        ("wrong-case", [("health-2", "IDENTITY_DIGEST_MISMATCH")]),
+        ("skip", [("health-2", "JUNIT_CASE_NOT_PASSING")]),
+        ("duplicate", [("health-2", "JUNIT_SUITE_TEST_COUNT")]),
+        ("wrong-tap-case", [("web-ingress", "IDENTITY_DIGEST_MISMATCH")]),
+        ("tap-skipped", [("web-ingress", "TAP_SUMMARY_VALUES")]),
+        ("tap-duplicate-summary", [("web-ingress", "TAP_SUMMARY_COUNT")]),
+        ("malformed-xml", [("health-2", "XML_PARSE_ERROR")]),
+        ("invalid-integer", [("health-2", "JUNIT_TESTS_NOT_INTEGER")]),
+        ("wrong-root", [("health-2", "JUNIT_ROOT_TAG")]),
+        ("wrong-suite", [("health-2", "JUNIT_SUITE_STRUCTURE")]),
+        ("suite-skipped", [("health-2", "JUNIT_SUITE_SKIPPED")]),
+        ("root-errors", [("health-2", "JUNIT_ROOT_ERRORS")]),
+        ("missing-identity", [("health-2", "JUNIT_CASE_IDENTITY_MISSING")]),
+        ("expected-count", [("health-2", "JUNIT_EXPECTED_CASE_COUNT")]),
+        ("empty", [("health-2", "REPORT_SIZE")]),
+        ("tap-encoding", [("web-ingress", "REPORT_ENCODING")]),
+        ("tap-not-ok", [("web-ingress", "TAP_CASE_NOT_PASSING")]),
+        ("tap-count", [("web-ingress", "TAP_EXPECTED_CASE_COUNT")]),
+        ("tap-duplicate-case", [("web-ingress", "TAP_DUPLICATE_CASE")]),
+        (None, []),
     ],
 )
 def test_exact_report_collection_rejects_incomplete_or_substituted_cases(
-    tmp_path, monkeypatch, change
+    tmp_path, monkeypatch, change, rejections, env, capsys
 ):
     # Use two actual baseline report identities in a small manifest.
     monkeypatch.setitem(
@@ -913,14 +929,71 @@ def test_exact_report_collection_rejects_incomplete_or_substituted_cases(
         tap = tap.replace("# skipped 0", "# skipped 1")
     elif change == "tap-duplicate-summary":
         tap += "# tests 3\n"
+    elif change == "malformed-xml":
+        junit += "<private-payload"
+    elif change == "invalid-integer":
+        junit = junit.replace('tests="1"', 'tests="private-payload"')
+    elif change == "wrong-root":
+        junit = junit.replace("testsuites", "private-payload")
+    elif change == "wrong-suite":
+        junit = junit.replace("<testsuite tests", "<private-payload tests").replace(
+            "</testsuite>", "</private-payload>"
+        )
+    elif change == "suite-skipped":
+        junit = junit.replace('skipped="0"', 'skipped="1"')
+    elif change == "root-errors":
+        junit = junit.replace("<testsuites>", '<testsuites errors="1">')
+    elif change == "missing-identity":
+        junit = junit.replace('name="test_running_service_state"', 'name=""')
+    elif change == "expected-count":
+        junit = '<testsuite tests="0" errors="0" failures="0" skipped="0"/>'
+    elif change == "empty":
+        junit = ""
+    elif change == "tap-not-ok":
+        tap += "not ok 4 - private-payload\n"
+    elif change == "tap-count":
+        tap += "ok 4 - private-payload\n"
+    elif change == "tap-duplicate-case":
+        tap = tap.replace(
+            "identity limit holds across distinct TCP peers",
+            "Wave 3 ingress rejects forged staff identity across every protected operation",
+        )
     if change != "missing":
-        filename = "unexpected.xml" if change == "wrong-name" else "health-2.xml"
+        filename = "private-payload.xml" if change == "wrong-name" else "health-2.xml"
         (tmp_path / filename).write_text(junit, encoding="utf-8")
     if change == "extra":
-        (tmp_path / "extra.xml").write_text(junit, encoding="utf-8")
-    (tmp_path / "web-ingress.tap").write_text(tap, encoding="utf-8")
+        (tmp_path / "private-payload.xml").write_text(junit, encoding="utf-8")
+    (tmp_path / "web-ingress.tap").write_bytes(
+        b"\xffprivate-payload" if change == "tap-encoding" else tap.encode("utf-8")
+    )
+    monkeypatch.setattr(acceptance, "_assert_checkout_sha", lambda _: None)
+    argv = ["verify-coverage", "ordinary-stack", str(tmp_path)]
+    context = {
+        **env,
+        "CP_FOUNDATION_MODE": "full",
+        "CP_FOUNDATION_LANE": "ordinary-stack",
+    }
     if change is None:
-        assert inventory.collect("ordinary-stack", tmp_path)["total"] == 4
+        acceptance.main(argv, context)
+        captured = capsys.readouterr()
+        assert json.loads(captured.out) == {
+            **inventory.expected_evidence("ordinary-stack"),
+            "report_identity_sha256": {
+                name: inventory.EXPECTED_IDENTITY_DIGESTS[name]
+                for name in ("health-2", "web-ingress")
+            },
+        }
+        assert not captured.err
     else:
-        with pytest.raises(ValueError):
-            inventory.collect("ordinary-stack", tmp_path)
+        with pytest.raises(ValueError) as error:
+            acceptance.main(argv, context)
+        captured = capsys.readouterr()
+        assert not captured.out
+        assert captured.err.splitlines() == [
+            f"FOUNDATION_REPORT_REJECTED report={name} reason={reason}"
+            for name, reason in rejections
+        ]
+        assert str(error.value) in {
+            "invalid mandatory report",
+            "invalid or incomplete mandatory report coverage",
+        }
