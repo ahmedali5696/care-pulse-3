@@ -219,6 +219,8 @@ export type FollowupControl = {
   can_extend: boolean; approved_deadline?: string | null;
   current_extension?: { event_id: string; extended_deadline: string } | null;
 };
+export type CancellationControl = Pick<FollowupControl,
+  "source_visit_id" | "claim_id" | "claim_revision" | "authorization_revision" | "source_decision_revision">;
 
 export type AppointmentDetail = BookingReceipt & {
   doctor_staff_id: string; history?: unknown[];
@@ -227,26 +229,35 @@ export type AppointmentDetail = BookingReceipt & {
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 
-export function validateFollowupControl(control: unknown): FollowupControl {
+function canonicalDate(input: unknown): input is string {
+  if (typeof input !== "string" || !DATE_ONLY.test(input) || input.startsWith("0000")) return false;
+  const date = new Date(`${input}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === input;
+}
+
+export function validateFollowupControl(control: unknown): CancellationControl {
   if (!control || typeof control !== "object") throw new ApiError(503, "UNAVAILABLE");
-  const value = control as FollowupControl;
-  if (!UUID.test(value.source_visit_id) || !UUID.test(value.claim_id) ||
-      ![value.claim_revision, value.authorization_revision, value.source_decision_revision,
-        value.visit_revision, value.followup_revision].every(revision) ||
-      typeof value.decision_kind !== "string" || typeof value.can_extend !== "boolean" ||
-      (value.approved_deadline !== null && value.approved_deadline !== undefined &&
-        (typeof value.approved_deadline !== "string" || !DATE_ONLY.test(value.approved_deadline))) ||
-      (value.current_extension !== null && value.current_extension !== undefined &&
-        (!value.current_extension || !UUID.test(value.current_extension.event_id) ||
-          !DATE_ONLY.test(value.current_extension.extended_deadline)))) {
+  const value = control as CancellationControl;
+  if (typeof value.source_visit_id !== "string" || !UUID.test(value.source_visit_id) ||
+      typeof value.claim_id !== "string" || !UUID.test(value.claim_id) ||
+      ![value.claim_revision, value.authorization_revision, value.source_decision_revision].every(revision)) {
     throw new ApiError(503, "UNAVAILABLE");
   }
   return value;
 }
 
-export function hasRescheduleEvidence(control: FollowupControl | null | undefined): boolean {
-  return !!control && "approved_deadline" in control && "current_extension" in control &&
-    control.approved_deadline !== undefined && control.current_extension !== undefined;
+export function hasRescheduleEvidence(control: CancellationControl | null | undefined): control is FollowupControl {
+  if (!control) return false;
+  const move = control as FollowupControl;
+  if (!canonicalDate(move.approved_deadline) ||
+      ![move.visit_revision, move.followup_revision].every(revision) || typeof move.can_extend !== "boolean" ||
+      !["DEFAULT", "NO_DECISION", "DEADLINE", "OPTED_OUT"].includes(move.decision_kind) ||
+      !(move.decision_actor_role === null ? move.decision_kind === "NO_DECISION" :
+        ["DOCTOR_OWNER", "RECEPTIONIST"].includes(move.decision_actor_role)) ||
+      !(move.decision_kind === "DEADLINE" ? canonicalDate(move.decision_deadline_date) : move.decision_deadline_date === null)) return false;
+  const extension = move.current_extension;
+  return extension === null || (!!extension && typeof extension.event_id === "string" && UUID.test(extension.event_id) &&
+    canonicalDate(extension.extended_deadline) && extension.extended_deadline > move.approved_deadline);
 }
 
 export function verifyFrozenSnapshot(current: BookingReceipt, receipt: BookingReceipt) {

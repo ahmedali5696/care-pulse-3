@@ -167,6 +167,8 @@ def test_followup_read_flags_reject_completed_followup_source(followup_clinic):
         is False
     )
     assert response["data"]["followup_control"]["can_extend"] is False
+    assert response["data"]["followup_control"]["approved_deadline"] is None
+    assert response["data"]["followup_control"]["current_extension"] is None
     status, detail = booking_request(
         clinic,
         clinic.receptionist,
@@ -371,6 +373,21 @@ def test_receptionist_extension_flag_tracks_doctor_deadline_and_effective_claim(
     assert status == 201, written
     assert read(clinic.receptionist)["can_extend"] is False
     latest_control = read(clinic.receptionist)
+    assert set(latest_control) == {
+        "source_visit_id",
+        "claim_id",
+        "claim_revision",
+        "authorization_revision",
+        "source_decision_revision",
+        "visit_revision",
+        "followup_revision",
+        "decision_kind",
+        "decision_deadline_date",
+        "decision_actor_role",
+        "approved_deadline",
+        "current_extension",
+        "can_extend",
+    }
     assert latest_control["current_extension"] == {
         "event_id": written["data"]["event_id"],
         "extended_deadline": deadline.isoformat(),
@@ -445,6 +462,7 @@ def test_receptionist_extension_flag_includes_frozen_new_date_authorization(
     assert status == 200, result
     assert result["data"]["followup_control"]["can_extend"] is False
     assert result["data"]["followup_control"]["authorization_revision"] == 1
+    assert result["data"]["followup_control"]["current_extension"] is None
 
     before = _effects(clinic, source["visit"], "visits.extend_followup")
     attempt = _extension(

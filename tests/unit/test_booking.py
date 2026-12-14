@@ -13,8 +13,13 @@ from zoneinfo import ZoneInfo
 import pytest
 from carepulse.appointments.book import validate_booking_date
 from carepulse.appointments.booking_contracts import AppointmentQuery, BookAppointment
-from carepulse.appointments.queries import _collection_projections, _projection
+from carepulse.appointments.queries import (
+    _collection_projections,
+    _projection,
+    confirmed_followup_control,
+)
 from carepulse.appointments.routes import router as appointment_router
+from carepulse.identity.authorization import AuthorizedStaff
 from carepulse.identity.contracts import (
     ContractError,
     contract_exception_handler,
@@ -317,3 +322,60 @@ def test_collection_projection_rejects_incomplete_or_invalid_name_mapping(invali
     with pytest.raises(ContractError) as unavailable:
         _collection_projections(connection, [{"id": first}, {"id": second}])
     assert unavailable.value.status_code == 503
+
+
+@pytest.mark.parametrize(
+    "changed", [None, "visit_revision", "followup_revision", "authorization_revision"]
+)
+def test_legacy_followup_evidence_requires_unchanged_read_snapshot(changed):
+    actor = AuthorizedStaff(uuid4(), uuid4(), "RECEPTIONIST", False, 0, 0, 0, False)
+    claim = {
+        "id": uuid4(),
+        "source_visit_id": uuid4(),
+        "claim_revision": 1,
+        "state": "ACTIVE",
+        "approved_deadline": date(2026, 11, 8),
+        "visit_revision": 0,
+        "source_doctor_id": uuid4(),
+        "source_decision_revision": None,
+        "provenance_state": None,
+        "decision": None,
+        "decision_actor_role": None,
+        "source_status": "Completed",
+        "source_type": "NEW_EXAMINATION",
+        "source_classification": "ROUTINE",
+        "source_appointment_id": uuid4(),
+        "source_appointment_revision": 1,
+        "source_matches": True,
+        "source_ledger_matches": True,
+        "claim_matches": True,
+        "target_matches": True,
+        "completion_date": date(2026, 11, 1),
+        "event_deadline": date(2026, 11, 10),
+        "legacy_deadline": None,
+        "authorization_revision": 1,
+        "target_revision": 0,
+        "target_classification": "ROUTINE",
+        "target_lane": "MAIN",
+        "target_status": "Booked",
+        "price_provenance_matches": True,
+        "followup_revision": 1,
+        "extension_id": uuid4(),
+        "extension_deadline": date(2026, 11, 10),
+    }
+    rechecked = dict(claim)
+    if changed:
+        rechecked[changed] += 1
+    connection = Mock()
+    connection.execute.return_value.mappings.return_value.one_or_none.side_effect = [
+        claim,
+        rechecked,
+    ]
+    connection.scalar.return_value = {"state": "VERIFIED"}
+    control = confirmed_followup_control(connection, actor, uuid4(), 0)
+    assert control["approved_deadline"] == ("2026-11-08" if changed is None else None)
+    assert control["current_extension"] == (
+        {"event_id": str(claim["extension_id"]), "extended_deadline": "2026-11-10"}
+        if changed is None
+        else None
+    )

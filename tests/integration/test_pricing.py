@@ -1959,8 +1959,6 @@ def test_urgent_quote_for_authorized_staff_without_administration_disclosure(
     }
     # Disabled premium is a sanitized conflict, never a quote.
     assert pricing_request(clinic, clinic.receptionist, query=urgent_query)[0] == 409
-    from carepulse.policies.versions import append_version
-
     with transaction(clinic.migration, clinic.tenant) as conn:
         append_version(
             conn,
@@ -1991,24 +1989,37 @@ def test_urgent_quote_for_authorized_staff_without_administration_disclosure(
         method="PATCH",
         body=_patch(
             standard_new_exam_egp="100.00",
+            preferential_followup_egp="30.00",
             urgent_base_egp="150.00",
             urgent_enabled=True,
         ),
         key=str(uuid4()),
     )
     assert status == 200, result
+    before = _pricing_evidence(clinic)
+    expected_quote = {
+        "classification": "URGENT",
+        "service_type": "NEW_EXAMINATION",
+        "base_egp": "150.00",
+        "discount_type": "PERCENT",
+        "discount_value": "10",
+        "is_free": False,
+        "net_egp": "135.00",
+        "price_revision": result["revision"],
+    }
     for actor in (clinic.owner, clinic.receptionist):
         status, result = pricing_request(clinic, actor, query=urgent_query)
         assert status == 200, result
-        quote = result["data"]["price_quote"]
-        assert quote["classification"] == "URGENT"
-        assert quote["service_type"] == "NEW_EXAMINATION"
-        assert quote["base_egp"] == "150.00" and quote["net_egp"] == "135.00"
-        assert quote["is_free"] is False
-        assert "discount_reason" not in quote
+        assert result["data"]["price_quote"] == expected_quote
+        assert result["revision"] == expected_quote["price_revision"]
         if actor == clinic.receptionist:
-            assert "urgent_base_egp" not in result["data"]
-            assert "urgent_enabled" not in result["data"]
+            assert set(result["data"]) == {
+                "standard_new_exam_egp",
+                "preferential_followup_egp",
+                "price_revision",
+                "followup_revision",
+                "price_quote",
+            }
     # A discounted net at or below the standard base is invalid, never free.
     assert (
         pricing_request(
@@ -2030,3 +2041,39 @@ def test_urgent_quote_for_authorized_staff_without_administration_disclosure(
     )
     assert status == 200, result
     assert "classification" not in result["data"]["price_quote"]
+    for query in (
+        {"classification": "URGENT"},
+        {**urgent_query, "classification": "EMERGENCY"},
+        {**urgent_query, "service_type": "FOLLOW_UP"},
+        {**urgent_query, "classification": ["URGENT", "ROUTINE"]},
+        {**urgent_query, "patient_id": str(uuid4())},
+        {**urgent_query, "discount_value": "10e0"},
+    ):
+        status, denied = pricing_request(clinic, clinic.receptionist, query=query)
+        assert status == 422 and set(denied) == {"error"}, denied
+    precise_discount = "33.329999999999999999999999999999"
+    status, result = pricing_request(
+        clinic,
+        clinic.receptionist,
+        query={**urgent_query, "discount_value": precise_discount},
+    )
+    assert status == 200, result
+    assert result["data"]["price_quote"]["discount_value"] == precise_discount
+    assert result["data"]["price_quote"]["net_egp"] == "100.01"
+    status, denied = pricing_request(
+        clinic,
+        clinic.receptionist,
+        query={**urgent_query, "discount_value": "33.330000000000000000000000000001"},
+    )
+    assert status == 422 and set(denied) == {"error"}, denied
+    assert _pricing_evidence(clinic) == before
+    _owner_changes_manager(clinic, True, 0)
+    manager = _fresh_receptionist_session(clinic, 1)
+    status, result = pricing_request(clinic, manager, query=urgent_query)
+    assert status == 200, result
+    assert result["data"]["price_quote"] == expected_quote
+    assert result["data"]["urgent_base_egp"] == "150.00"
+    assert "legacy_price_remediation" not in result["data"]
+    assert pricing_request(clinic, clinic.receptionist, query=urgent_query)[0] == 401
+    _owner_changes_manager(clinic, False, 1)
+    assert pricing_request(clinic, manager, query=urgent_query)[0] == 401

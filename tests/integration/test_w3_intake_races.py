@@ -21,6 +21,7 @@ from test_database import admin as admin  # noqa: PLC0414
 from test_database import disposable_project as disposable_project  # noqa: PLC0414
 from test_database import empty_database as empty_database  # noqa: PLC0414
 from test_patients import patient_backend as patient_backend  # noqa: PLC0414
+from test_pricing import pricing_request
 from test_request_boundary import boundary_data as boundary_data  # noqa: PLC0414
 from test_schedule import _activate, _config, _patch, _schedule_request
 from test_w3_checkin import _new_patient, queue_request
@@ -239,6 +240,22 @@ def test_price_publication_and_intake_freeze_only_valid_revision(
     clinic = intake_clinic
     patient = _new_patient(clinic, clinic.owner, "Intake Price")
     body = intake_body(clinic, patient, "urgent")
+    status, quoted = pricing_request(
+        clinic,
+        clinic.receptionist,
+        query={
+            "classification": "URGENT",
+            "service_type": "NEW_EXAMINATION",
+            "discount_type": "NONE",
+            "discount_value": "0",
+        },
+    )
+    assert status == 200, quoted
+    quote = quoted["data"]["price_quote"]
+    assert quote["base_egp"] == quote["net_egp"] == "150.00"
+    body.update(
+        expected_price_revision=quoted["revision"], expected_net_egp=quote["net_egp"]
+    )
     key, price_key = str(uuid4()), str(uuid4())
     price_body = {
         "expected_price_revision": body["expected_price_revision"],

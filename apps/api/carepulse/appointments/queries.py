@@ -385,9 +385,7 @@ def confirmed_followup_control(
     outer_revision: int | None = None,
 ) -> dict | None:
     """Action-specific extension tokens for this visible claim, without Visit content."""
-    claim = (
-        connection.execute(
-            text("""
+    statement = text("""
                 SELECT c.id, c.source_visit_id, c.revision AS claim_revision,
                        c.state, c.approved_deadline,
                        v.clinical_revision AS visit_revision,
@@ -396,6 +394,12 @@ def confirmed_followup_control(
                        s.provenance_state, s.decision, s.decision_actor_role,
                        a.status AS source_status, a.service_type AS source_type,
                        a.classification AS source_classification,
+                       a.id AS source_appointment_id, a.revision AS source_appointment_revision,
+                       (c.patient_id=v.patient_id AND c.doctor_staff_id=v.doctor_staff_id
+                        AND c.source_appointment_id=a.id)
+                        AS claim_matches,
+                       (s.visit_id IS NULL OR (s.appointment_id=a.id AND s.patient_id=v.patient_id
+                        AND s.doctor_staff_id=v.doctor_staff_id)) AS source_ledger_matches,
                        (a.patient_id = v.patient_id AND a.doctor_staff_id = v.doctor_staff_id
                         AND a.doctor_staff_id = (SELECT id FROM public.staff_accounts
                             WHERE organization_id=c.organization_id AND role='DOCTOR_OWNER'
@@ -459,12 +463,10 @@ def confirmed_followup_control(
                     LIMIT 1
                 ) ext ON true
                 WHERE c.organization_id=:tenant AND c.appointment_id=:appointment
-            """),
-            {"tenant": actor.organization_id, "appointment": appointment_id},
-        )
-        .mappings()
-        .one_or_none()
-    )
+            """)
+    params = {"tenant": actor.organization_id, "appointment": appointment_id}
+    snapshot = connection.execute(statement, params).mappings().one_or_none()
+    claim = snapshot
     if claim is None:
         return None
     legacy_fallback = claim["source_decision_revision"] is None
@@ -473,6 +475,11 @@ def confirmed_followup_control(
             text("SELECT public.b10_operational_source_proof(:tenant, :visit)"),
             {"tenant": actor.organization_id, "visit": claim["source_visit_id"]},
         )
+        if not isinstance(proof, dict) or proof.get("state") not in (
+            "VERIFIED",
+            "ANCESTRY_UNKNOWN",
+        ):
+            raise ContractError(503)
         claim = {
             **claim,
             "source_decision_revision": 0,
@@ -522,34 +529,16 @@ def confirmed_followup_control(
         and claim["target_status"] in ("Booked", "Waiting")
         and claim["target_classification"] == "ROUTINE"
         and claim["target_lane"] == "MAIN"
+        and claim["claim_matches"] is True
+        and claim["source_ledger_matches"] is True
         and claim["price_provenance_matches"] is True
         and claim["approved_deadline"] is not None
         and (outer_revision is None or claim["target_revision"] == outer_revision)
     )
     if evidence_eligible and legacy_fallback:
-        recheck = (
-            connection.execute(
-                text("""
-                SELECT c.revision AS claim_revision, t.revision AS target_revision,
-                       s.source_revision AS source_decision_revision
-                FROM public.followup_claims c
-                JOIN public.appointments t
-                  ON t.organization_id=c.organization_id AND t.id=c.appointment_id
-                LEFT JOIN public.followup_source_state s
-                  ON s.organization_id=c.organization_id AND s.visit_id=c.source_visit_id
-                WHERE c.organization_id=:tenant AND c.appointment_id=:appointment
-                """),
-                {"tenant": actor.organization_id, "appointment": appointment_id},
-            )
-            .mappings()
-            .one_or_none()
-        )
-        evidence_eligible = (
-            recheck is not None
-            and recheck["claim_revision"] == claim["claim_revision"]
-            and recheck["target_revision"] == claim["target_revision"]
-            and recheck["source_decision_revision"] is None
-        )
+        # Legacy proof is a separate statement: bind it to the entire original read.
+        recheck = connection.execute(statement, params).mappings().one_or_none()
+        evidence_eligible = recheck == snapshot
     frozen_deadline = claim["approved_deadline"]
     return {
         "source_visit_id": str(claim["source_visit_id"]),

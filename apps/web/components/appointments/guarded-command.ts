@@ -29,11 +29,11 @@ export function useGuardedCommand<T>() {
     if (activeRef.current) detach(activeRef.current);
   }, [detach]);
 
-  async function send(command: GuardedCommand, options: GuardedOptions<T>, receipt?: T) {
-    optionsRef.current = options;
+  async function send(command: GuardedCommand, options: GuardedOptions<T>, retry?: Unknown<T>) {
     if (requestRef.current || signal.aborted) return;
     const attempt = begin(command);
     if (!attempt) return;
+    optionsRef.current = options;
     activeRef.current = command;
     const controller = new AbortController();
     requestRef.current = controller;
@@ -41,10 +41,10 @@ export function useGuardedCommand<T>() {
     const timeout = AbortSignal.timeout(20_000);
     const commandScope = AbortSignal.any([controller.signal, signal, attempt]);
     const requestSignal = AbortSignal.any([commandScope, timeout]);
-    let retainLock = !!receipt;
-    let confirmed = receipt;
+    let retainLock = !!retry;
+    let confirmed = retry?.receipt;
     try {
-      if (receipt === undefined && unknown && options.reconcile) {
+      if (retry && confirmed === undefined && options.reconcile) {
         await options.reconcile(requestSignal);
       }
       if (!confirmed) {
@@ -62,8 +62,12 @@ export function useGuardedCommand<T>() {
       if (controller.signal.aborted || signal.aborted || attempt.aborted) return;
       if (retainLock || timeout.aborted || isUnknownOutcome(error) ||
           (error instanceof ApiError && error.code === "IDEMPOTENCY_CONFLICT")) {
+        retainLock = true;
         setUnknown({ command, receipt: confirmed });
       } else {
+        finish(command);
+        activeRef.current = null;
+        setUnknown(null);
         if (error instanceof ApiError && error.status === 409) options.onConflict?.();
         options.onDefinitiveError(error);
       }
@@ -78,8 +82,8 @@ export function useGuardedCommand<T>() {
 
   function reconcile(unknownCommand: Unknown<T>) {
     const options = optionsRef.current;
-    if (options) void send(unknownCommand.command, options, unknownCommand.receipt);
+    if (options) void send(unknownCommand.command, options, unknownCommand);
   }
 
-  return { pending, unknown, send, reconcile, setUnknown };
+  return { pending, unknown, send, reconcile };
 }

@@ -138,7 +138,7 @@ async function readPricing(page: Page) {
 
 async function pricing(page: Page, standard: string, initialize = false) {
   const current = await readPricing(page);
-  const full = await request<{ followup_last_day_inclusive: number }>(page, "/api/settings/pricing");
+  const full = await request<{ followup_last_day_inclusive: number; followup_revision: number }>(page, "/api/settings/pricing");
   return request(page, "/api/settings/pricing", "PATCH", {
     standard_new_exam_egp: standard, expected_price_revision: current.revision, reason,
     ...(initialize ? { preferential_followup_egp: "40.00" } : {}),
@@ -364,6 +364,10 @@ test("intake and individual changes confirm attendance replacement and reschedul
       const quoteReply = await captureQuote(reception, reception);
       expect(quoteReply.data.price_quote).toMatchObject({ base_egp: "100.00", net_egp: "100.00", price_revision: priced });
       await captureNativeMatrix(reception, "u04-intake-ready");
+      await switchLocale(reception, "ar");
+      await expect(reception.getByLabel("أؤكد أن المريض حاضر جسديًا الآن.", { exact: true })).toBeVisible();
+      await captureNativeMatrix(reception, "u04-intake-ready");
+      await switchLocale(reception, "en");
       await reception.getByLabel(presenceLabel, { exact: true }).check();
       const response = await capturePost(reception, "/api/intake/emergency", async () => {
         await reception.getByRole("button", { name: "Confirm attendance", exact: true }).click();
@@ -476,6 +480,7 @@ test("intake and individual changes confirm attendance replacement and reschedul
       await selectPatient(reception, patientC);
       await openSlotIn(reception);
       const slots = (await request<Slots>(reception, "/api/slots?service_date=" + today)).data;
+      await captureNativeMatrix(reception, "u04-intake");
       await switchLocale(reception, "ar");
       await captureNativeMatrix(reception, "u04-intake");
       await switchLocale(reception, "en");
@@ -499,20 +504,36 @@ test("intake and individual changes confirm attendance replacement and reschedul
 
     console.log("US4_PHASE stale-urgent-quote");
     {
+      const stalePatient = await patient(owner, "India");
       await gotoIntake(reception, "Paid urgent");
-      await selectPatient(reception, patientC);
+      await selectPatient(reception, stalePatient);
       await openSlotIn(reception);
-      await captureQuote(reception, reception);
+      const originalQuote = (await captureQuote(reception, reception)).data.price_quote;
       await reception.getByLabel(presenceLabel, { exact: true }).check();
       await setUrgent(owner, "160.00");
+      const changedRevision = (await readPricing(reception)).data.price_revision;
+      expect(changedRevision).toBeGreaterThan(originalQuote.price_revision);
       const response = await capturePost(reception, "/api/intake/urgent", async () => {
         await reception.getByRole("button", { name: "Confirm attendance", exact: true }).click();
       });
       expect(response.status()).toBe(409);
+      expect(response.request().postDataJSON()).toMatchObject({
+        patient_id: stalePatient.id, expected_price_revision: originalQuote.price_revision,
+        expected_base_egp: "150.00", expected_net_egp: "150.00", physical_presence_confirmed: true,
+      });
+      expect(await response.json()).toMatchObject({ error: { code: "STALE_REVISION" } });
       await expect(reception.getByText("Attendance not confirmed. Refresh current facts and review before trying again.", { exact: true })).toBeVisible();
       const listed = (await request<{ items: Appointment[] }>(reception,
-        "/api/appointments?patient_id=" + patientC.id + "&service_date=" + today + "&limit=25")).data;
-      expect(listed.items.map(item => item.id)).toEqual([urgentId]);
+        "/api/appointments?patient_id=" + stalePatient.id + "&service_date=" + today + "&limit=25")).data;
+      expect(listed.items).toEqual([]);
+      await expect(reception.getByRole("button", { name: "Confirm attendance", exact: true })).toBeDisabled();
+      await openSlotIn(reception);
+      const refreshedQuote = (await captureQuote(reception, reception)).data.price_quote;
+      expect(refreshedQuote).toMatchObject({ price_revision: changedRevision, base_egp: "160.00", net_egp: "160.00" });
+      await expect(reception.getByLabel(presenceLabel, { exact: true })).not.toBeChecked();
+      await expect(reception.getByRole("button", { name: "Confirm attendance", exact: true })).toBeDisabled();
+      await reception.getByLabel(presenceLabel, { exact: true }).check();
+      await expect(reception.getByRole("button", { name: "Confirm attendance", exact: true })).toBeEnabled();
       await setUrgent(owner, "150.00");
     }
 
@@ -521,34 +542,54 @@ test("intake and individual changes confirm attendance replacement and reschedul
     {
       const booked = await apiBook(owner, replacePatient, today);
       await openChange(reception, today, replacePatient, booked.number);
-      await captureNativeMatrix(reception, "u04-change-panel");
       const form = replacementForm(reception);
       await expect(form).toBeVisible();
+      await captureNativeMatrix(reception, "u04-change-panel");
+      await switchLocale(reception, "ar");
+      await expect(reception.getByRole("heading", { name: "الاستبدال بعاجل مدفوع", exact: true })).toBeVisible();
+      await captureNativeMatrix(reception, "u04-change-panel");
+      await switchLocale(reception, "en");
       const fillReplacement = async () => {
+        const slots = (await request<Slots>(reception, "/api/slots?service_date=" + today)).data;
         await openSlotIn(form);
-        await captureQuote(reception, form);
+        const quote = (await captureQuote(reception, form)).data.price_quote;
         await form.getByLabel("Replacement reason", { exact: true }).fill("Synthetic U-04 replacement");
-        await form.getByLabel("I confirm replacing this appointment with a paid urgent attendance.", { exact: true }).check();
+        const confirmation = form.getByLabel("Type REPLACE to confirm replacing this appointment with a paid urgent attendance.", { exact: true });
         await form.getByLabel(presenceLabel, { exact: true }).check();
+        await confirmation.fill("replace");
+        await expect(form.getByRole("button", { name: "Confirm urgent replacement", exact: true })).toBeDisabled();
+        await confirmation.fill("REPLACE");
+        return {
+          expected_appointment_revision: booked.revision, reason: "Synthetic U-04 replacement",
+          confirmation: "REPLACE", physical_presence_confirmed: true, discount: none,
+          expected_base_egp: quote.base_egp, expected_net_egp: quote.net_egp,
+          expected_price_revision: quote.price_revision, expected_schedule_revision: slots.schedule_revision,
+          ...(slots.capacity_revision !== undefined ? { expected_capacity_revision: slots.capacity_revision } : {}),
+        };
       };
-      await fillReplacement();
+      const staleBody = await fillReplacement();
+      await expect(form.getByRole("button", { name: "Confirm urgent replacement", exact: true })).toBeEnabled();
+      await captureNativeMatrix(reception, "u04-replacement-ready");
       await setUrgent(owner, "170.00");
       const stale = await capturePost(reception, "/api/appointments/" + booked.id + "/replace-urgent", async () => {
         await form.getByRole("button", { name: "Confirm urgent replacement", exact: true }).click();
       });
       expect(stale.status()).toBe(409);
+      expect(stale.request().postDataJSON()).toEqual(staleBody);
       expect(await detailOf(reception, booked.id)).toMatchObject({ status: "Booked", revision: booked.revision });
+      const afterStaleReplacement = (await request<{ items: Appointment[] }>(reception,
+        "/api/appointments?patient_id=" + replacePatient.id + "&service_date=" + today + "&limit=25")).data;
+      expect(afterStaleReplacement.items.map(item => item.id)).toEqual([booked.id]);
       await setUrgent(owner, "150.00");
-      await fillReplacement();
+      const replacementBody = await fillReplacement();
+      expect(replacementBody).toMatchObject({ expected_base_egp: "150.00", expected_net_egp: "150.00" });
       const response = await capturePost(reception, "/api/appointments/" + booked.id + "/replace-urgent", async () => {
         await form.getByRole("button", { name: "Confirm urgent replacement", exact: true }).click();
       });
       expect([200, 201]).toContain(response.status());
       const body = response.request().postDataJSON();
-      expect(body).toMatchObject({
-        confirmation: "REPLACE", physical_presence_confirmed: true, reason: "Synthetic U-04 replacement",
-        expected_base_egp: "150.00", expected_net_egp: "150.00", expected_appointment_revision: booked.revision,
-      });
+      expect(body).toEqual(replacementBody);
+      expect(await response.request().headerValue("Idempotency-Key") === await stale.request().headerValue("Idempotency-Key")).toBe(false);
       const receipt = (await response.json() as Envelope<{ replacement_appointment_id: string }>).data;
       await expect(reception.getByRole("heading", { name: new RegExp(receipt.replacement_appointment_id) })).toBeVisible();
       expect(await detailOf(reception, booked.id)).toMatchObject({ status: "Cancelled" });
@@ -564,15 +605,65 @@ test("intake and individual changes confirm attendance replacement and reschedul
       await openChange(reception, today, cancelPatient, booked.number);
       const form = cancelForm(reception);
       await form.getByLabel("Reason", { exact: true }).fill("Synthetic U-04 cancellation");
-      const response = await capturePost(reception, "/api/appointments/" + booked.id + "/cancel", async () => {
+      const path = "/api/appointments/" + booked.id + "/cancel";
+      const routePath = origin + path;
+      let first: { key: string; body: string | null; marker: string } | undefined;
+      let replayMatched = false;
+      let forwarded = 0;
+      await reception.route(routePath, async route => {
+        const original = route.request();
+        if (original.method() !== "POST") return route.continue();
+        const response = await route.fetch();
+        forwarded += 1;
+        const key = await original.headerValue("Idempotency-Key");
+        const marker = await original.headerValue("X-CarePulse-Expected-Session");
+        if (response.status() !== 200 || !key || !marker) return route.fulfill({ response });
+        if (!first) {
+          first = { key, body: original.postData(), marker };
+          await route.abort();
+        } else {
+          replayMatched = first.key === key && first.body === original.postData() && first.marker === marker;
+          await route.fulfill({ response });
+        }
+      });
+      try {
         await form.getByRole("button", { name: "Confirm cancellation", exact: true }).click();
-      });
-      expect(response.status()).toBe(200);
-      expect(response.request().postDataJSON()).toEqual({
-        reason: "Synthetic U-04 cancellation", expected_appointment_revision: booked.revision,
-      });
-      await expect(reception.getByRole("heading", { name: "Appointment cancelled. No replacement was created.", exact: true })).toBeVisible();
-      expect(await detailOf(reception, booked.id)).toMatchObject({ status: "Cancelled" });
+        const reconcile = form.getByRole("button", { name: "Reconcile change", exact: true });
+        await expect(reconcile).toBeVisible();
+        expect(forwarded).toBe(1);
+        expect(!!first).toBe(true);
+        await expect(form.getByLabel("Reason", { exact: true })).toBeDisabled();
+        await expect(moveForm(reception).getByRole("button", { name: "Confirm move", exact: true })).toBeDisabled();
+        await expect(reception.getByRole("button", { name: "New booking", exact: true })).toBeDisabled();
+        await expect(reception.getByText("Change outcome unknown. Reconcile the same request before making another change.", { exact: true })).toBeVisible();
+        await captureNativeMatrix(reception, "u04-change-unknown");
+        expect(await detailOf(reception, booked.id)).toMatchObject({ status: "Cancelled", revision: booked.revision + 1 });
+        const detailRoute = origin + "/api/appointments/" + booked.id;
+        await reception.route(detailRoute, route => route.abort());
+        try {
+          await Promise.all([
+            reception.waitForEvent("requestfailed", request => request.url() === detailRoute && request.method() === "GET"),
+            reconcile.click(),
+          ]);
+          await expect(reconcile).toBeEnabled();
+          await expect(reception.getByRole("button", { name: "New booking", exact: true })).toBeDisabled();
+          expect(forwarded).toBe(1);
+        } finally {
+          await reception.unroute(detailRoute);
+        }
+        const response = await capturePost(reception, path, () => reconcile.click());
+        expect(response.status()).toBe(200);
+        expect(response.request().postDataJSON()).toEqual({
+          reason: "Synthetic U-04 cancellation", expected_appointment_revision: booked.revision,
+        });
+        expect(replayMatched).toBe(true);
+        expect(forwarded).toBe(2);
+        await expect(reception.getByRole("heading", { name: "Appointment cancelled. No replacement was created.", exact: true })).toBeVisible();
+        expect(await detailOf(reception, booked.id)).toMatchObject({ status: "Cancelled", revision: booked.revision + 1 });
+        await expect(reception.getByRole("button", { name: "New booking", exact: true })).toBeEnabled();
+      } finally {
+        await reception.unroute(routePath);
+      }
     }
 
     console.log("US4_PHASE cross-day-reschedule");
@@ -648,6 +739,7 @@ test("intake and individual changes confirm attendance replacement and reschedul
       const form = moveForm(reception);
       await form.getByLabel("New Cairo service date", { exact: true }).fill(approved);
       await expect(form.getByText(/Frozen follow-up deadline:/)).toBeVisible();
+      const withinSlots = (await request<Slots>(reception, "/api/slots?service_date=" + approved)).data;
       await openSlotIn(form);
       await form.getByLabel("Reason", { exact: true }).fill("Synthetic U-04 follow-up move");
       let response = await capturePost(reception, "/api/appointments/" + bookedF.id + "/reschedule", async () => {
@@ -655,8 +747,10 @@ test("intake and individual changes confirm attendance replacement and reschedul
       });
       expect(response.status()).toBe(200);
       let body = response.request().postDataJSON();
-      expect(body).not.toHaveProperty("extension_event_id");
-      expect(body).toMatchObject({
+      expect(body).toEqual({
+        service_date: approved, reason: "Synthetic U-04 follow-up move",
+        expected_appointment_revision: bookedF.revision, expected_schedule_revision: withinSlots.schedule_revision,
+        ...(withinSlots.capacity_revision !== undefined ? { expected_capacity_revision: withinSlots.capacity_revision } : {}),
         expected_claim_revision: freshControl!.claim_revision,
         expected_source_decision_revision: freshControl!.source_decision_revision,
         expected_visit_revision: freshControl!.visit_revision,
@@ -683,13 +777,62 @@ test("intake and individual changes confirm attendance replacement and reschedul
       const extendedTo = dayAfter(approved, 2);
       await extendedForm.getByLabel("New Cairo service date", { exact: true }).fill(extendedTo);
       await expect(extendedForm.getByText(/Current extension until:/)).toBeVisible();
+      const extendedSlots = (await request<Slots>(reception, "/api/slots?service_date=" + extendedTo)).data;
       await openSlotIn(extendedForm);
       await extendedForm.getByLabel("Reason", { exact: true }).fill("Synthetic U-04 extended move");
+      const staleControl = moved.followup_control!;
+      const staleMoveBody = {
+        service_date: extendedTo, reason: "Synthetic U-04 extended move",
+        expected_appointment_revision: moved.revision, expected_schedule_revision: extendedSlots.schedule_revision,
+        ...(extendedSlots.capacity_revision !== undefined ? { expected_capacity_revision: extendedSlots.capacity_revision } : {}),
+        expected_claim_revision: staleControl.claim_revision,
+        expected_source_decision_revision: staleControl.source_decision_revision,
+        expected_visit_revision: staleControl.visit_revision,
+        expected_followup_revision: staleControl.followup_revision,
+        expected_authorization_revision: staleControl.authorization_revision,
+        extension_event_id: extension.data.event_id,
+      };
+      const updatedExtension = await request<{ event_id: string; extended_deadline: string }>(owner,
+        "/api/visits/" + sourceD.visitId + "/extend-followup", "POST", {
+          appointment_id: bookedF.id, extended_deadline: dayAfter(extendedDeadline, 1), reason: "Synthetic U-04 updated extension",
+          expected_source_decision_revision: staleControl.source_decision_revision,
+          expected_visit_revision: staleControl.visit_revision, expected_followup_revision: staleControl.followup_revision,
+          expected_claim_revision: staleControl.claim_revision,
+          expected_authorization_revision: staleControl.authorization_revision,
+          expected_appointment_revision: moved.revision,
+        }, 201);
+      const beforeRejectedMove = await detailOf(reception, bookedF.id);
+      expect(beforeRejectedMove.followup_control!.authorization_revision).toBeGreaterThan(staleControl.authorization_revision);
+      const rejected = await capturePost(reception, "/api/appointments/" + bookedF.id + "/reschedule", async () => {
+        await extendedForm.getByRole("button", { name: "Confirm move", exact: true }).click();
+      });
+      expect(rejected.status()).toBe(409);
+      expect(rejected.request().postDataJSON()).toEqual(staleMoveBody);
+      expect(await rejected.json()).toMatchObject({ error: { code: "STALE_REVISION" } });
+      await expect(reception.getByText("Change not confirmed. Refresh the details and reconfirm the intended change.", { exact: true })).toBeVisible();
+      expect(await detailOf(reception, bookedF.id)).toEqual(beforeRejectedMove);
+      await expect(extendedForm.getByRole("button", { name: "Confirm move", exact: true })).toBeDisabled();
+      await expect(extendedForm.getByLabel("Reason", { exact: true })).toHaveValue("");
+      await expect(extendedForm.getByRole("radio", { name: "Open day · no fixed time" })).not.toBeChecked();
+      await expect(extendedForm.getByLabel("New Cairo service date", { exact: true })).toHaveValue(extendedTo);
+      await openSlotIn(extendedForm);
+      await extendedForm.getByLabel("Reason", { exact: true }).fill("Synthetic U-04 extended move");
+      const refreshedControl = beforeRejectedMove.followup_control!;
+      expect(refreshedControl.current_extension?.event_id).toBe(updatedExtension.data.event_id);
       response = await capturePost(reception, "/api/appointments/" + bookedF.id + "/reschedule", async () => {
         await extendedForm.getByRole("button", { name: "Confirm move", exact: true }).click();
       });
       expect(response.status()).toBe(200);
-      expect(response.request().postDataJSON()).toMatchObject({ extension_event_id: extension.data.event_id });
+      expect(response.request().postDataJSON()).toEqual({
+        ...staleMoveBody, expected_appointment_revision: beforeRejectedMove.revision,
+        expected_claim_revision: refreshedControl.claim_revision,
+        expected_source_decision_revision: refreshedControl.source_decision_revision,
+        expected_visit_revision: refreshedControl.visit_revision,
+        expected_followup_revision: refreshedControl.followup_revision,
+        expected_authorization_revision: refreshedControl.authorization_revision,
+        extension_event_id: updatedExtension.data.event_id,
+      });
+      expect(await response.request().headerValue("Idempotency-Key") === await rejected.request().headerValue("Idempotency-Key")).toBe(false);
       expect(await detailOf(reception, bookedF.id)).toMatchObject({ status: "Booked", service_date: extendedTo });
     }
   } finally {

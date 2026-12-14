@@ -1540,6 +1540,72 @@ def f7_appointments(appointment_storage, appointment_api):
     return appointment_api, appointments
 
 
+def test_u04_read_support_acl_requires_api_login_and_bound_context(role_engine):
+    columns = {
+        "staff_accounts": "id,organization_id,role,enabled,verified",
+        "clinic_policy_heads": "organization_id,kind,revision,current_version",
+        "clinic_policy_versions": "organization_id,kind,version,payload",
+        "appointments": "id,organization_id,patient_id,doctor_staff_id,revision,status,classification,lane,service_type",
+        "appointment_price_snapshots": "organization_id,appointment_id,entitlement_provenance",
+        "visits": "id,organization_id,appointment_id,patient_id,doctor_staff_id,clinical_revision",
+        "completion_attestations": "organization_id,appointment_id,visit_id,completed_at,examination_occurred",
+        "followup_claims": "id,organization_id,appointment_id,source_appointment_id,source_visit_id,patient_id,doctor_staff_id,revision,state,approved_deadline,policy_snapshot",
+        "followup_source_state": "organization_id,visit_id,appointment_id,patient_id,doctor_staff_id,source_revision,provenance_state,decision,decision_actor_role",
+        "followup_authorization_events": "id,organization_id,claim_id,appointment_id,source_visit_id,kind,authorization_revision,claim_revision,appointment_revision,new_deadline,prior_deadline,reason",
+        "followup_extensions": "organization_id,claim_id,extended_deadline",
+    }
+    for role in ("carepulse_api", "carepulse_gate", "carepulse_web"):
+        engine = role_engine(role)
+        try:
+            with engine.begin() as connection:
+                assert connection.execute(
+                    text("SELECT session_user,current_user")
+                ).one() == (role, role)
+                api = role == "carepulse_api"
+                for table, selected in columns.items():
+                    assert (
+                        connection.scalar(
+                            text("""
+                            SELECT bool_and(has_column_privilege(session_user,:table,col,'SELECT') = :api)
+                            FROM unnest(string_to_array(:columns,',')) AS col
+                        """),
+                            {
+                                "table": f"public.{table}",
+                                "columns": selected,
+                                "api": api,
+                            },
+                        )
+                        is True
+                    ), (role, table)
+                    query = text(f"SELECT {selected} FROM public.{table} LIMIT 1")
+                    if api:
+                        assert connection.execute(query).first() is None, table
+                    else:
+                        with (
+                            pytest.raises(DBAPIError) as denied,
+                            connection.begin_nested(),
+                        ):
+                            connection.execute(query)
+                        assert denied.value.orig.sqlstate == "42501"
+                assert (
+                    connection.scalar(
+                        text("""
+                    SELECT has_function_privilege(session_user,
+                        'public.b10_operational_source_proof(uuid,uuid)','EXECUTE')
+                """)
+                    )
+                    is api
+                )
+                with pytest.raises(DBAPIError) as denied, connection.begin_nested():
+                    connection.scalar(
+                        text("SELECT public.b10_operational_source_proof(:org,:visit)"),
+                        {"org": uuid4(), "visit": uuid4()},
+                    )
+                assert denied.value.orig.sqlstate == "42501"
+        finally:
+            engine.dispose()
+
+
 def test_f7_execute_privilege_is_restricted_to_actual_api_login(role_engine):
     for role in (
         "carepulse_api",

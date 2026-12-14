@@ -81,7 +81,7 @@ function CheckinIntake({ patient, date, generation, refreshScope, onRefreshFacts
   const canSubmit = !!patient && !patient.archived && !!detail && detail.status === "Booked" &&
     queueRevision !== null && presence && !locked;
 
-  useEffect(() => { if (notice) summary.current?.focus(); }, [notice]);
+  useEffect(() => { if (notice || command.unknown) summary.current?.focus(); }, [notice, command.unknown]);
   useEffect(() => { if (confirmed) heading.current?.focus(); }, [confirmed]);
   useEffect(() => {
     setCandidates(null); setListError(false); setSelectedId(""); setDetail(null);
@@ -118,7 +118,8 @@ function CheckinIntake({ patient, date, generation, refreshScope, onRefreshFacts
         const { data: queueFacts } = await request<ApiEnvelope<{ queue_day_id: string | null; queue_day_revision: number }>>(
           "/api/queue?" + queue, { signal: requestSignal });
         requestSignal.throwIfAborted();
-        if (typeof queueFacts.queue_day_revision !== "number") throw new ApiError(503, "UNAVAILABLE");
+        if (!Number.isSafeInteger(queueFacts.queue_day_revision) ||
+            queueFacts.queue_day_revision < (queueFacts.queue_day_id ? 1 : 0)) throw new ApiError(503, "UNAVAILABLE");
         setQueueRevision(queueFacts.queue_day_id ? queueFacts.queue_day_revision : 0);
       } catch {
         if (!controller.signal.aborted && !signal.aborted) { setFactsError(true); setDetail(null); }
@@ -176,7 +177,7 @@ function CheckinIntake({ patient, date, generation, refreshScope, onRefreshFacts
   return <form className={styles.section} onSubmit={submit} aria-busy={command.pending} aria-labelledby={uid + "-checkin"}>
     <h3 id={uid + "-checkin"}>{t("checkin")}</h3>
     <p className={styles.muted}>{t("checkinDescription")}</p>
-    {notice && <p ref={summary} tabIndex={-1} className={styles.error}>{t(command.unknown ? "unknown" : notice)}</p>}
+    {(command.unknown || notice) && <p ref={summary} tabIndex={-1} className={styles.error}>{t(command.unknown ? "unknown" : notice!)}</p>}
     {!patient || patient.archived ? <p className={styles.muted}>{t(patient?.archived ? "archived" : "selectPatient")}</p> : <>
       {candidates === null && !listError && <p role="status" className={styles.muted}>{t("appointmentLoading")}</p>}
       {listError && <p role="alert" className={styles.error}>{t("unavailable")}</p>}
@@ -230,7 +231,7 @@ function PricedIntake({ mode, patient, selection, onRefreshFacts, onNextIntake }
   const canSubmit = !!patient && !patient.archived && !!quote && presence && !doctorBlocked && !locked &&
     (!urgent || !!selection);
 
-  useEffect(() => { if (notice) summary.current?.focus(); }, [notice]);
+  useEffect(() => { if (notice || command.unknown) summary.current?.focus(); }, [notice, command.unknown]);
   useEffect(() => { if (confirmed) heading.current?.focus(); }, [confirmed]);
   useEffect(() => () => quoteRequest.current?.abort(), []);
   useEffect(() => { setPresence(false); }, [quoteKey]);
@@ -243,7 +244,7 @@ function PricedIntake({ mode, patient, selection, onRefreshFacts, onNextIntake }
   async function requestQuote() {
     if (!canQuote || quoteRequest.current || quoteBusy || recovery.isLocked() || signal.aborted) return;
     const controller = new AbortController();
-    quoteRequest.current = controller; setQuoteBusy(true); setQuoted(null); setNotice(null);
+    quoteRequest.current = controller; setQuoteBusy(true); setQuoted(null); setNotice(null); setPresence(false);
     const requestSignal = AbortSignal.any([controller.signal, signal, AbortSignal.timeout(15_000)]);
     try {
       const query = new URLSearchParams({ service_type: "NEW_EXAMINATION",
@@ -330,7 +331,7 @@ function PricedIntake({ mode, patient, selection, onRefreshFacts, onNextIntake }
   return <form className={styles.section} onSubmit={submit} aria-busy={command.pending} aria-labelledby={uid + "-priced"}>
     <h3 id={uid + "-priced"}>{t(urgent ? "urgent" : "emergency")}</h3>
     <p className={styles.muted}>{t(urgent ? "urgentDescription" : "emergencyDescription")}</p>
-    {notice && <p ref={summary} tabIndex={-1} className={styles.error}>{t(command.unknown ? "unknown" : notice)}</p>}
+    {(command.unknown || notice) && <p ref={summary} tabIndex={-1} className={styles.error}>{t(command.unknown ? "unknown" : notice!)}</p>}
     {!patient || patient.archived ? <p className={styles.muted}>{t(patient?.archived ? "archived" : "selectPatient")}</p> : <>
       {doctorBlocked && <p role="alert" className={styles.error}>{t("doctorUrgent")}</p>}
       <ServicePrice discount={discount} onDiscount={editDiscount} quote={quote}

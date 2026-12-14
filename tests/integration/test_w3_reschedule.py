@@ -696,7 +696,33 @@ def test_confirmed_extension_preserves_frozen_claim_and_doctor_precedence(
         """),
             {"tenant": clinic.tenant, "target": target},
         )
-    body = move_body(clinic, target, destination, extension_event_id=str(extension_id))
+    read_before = effects(clinic)
+    status, detail = booking_request(
+        clinic, clinic.receptionist, method="GET", path=f"/v1/appointments/{target}"
+    )
+    assert status == 200, detail
+    control = detail["data"]["followup_control"]
+    assert control["approved_deadline"] == frozen["approved_deadline"].isoformat()
+    assert control["current_extension"] == {
+        "event_id": str(extension_id),
+        "extended_deadline": destination.isoformat(),
+    }
+    body = move_body(
+        clinic,
+        target,
+        destination,
+        extension_event_id=control["current_extension"]["event_id"],
+    )
+    assert body["expected_appointment_revision"] == detail["revision"]
+    for field in (
+        "claim_revision",
+        "source_decision_revision",
+        "visit_revision",
+        "followup_revision",
+        "authorization_revision",
+    ):
+        assert body[f"expected_{field}"] == control[field]
+    assert effects(clinic) == read_before
     before = effects(clinic)
     # Exercise the actual ordered SQL writer without HTTP error translation;
     # rollback must preserve the claim, evidence and all tentative effects.

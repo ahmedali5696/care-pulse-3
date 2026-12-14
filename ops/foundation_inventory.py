@@ -12,7 +12,7 @@ from xml.etree import ElementTree
 # Preserve the complete 0ae625c inventory and add cad3d91 Wave 3 coverage.
 REPORT_COUNTS = {
     "ordinary-db-core": {
-        "f01": 84,
+        "f01": 85,
         "d08": 322,
         "w3_receipt_boundary": 4,
         "w3_checkin": 8,
@@ -123,7 +123,7 @@ TAP_REPORTS = {"web-ingress", "web-adapter", "compat-us1-web", "compat-us1-sourc
 # JUnit case identity hashes from independent collection of the reviewed
 # selectors, with the exact locked pytest 9.1.1.
 EXPECTED_IDENTITY_DIGESTS = {
-    "f01": "439a578405d9ba65a176a2ff332fd0e2685161b1fa7d1df86100ee1c59747e65",
+    "f01": "17980c364304ae72a04689a7977122bfa3b90f089994a9ab1aa8c0aa593a9d89",
     "d08": "a7b9477b4f6bb81507290169ec7e2618063dff8d3f4d80999f4443151c022ac6",
     "w3_receipt_boundary": "0171f5704c5e9a20f845a87cb45e1ad8eaf9bf31bf359ac59e8443081cb31e55",
     "w3_checkin": "10b214226e9521ae532073188db385528ce75c4ce38b6e4387fe7265a03012c4",

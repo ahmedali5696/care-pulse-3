@@ -6,7 +6,7 @@ import { ApiError, createCommand, type ApiEnvelope } from "../../lib/api";
 import { useProtectedSession } from "../clinic-shell";
 import { SlotPicker, cairoToday, formatCalendarDay, type SlotSelection } from "./calendar";
 import { hasRescheduleEvidence, validateFollowupControl,
-  type AppointmentDetail, type FollowupControl } from "./booking-model";
+  type AppointmentDetail, type CancellationControl } from "./booking-model";
 import { useGuardedCommand } from "./guarded-command";
 import { UrgentReplacement } from "./urgent-replacement";
 import styles from "./appointments.module.css";
@@ -43,10 +43,10 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
   const { session, signal, request, recovery } = useProtectedSession();
   const uid = useId();
   const [detail, setDetail] = useState<AppointmentDetail | null>(null);
-  const [control, setControl] = useState<FollowupControl | null>(null);
-  const [controlInvalid, setControlInvalid] = useState(false);
+  const [control, setControl] = useState<CancellationControl | null>(null);
   const [queueRevision, setQueueRevision] = useState<number | null>(null);
   const [factsError, setFactsError] = useState<Notice | null>(null);
+  const [rejection, setRejection] = useState<Notice | null>(null);
   const [factsKey, setFactsKey] = useState(0);
   const [destinationDate, setDestinationDate] = useState<string | null>(null);
   const [selection, setSelection] = useState<SlotSelection | null>(null);
@@ -67,7 +67,8 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
   const cancelReasonReady = reasonReady(cancelReason);
   const moveReasonReady = reasonReady(moveReason);
 
-  useEffect(() => { if (factsError) summary.current?.focus(); }, [factsError]);
+  useEffect(() => { if (factsError || rejection || cancelCommand.unknown || moveCommand.unknown) summary.current?.focus(); },
+    [factsError, rejection, detail, cancelCommand.unknown, moveCommand.unknown]);
   useEffect(() => { if (done) doneHeading.current?.focus(); }, [done]);
 
   useEffect(() => {
@@ -75,9 +76,9 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
     // destination; only crossing to another appointment resets it.
     const scopeChanged = appointmentScope.current !== appointmentId;
     appointmentScope.current = appointmentId;
-    setDetail(null); setControl(null); setControlInvalid(false); setQueueRevision(null);
+    setDetail(null); setControl(null); setQueueRevision(null);
     setFactsError(null);
-    if (scopeChanged) setDestinationDate(null);
+    if (scopeChanged) { setDestinationDate(null); setRejection(null); }
     setSelection(null); setPriceRevision(null);
     setPresence(false); setDone(null); setCancelReason(""); setMoveReason("");
     if (!appointmentId || signal.aborted) return;
@@ -88,22 +89,30 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
         const { data } = await request<ApiEnvelope<AppointmentDetail>>(
           "/api/appointments/" + appointmentId, { signal: requestSignal });
         requestSignal.throwIfAborted();
-        if (data.id !== appointmentId) throw new ApiError(503, "UNAVAILABLE");
-        let parsed: FollowupControl | null = null;
-        let invalid = false;
+        if (data.id !== appointmentId || !Number.isSafeInteger(data.revision) || data.revision < 0) {
+          throw new ApiError(503, "UNAVAILABLE");
+        }
+        let parsed: CancellationControl | null = null;
         if (data.followup_control) {
           try { parsed = validateFollowupControl(data.followup_control); }
-          catch { invalid = true; }
+          catch (error) { if (!(error instanceof ApiError)) throw error; }
         }
-        setDetail(data); setControl(parsed); setControlInvalid(invalid);
+        setDetail(data); setControl(parsed);
         setDestinationDate(current => current ?? data.service_date);
         setSelection(null); setPresence(false);
         if (data.status === "Waiting") {
           const queue = new URLSearchParams({ date: data.service_date, lane: data.lane, limit: "1" });
-          const { data: queueFacts } = await request<ApiEnvelope<{ queue_day_revision: number; queue_day_id: string | null }>>(
+          const { data: queueFacts } = await request<ApiEnvelope<{
+            queue_day_revision: number; queue_day_id: string | null; service_date: string; lane: string;
+          }>>(
             "/api/queue?" + queue, { signal: requestSignal });
           requestSignal.throwIfAborted();
-          setQueueRevision(queueFacts.queue_day_id ? queueFacts.queue_day_revision : null);
+          if (typeof queueFacts.queue_day_id !== "string" || !queueFacts.queue_day_id ||
+              queueFacts.service_date !== data.service_date || queueFacts.lane !== data.lane ||
+              !Number.isSafeInteger(queueFacts.queue_day_revision) || queueFacts.queue_day_revision < 1) {
+            throw new ApiError(503, "UNAVAILABLE");
+          }
+          setQueueRevision(queueFacts.queue_day_revision);
         } else {
           setQueueRevision(null);
         }
@@ -115,7 +124,7 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
   }, [appointmentId, factsKey, signal, request]);
 
   useEffect(() => {
-    if (!detail || currentDetail.classification !== "URGENT" || signal.aborted) return;
+    if (!detail || detail.classification !== "URGENT" || signal.aborted) return;
     const controller = new AbortController();
     const requestSignal = AbortSignal.any([controller.signal, signal, AbortSignal.timeout(15_000)]);
     void (async () => {
@@ -136,7 +145,14 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
 
   function reloadFacts() {
     if (recovery.isLocked()) return;
+    setDetail(null); setQueueRevision(null); setFactsError(null);
     setFactsKey(previous => previous + 1);
+  }
+
+  function rejectChange(notice: Notice) {
+    setRejection(notice);
+    reloadFacts();
+    onRefreshFacts(signal);
   }
 
   if (!appointmentId) return <section className={styles.panel} aria-labelledby={uid + "-change-title"}>
@@ -144,12 +160,12 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
     <p className={styles.muted}>{t("choosePrompt")}</p>
   </section>;
 
-  if (!detail && !factsError) return <section className={styles.panel} aria-labelledby={uid + "-change-title"}>
+  if (detail?.id !== appointmentId && !factsError) return <section className={styles.panel} aria-labelledby={uid + "-change-title"}>
     <h2 id={uid + "-change-title"}>{t("title")}</h2>
     <p role="status" className={styles.muted}>{t("loading")}</p>
   </section>;
 
-  if (!detail) return <section className={styles.panel} aria-labelledby={uid + "-change-title"}>
+  if (!detail || detail.id !== appointmentId) return <section className={styles.panel} aria-labelledby={uid + "-change-title"}>
     <h2 id={uid + "-change-title"}>{t("title")}</h2>
     <p ref={summary} tabIndex={-1} role="alert" className={styles.error}>{t(factsError === "denied" ? "denied" : "unavailable")}</p>
     <div className={styles.actions}>
@@ -163,27 +179,27 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
     (currentDetail.classification === "ROUTINE" || currentDetail.classification === "URGENT");
   const cancellable = currentDetail.status === "Booked" || currentDetail.status === "Waiting";
   const isFollowup = currentDetail.service_type === "FOLLOW_UP";
-  const evidenceReady = hasRescheduleEvidence(control) && !!control?.approved_deadline;
+  const moveControl = hasRescheduleEvidence(control) ? control : null;
+  const queueReady = currentDetail.status !== "Waiting" || queueRevision !== null;
   const destination = destinationDate ?? currentDetail.service_date;
   const sameDay = destination === currentDetail.service_date;
   const routineWaitingSameDay = currentDetail.classification === "ROUTINE" && currentDetail.status === "Waiting" && sameDay;
   const urgentCrossDay = currentDetail.classification === "URGENT" && !sameDay;
   const urgentEligibleToday = currentDetail.classification !== "URGENT" ||
     (currentDetail.status === "Waiting" && sameDay && destination === cairoToday());
-  const optedOut = control?.decision_kind === "OPTED_OUT";
-  const doctorDeadlineBlocks = !!control && session.role === "RECEPTIONIST" &&
-    control.decision_actor_role === "DOCTOR_OWNER" && control.decision_kind === "DEADLINE" &&
-    !!control.decision_deadline_date && destination > control.decision_deadline_date;
-  const beyondFrozen = !!control?.approved_deadline && destination > control.approved_deadline;
-  const extensionReady = !beyondFrozen || (!!control?.current_extension &&
-    destination <= control.current_extension.extended_deadline);
+  const optedOut = moveControl?.decision_kind === "OPTED_OUT";
+  const doctorDeadlineBlocks = !!moveControl && session.role === "RECEPTIONIST" &&
+    moveControl.decision_actor_role === "DOCTOR_OWNER" && moveControl.decision_kind === "DEADLINE" &&
+    !!moveControl.decision_deadline_date && destination > moveControl.decision_deadline_date;
+  const beyondFrozen = !!moveControl?.approved_deadline && destination > moveControl.approved_deadline;
+  const extensionReady = !beyondFrozen || (!!moveControl?.current_extension &&
+    destination <= moveControl.current_extension.extended_deadline);
   const moveEligible = movable && !routineWaitingSameDay && !urgentCrossDay && urgentEligibleToday &&
     !!selection && selection.serviceDate === destination && moveReasonReady &&
-    (!isFollowup || (evidenceReady && !optedOut && !doctorDeadlineBlocks && extensionReady)) &&
-    (currentDetail.classification !== "URGENT" || (presence && priceRevision !== null)) && !locked;
+    (!isFollowup || (!!moveControl && !optedOut && !doctorDeadlineBlocks && extensionReady)) &&
+    (currentDetail.classification !== "URGENT" || (presence && priceRevision !== null)) && queueReady && !locked;
   const cancelEligible = cancellable && cancelReasonReady && !locked &&
-    (!isFollowup || (!!control && !controlInvalid)) &&
-    (currentDetail.status !== "Waiting" || queueRevision !== null);
+    (!isFollowup || !!control) && queueReady;
 
   function submitCancel(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -209,7 +225,7 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
         const { data: current } = await request<ApiEnvelope<AppointmentDetail>>(
           "/api/appointments/" + currentDetail.id, { signal: verifySignal });
         verifySignal.throwIfAborted();
-        if (current.status !== "Cancelled" || current.revision !== receipt.appointment_revision) {
+        if (current.id !== currentDetail.id || current.status !== "Cancelled" || current.revision !== receipt.appointment_revision) {
           throw new ApiError(503, "UNAVAILABLE");
         }
       },
@@ -217,8 +233,7 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
         await request<ApiEnvelope<AppointmentDetail>>("/api/appointments/" + currentDetail.id, { signal: reconcileSignal });
       },
       onConfirmed: () => { setDone("cancelled"); onRefreshFacts(signal); },
-      onConflict: reloadFacts,
-      onDefinitiveError: error => setFactsError(errorNotice(error)),
+      onDefinitiveError: error => rejectChange(errorNotice(error)),
     });
   }
 
@@ -236,13 +251,13 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
       body.expected_price_revision = priceRevision;
       body.physical_presence_confirmed = true;
     }
-    if (isFollowup && control) {
-      body.expected_claim_revision = control.claim_revision;
-      body.expected_source_decision_revision = control.source_decision_revision;
-      body.expected_visit_revision = control.visit_revision;
-      body.expected_followup_revision = control.followup_revision;
-      body.expected_authorization_revision = control.authorization_revision;
-      if (beyondFrozen) body.extension_event_id = control.current_extension!.event_id;
+    if (isFollowup && moveControl) {
+      body.expected_claim_revision = moveControl.claim_revision;
+      body.expected_source_decision_revision = moveControl.source_decision_revision;
+      body.expected_visit_revision = moveControl.visit_revision;
+      body.expected_followup_revision = moveControl.followup_revision;
+      body.expected_authorization_revision = moveControl.authorization_revision;
+      if (beyondFrozen) body.extension_event_id = moveControl.current_extension!.event_id;
     }
     if (selection.startsAt && selection.endsAt) { body.starts_at = selection.startsAt; body.ends_at = selection.endsAt; }
     moveCommand.send({ ...createCommand("/api/appointments/" + currentDetail.id + "/reschedule", body), method: "POST" }, {
@@ -258,20 +273,20 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
         const { data: current } = await request<ApiEnvelope<AppointmentDetail>>(
           "/api/appointments/" + currentDetail.id, { signal: verifySignal });
         verifySignal.throwIfAborted();
-        if (current.service_date !== receipt.service_date || current.revision !== receipt.appointment_revision ||
-            current.status !== receipt.status) throw new ApiError(503, "UNAVAILABLE");
+        if (current.id !== currentDetail.id || current.service_date !== receipt.service_date || current.revision !== receipt.appointment_revision ||
+            current.status !== receipt.status || current.number !== receipt.number) throw new ApiError(503, "UNAVAILABLE");
       },
       reconcile: async reconcileSignal => {
         await request<ApiEnvelope<AppointmentDetail>>("/api/appointments/" + currentDetail.id, { signal: reconcileSignal });
       },
       onConfirmed: receipt => { setDone("moved:" + receipt.service_date + ":" + receipt.number); onRefreshFacts(signal); },
-      onConflict: reloadFacts,
-      onDefinitiveError: error => setFactsError(errorNotice(error)),
+      onDefinitiveError: error => rejectChange(errorNotice(error)),
     });
   }
 
+  const notice = factsError ?? rejection;
   const moveNotice = cancelCommand.unknown || moveCommand.unknown ? t("unknown") :
-    factsError ? t(factsError === "unavailable" ? "changeUnavailable" : factsError === "denied" ? "changeDenied" : factsError) : null;
+    notice ? t(notice === "unavailable" ? "changeUnavailable" : notice === "denied" ? "changeDenied" : notice) : null;
 
   return <section className={styles.panel} aria-labelledby={uid + "-change-title"}>
     <div className={styles.heading}>
@@ -282,6 +297,7 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
     </div>
     <dl className={styles.details}>
       <div><dt>{history("number")}</dt><dd className={styles.numeric}>{currentDetail.number}</dd></div>
+      <div><dt>{history("appointmentId")}</dt><dd><bdi dir="ltr">{currentDetail.id}</bdi></dd></div>
       <div><dt>{history("status")}</dt><dd>{history.has("values." + currentDetail.status) ? history("values." + currentDetail.status) : history("unknownValue")}</dd></div>
       <div><dt>{history("date")}</dt><dd><time dateTime={currentDetail.service_date}>{formatCalendarDay(currentDetail.service_date, locale)}</time></dd></div>
     </dl>
@@ -290,6 +306,8 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
         {done === "cancelled" ? t("cancelledConfirmed") :
           t("rescheduledConfirmed", { date: formatCalendarDay(done.split(":")[1]!, locale), id: currentDetail.id, number: done.split(":")[2] })}
       </h3>
+      {done.startsWith("moved:") && currentDetail.status === "Waiting" && currentDetail.service_date !== done.split(":")[1] &&
+        <p>{t("newAttendanceRequired")}</p>}
       <button type="button" className="button-secondary" disabled={recovery.locked} onClick={() => {
         if (!recovery.isLocked()) onClose();
       }}>{t("closeChange")}</button>
@@ -307,7 +325,8 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
             aria-invalid={!cancelReasonReady || undefined} onChange={event => setCancelReason(event.target.value)} />
         </label>
         {!cancelReasonReady && <p className={styles.error}>{t("reasonRequired")}</p>}
-        {isFollowup && !control && <p className={styles.error}>{t("evidenceUnavailable")}</p>}
+        {isFollowup && !control && <p className={styles.error}>{t("cancelEvidenceUnavailable")}</p>}
+        {!queueReady && <p className={styles.muted}>{t("queueEvidenceUnavailable")}</p>}
         <div className={styles.actions}>
           <button type="submit" className="button-primary" disabled={!cancelEligible}>
             {t(cancelCommand.pending ? "pending" : "cancelSubmit")}</button>
@@ -320,11 +339,11 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
         <p className={styles.muted}>{t("rescheduleDescription")}</p>
         {routineWaitingSameDay && <p className={styles.error}>{t("sameDayRoutineDenied")}</p>}
         {urgentCrossDay && <p className={styles.error}>{t("crossDayUrgentDenied")}</p>}
-        {isFollowup && control?.approved_deadline &&
-          <p>{t("followupDeadline", { date: formatCalendarDay(control.approved_deadline, locale) })}</p>}
-        {isFollowup && control?.current_extension &&
-          <p>{t("extensionDeadline", { date: formatCalendarDay(control.current_extension.extended_deadline, locale) })}</p>}
-        {isFollowup && !evidenceReady && <p className={styles.error}>{t("evidenceUnavailable")}</p>}
+        {isFollowup && moveControl?.approved_deadline &&
+          <p>{t("followupDeadline", { date: formatCalendarDay(moveControl.approved_deadline, locale) })}</p>}
+        {isFollowup && moveControl?.current_extension &&
+          <p>{t("extensionDeadline", { date: formatCalendarDay(moveControl.current_extension.extended_deadline, locale) })}</p>}
+        {isFollowup && !moveControl && <p className={styles.error}>{t("evidenceUnavailable")}</p>}
         {isFollowup && optedOut && <p className={styles.error}>{t("optedOut")}</p>}
         {isFollowup && doctorDeadlineBlocks && <p className={styles.error}>{t("doctorDeadline")}</p>}
         {isFollowup && beyondFrozen && !extensionReady && <p className={styles.error}>{t("evidenceUnavailable")}</p>}
@@ -334,12 +353,12 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
               const value = event.currentTarget.value;
               if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || recovery.isLocked()) return;
               setDestinationDate(value); setSelection(null); setPriceRevision(null); setPresence(false);
-              setFactsKey(previous => previous + 1);
+              reloadFacts();
             }} />
         </label>
         <SlotPicker date={destination} generation={factsKey} refreshScope={signal}
           selection={selection} locked={locked}
-          onSelect={next => { if (!recovery.isLocked()) setSelection(next); }}
+          onSelect={next => { if (!recovery.isLocked()) { setSelection(next); setPresence(false); } }}
           onRefresh={reloadFacts} />
         <label className={styles.field}><span>{t("reason")}</span>
           <input dir="auto" autoComplete="off" required disabled={locked} value={moveReason}
@@ -361,8 +380,8 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
       {!movable && cancellable && <p className={styles.muted}>{t("notEligible")}</p>}
       {session.role === "RECEPTIONIST" && currentDetail.classification === "ROUTINE" && currentDetail.lane === "MAIN" &&
         (currentDetail.status === "Booked" || currentDetail.status === "Waiting") && !done && (
-        <UrgentReplacement detail={detail} queueRevision={currentDetail.status === "Waiting" ? queueRevision : null}
-          onRefreshFacts={onRefreshFacts} onDone={onClose} />
+        <UrgentReplacement detail={detail} control={control} queueRevision={queueRevision}
+          onRefreshFacts={onRefreshFacts} onRejected={rejectChange} onDone={onClose} />
       )}
     </>}
   </section>;

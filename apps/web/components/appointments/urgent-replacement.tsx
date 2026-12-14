@@ -4,16 +4,16 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslations } from "next-intl";
 import { ApiError, createCommand, type ApiEnvelope } from "../../lib/api";
 import { useProtectedSession } from "../clinic-shell";
-import { SlotPicker, type SlotSelection } from "./calendar";
-import { discountReady, noDiscount, validateFollowupControl, validateUrgentQuote,
-  type AppointmentDetail, type Discount, type PriceQuote } from "./booking-model";
+import { SlotPicker, cairoToday, type SlotSelection } from "./calendar";
+import { discountReady, noDiscount, validateUrgentQuote,
+  type AppointmentDetail, type CancellationControl, type Discount, type PriceQuote } from "./booking-model";
 import { useGuardedCommand } from "./guarded-command";
 import { ServicePrice } from "./service-price";
 import styles from "./appointments.module.css";
 
 type Props = {
-  detail: AppointmentDetail; queueRevision: number | null;
-  onRefreshFacts: (scope: AbortSignal) => void; onDone: () => void;
+  detail: AppointmentDetail; control: CancellationControl | null; queueRevision: number | null;
+  onRefreshFacts: (scope: AbortSignal) => void; onRejected: (notice: Notice) => void; onDone: () => void;
 };
 type ReplacementReceipt = {
   appointment_id: string; status: string; appointment_revision: number;
@@ -33,7 +33,7 @@ function errorNotice(error: unknown): Notice {
   return "unavailable";
 }
 
-export function UrgentReplacement({ detail, queueRevision, onRefreshFacts, onDone }: Props) {
+export function UrgentReplacement({ detail, control, queueRevision, onRefreshFacts, onRejected, onDone }: Props) {
   const t = useTranslations("intake");
   const booking = useTranslations("booking");
   const change = useTranslations("individualChange");
@@ -45,7 +45,7 @@ export function UrgentReplacement({ detail, queueRevision, onRefreshFacts, onDon
   const [selection, setSelection] = useState<SlotSelection | null>(null);
   const [generation, setGeneration] = useState(0);
   const [reason, setReason] = useState("");
-  const [confirmReplace, setConfirmReplace] = useState(false);
+  const [confirmReplace, setConfirmReplace] = useState("");
   const [presence, setPresence] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [confirmed, setConfirmed] = useState<ReplacementReceipt | null>(null);
@@ -54,29 +54,33 @@ export function UrgentReplacement({ detail, queueRevision, onRefreshFacts, onDon
   const headingRef = useRef<HTMLHeadingElement>(null);
   const command = useGuardedCommand<ReplacementReceipt>();
   const locked = command.pending || !!command.unknown || recovery.locked;
-  const quoteKey = JSON.stringify({ discount, selection, id: detail.id, revision: detail.revision });
+  const quoteKey = JSON.stringify({ discount, selection, id: detail.id, revision: detail.revision, queueRevision });
   const latestQuoteKey = useRef(quoteKey);
   latestQuoteKey.current = quoteKey;
   const quote = quoted?.key === quoteKey ? quoted.quote : null;
   const reasonReady = !!reason.trim() && ![...reason].some(character => character.charCodeAt(0) < 32);
-  const canQuote = session.role === "RECEPTIONIST" && !!selection && discountReady(discount);
-  const canSubmit = session.role === "RECEPTIONIST" && !!quote && !!selection && reasonReady &&
-    confirmReplace && presence && !locked && !quoteBusy;
+  const queueReady = detail.status !== "Waiting" || queueRevision !== null;
+  const controlReady = detail.service_type !== "FOLLOW_UP" || control !== null;
+  const canQuote = session.role === "RECEPTIONIST" && detail.service_date === cairoToday() &&
+    selection?.serviceDate === detail.service_date && discountReady(discount);
+  const canSubmit = canQuote && !!quote && reasonReady && queueReady && controlReady &&
+    confirmReplace === "REPLACE" && presence && !locked && !quoteBusy;
 
-  useEffect(() => { if (notice) summary.current?.focus(); }, [notice]);
+  useEffect(() => { if (notice || command.unknown) summary.current?.focus(); }, [notice, command.unknown]);
   useEffect(() => { if (confirmed) headingRef.current?.focus(); }, [confirmed]);
   useEffect(() => () => quoteRequest.current?.abort(), []);
-  useEffect(() => { setPresence(false); setConfirmReplace(false); }, [quoteKey]);
+  useEffect(() => { setPresence(false); setConfirmReplace(""); }, [quoteKey]);
 
   function refreshSelection() {
     if (recovery.isLocked()) return;
-    setSelection(null); setQuoted(null); setGeneration(previous => previous + 1);
+    setSelection(null); setQuoted(null); setPresence(false); setConfirmReplace(""); setGeneration(previous => previous + 1);
   }
 
   async function requestQuote() {
     if (!canQuote || quoteRequest.current || quoteBusy || recovery.isLocked() || signal.aborted) return;
     const controller = new AbortController();
     quoteRequest.current = controller; setQuoteBusy(true); setQuoted(null); setNotice(null);
+    setPresence(false); setConfirmReplace("");
     const requestSignal = AbortSignal.any([controller.signal, signal, AbortSignal.timeout(15_000)]);
     try {
       const query = new URLSearchParams({ classification: "URGENT", service_type: "NEW_EXAMINATION",
@@ -88,8 +92,8 @@ export function UrgentReplacement({ detail, queueRevision, onRefreshFacts, onDon
       setQuoted({ key: quoteKey, quote: validateUrgentQuote(pricing.price_quote, discount) });
     } catch (error) {
       if (!controller.signal.aborted && !signal.aborted && !recovery.isLocked() && latestQuoteKey.current === quoteKey) {
-        if (error instanceof ApiError && error.status === 409) refreshSelection();
-        setNotice(errorNotice(error));
+        if (error instanceof ApiError && error.status === 409) onRejected(errorNotice(error));
+        else setNotice(errorNotice(error));
       }
     } finally {
       if (quoteRequest.current === controller) {
@@ -102,18 +106,17 @@ export function UrgentReplacement({ detail, queueRevision, onRefreshFacts, onDon
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!canSubmit || !selection || !quote) return;
-    const control = detail.followup_control ? validateFollowupControl(detail.followup_control) : null;
     const body: Record<string, unknown> = {
       expected_appointment_revision: detail.revision,
       reason: reason.trim(),
-      confirmation: "REPLACE",
+      confirmation: confirmReplace,
       physical_presence_confirmed: true,
       discount: { ...discount, discount_reason: discount.discount_reason?.trim() ?? null },
       expected_base_egp: quote.base_egp, expected_net_egp: quote.net_egp,
       expected_price_revision: quote.price_revision,
       expected_schedule_revision: selection.scheduleRevision,
     };
-    if (queueRevision !== null && queueRevision > 0) body.expected_queue_day_revision = queueRevision;
+    if (detail.status === "Waiting" && queueRevision !== null) body.expected_queue_day_revision = queueRevision;
     if (detail.service_type === "FOLLOW_UP" && control) {
       body.expected_claim_revision = control.claim_revision;
       body.expected_source_revision = control.source_decision_revision;
@@ -145,14 +148,13 @@ export function UrgentReplacement({ detail, queueRevision, onRefreshFacts, onDon
         const { data: original } = await request<ApiEnvelope<AppointmentDetail>>(
           "/api/appointments/" + detail.id, { signal: verifySignal });
         verifySignal.throwIfAborted();
-        if (original.id !== detail.id || original.status !== "Cancelled") throw new ApiError(503, "UNAVAILABLE");
+        if (original.id !== detail.id || original.status !== "Cancelled" || original.revision !== receipt.appointment_revision) throw new ApiError(503, "UNAVAILABLE");
       },
       reconcile: async reconcileSignal => {
         await request<ApiEnvelope<AppointmentDetail>>("/api/appointments/" + detail.id, { signal: reconcileSignal });
       },
       onConfirmed: receipt => { setConfirmed(receipt); onRefreshFacts(signal); },
-      onConflict: () => { refreshSelection(); setPresence(false); setConfirmReplace(false); onRefreshFacts(signal); },
-      onDefinitiveError: error => setNotice(errorNotice(error)),
+      onDefinitiveError: error => onRejected(errorNotice(error)),
     });
     setNotice(null);
   }
@@ -168,7 +170,9 @@ export function UrgentReplacement({ detail, queueRevision, onRefreshFacts, onDon
   return <form className={styles.section} onSubmit={submit} aria-busy={command.pending} aria-labelledby={uid + "-replacement"}>
     <h3 id={uid + "-replacement"}>{t("replacementTitle")}</h3>
     <p className={styles.muted}>{t("replacementDescription")}</p>
-    {notice && <p ref={summary} tabIndex={-1} className={styles.error}>{t(command.unknown ? "unknown" : notice)}</p>}
+    {(notice || command.unknown) && <p ref={summary} tabIndex={-1} role="alert" className={styles.error}>{command.unknown ? change("unknown") : t(notice!)}</p>}
+    {!queueReady && <p className={styles.muted}>{change("queueEvidenceUnavailable")}</p>}
+    {!controlReady && <p className={styles.error}>{change("cancelEvidenceUnavailable")}</p>}
     <SlotPicker date={detail.service_date} generation={generation} refreshScope={signal}
       selection={selection} locked={locked || quoteBusy}
       onSelect={next => { if (!recovery.isLocked()) { setSelection(next); setQuoted(null); setNotice(null); } }}
@@ -185,8 +189,10 @@ export function UrgentReplacement({ detail, queueRevision, onRefreshFacts, onDon
         onChange={event => setReason(event.target.value)} />
     </label>
     {!reasonReady && <p className={styles.error}>{change("reasonRequired")}</p>}
-    <label><input type="checkbox" checked={confirmReplace} disabled={locked || quoteBusy || !quote}
-      onChange={event => setConfirmReplace(event.target.checked)} /> {t("replacementConfirm")}</label>
+    <label className={styles.field}><span>{t("replacementConfirm")}</span>
+      <input dir="ltr" autoComplete="off" required disabled={locked || quoteBusy || !quote} value={confirmReplace}
+        aria-invalid={confirmReplace !== "REPLACE" || undefined} onChange={event => setConfirmReplace(event.target.value)} />
+    </label>
     <label><input type="checkbox" checked={presence} disabled={locked || quoteBusy || !quote}
       onChange={event => setPresence(event.target.checked)} /> {t("presence")}</label>
     <div className={styles.actions}>
