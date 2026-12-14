@@ -2039,7 +2039,7 @@ if [ "$foundation_lane" = ordinary-stack ]; then
   # disposable operator identity with a distinct derived synthetic credential.
   wave5_us4_credential="$(cat "$CP_OPERATOR_CREDENTIAL_SOURCE_FILE")"
   printf %s "${wave5_us4_credential}-wave5-u04" > "$private/wave5-us4-operator-secret"
-  chmod 600 "$private/wave5-us4-operator-secret"
+  chmod 644 "$private/wave5-us4-operator-secret"
   unset wave5_us4_credential
   docker compose --profile test run --rm --no-deps -T \
     -v "$CP_MIGRATION_SECRET_FILE:/run/secrets/migration_password:ro" \
