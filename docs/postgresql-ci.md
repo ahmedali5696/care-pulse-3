@@ -74,6 +74,12 @@ Dispatch **Foundation** on the candidate branch with `postgres_diagnostic` set t
 
 The diagnostic check uses the same pinned PostgreSQL, migrations, disposable Compose project and synthetic secret lifecycle as Foundation. Use a separate dispatch for each independent database. Check the run's SHA and project ID, pytest counts, and volume and secret cleanup. The log reports the failing phase and test location, plus SQLSTATE or expected and observed blocker PIDs when available. For T041 the diagnostic may additionally report an HTTP status and one allowlisted sanitized error code; arbitrary exception text, query text, parameters, test output and parameter IDs are not emitted.
 
+### U-04 focused browser diagnostic
+
+The manual `postgres_diagnostic=wave5-us4` selection is a separate `browser-diagnostic` mode, restricted to `ahmedali5696/care-pulse-3` on `feature/wave-5-frontend-and-e2e`. It uses the existing pinned disposable Compose stack, current-head migrations, synthetic identity and clinic provisioning, real Mailpit delivery, and the complete `test:wave5-us4` Playwright case. The report must match the existing `ordinary-stack` US4 case count and identity digest with zero failures or skips. Private reports and captures are destroyed by scoped cleanup; no native evidence transfer, Full receipt, other diagnostic, spike or T133 mode is permitted.
+
+Review the exact executable SHA, run/attempt, successful browser diagnostic job, exact-case verification and post-cleanup result. A passing diagnostic does not replace any Full Foundation test, receipt or acceptance marker. Only after the focused case passes, run a fresh Full Foundation at the final executable SHA for U-04 integration acceptance. Do not combine evidence from different attempts or substitute focused coverage.
+
 For **Full Foundation acceptance**, dispatch with the default `full` selection and no special flags, or use the unchanged `development` push / `pull_request` triggers. The workflow validates the request before common checks, then executes five independent lanes with `fail-fast: false`:
 
 | Lane | Reviewed D-12 executable inventory |

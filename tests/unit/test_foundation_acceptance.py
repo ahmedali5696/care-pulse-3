@@ -54,6 +54,20 @@ def seal_env(env, lane):
 
 
 @pytest.fixture
+def us4_env(env):
+    ref = "refs/heads/feature/wave-5-frontend-and-e2e"
+    return {
+        **env,
+        "GITHUB_REF": ref,
+        "GITHUB_WORKFLOW_REF": f"{env['GITHUB_REPOSITORY']}/.github/workflows/foundation.yml@{ref}",
+        "INPUT_POSTGRES_DIAGNOSTIC": "wave5-us4",
+        "CP_ENV": "test",
+        "CP_SYNTHETIC_TEST_PROFILE": "true",
+        "CP_CI_PROJECT": "carepulse-ci-123456-2",
+    }
+
+
+@pytest.fixture
 def receipts(tmp_path, env):
     for lane in acceptance.EXPECTED_COVERAGE:
         name = f"foundation-full-123456-2-{'a' * 40}-{lane}"
@@ -288,6 +302,145 @@ def test_native_evidence_transfer_stays_full_mode(env):
     ]
 
 
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"INPUT_B04_SPIKE": "true"},
+        {"INPUT_T133_TERMINAL": "true", "INPUT_T133_SHA": "a" * 40},
+        {"INPUT_T133_SHA": "a" * 40},
+        {"INPUT_NATIVE_EVIDENCE_TRANSFER": "true"},
+    ],
+)
+def test_us4_diagnostic_rejects_mixed_or_nonmanual_modes(us4_env, changes):
+    with pytest.raises(ValueError):
+        acceptance.validate_request({**us4_env, **changes})
+
+
+def test_us4_diagnostic_is_isolated_and_bound_to_authorized_ref(env, us4_env):
+    normalized = acceptance.validate_request(us4_env)
+    assert normalized["mode"] == "browser-diagnostic"
+    assert json.loads(normalized["matrix"]) == ["standard"]
+    assert normalized["native_evidence_transfer"] == "false"
+    with pytest.raises(ValueError, match="authorized repository and ref"):
+        acceptance.validate_request({**env, "INPUT_POSTGRES_DIAGNOSTIC": "wave5-us4"})
+    push_ref = "refs/heads/development"
+    with pytest.raises(ValueError, match="requires manual dispatch"):
+        acceptance.validate_request(
+            {
+                **us4_env,
+                "GITHUB_EVENT_NAME": "push",
+                "GITHUB_REF": push_ref,
+                "GITHUB_WORKFLOW_REF": f"{env['GITHUB_REPOSITORY']}/.github/workflows/foundation.yml@{push_ref}",
+            }
+        )
+
+
+@pytest.mark.parametrize("mode", ["browser-diagnostic", "full"])
+def test_us4_diagnostic_cannot_seal_full_receipt(tmp_path, us4_env, mode):
+    path = tmp_path / acceptance.RECEIPT_FILE
+    with pytest.raises(ValueError):
+        acceptance.seal(
+            path,
+            {
+                **seal_env(us4_env, "ordinary-stack"),
+                "INPUT_POSTGRES_DIAGNOSTIC": "wave5-us4",
+                "CP_FOUNDATION_MODE": mode,
+            },
+        )
+    assert not path.exists()
+
+
+def test_browser_selector_cannot_seal_with_default_full_input(tmp_path, env):
+    path = tmp_path / acceptance.RECEIPT_FILE
+    with pytest.raises(ValueError, match="not a full acceptance lane"):
+        acceptance.seal(
+            path,
+            {**seal_env(env, "ordinary-stack"), "CP_BROWSER_DIAGNOSTIC": "wave5-us4"},
+        )
+    assert not path.exists()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [None, "missing", "wrong-case", "skipped", "failure", "extra", "extra-report"],
+)
+def test_us4_diagnostic_report_requires_exact_case(
+    tmp_path, change, us4_env, monkeypatch, capsys
+):
+    report = tmp_path / "foundation-ci-private" / "foundation-results" / "wave5-us4.xml"
+    report.parent.mkdir(parents=True)
+    context = {
+        **us4_env,
+        "CP_FOUNDATION_MODE": "browser-diagnostic",
+        "CP_FOUNDATION_LANE": "standard",
+        "CP_BROWSER_DIAGNOSTIC": "wave5-us4",
+        "RUNNER_TEMP": str(tmp_path),
+    }
+    monkeypatch.setattr(acceptance, "_assert_checkout_sha", lambda _: None)
+    case = (
+        '<testcase classname="wave5-us4.spec.ts" '
+        'name="intake and individual changes confirm attendance replacement and reschedule evidence"/>'
+    )
+    if change == "wrong-case":
+        case = case.replace("intake and", "other and")
+    elif change in {"skipped", "failure"}:
+        case = case.replace("/>", f"><{change}/></testcase>")
+    elif change == "extra":
+        case += case
+    if change != "missing":
+        report.write_text(
+            '<testsuites><testsuite tests="1" errors="0" failures="0" skipped="0">'
+            + case
+            + "</testsuite></testsuites>",
+            encoding="utf-8",
+        )
+    if change == "extra-report":
+        (report.parent / "unexpected.xml").write_text("unexpected", encoding="utf-8")
+    if change is None:
+        acceptance.main(["verify-us4-diagnostic", str(report)], context)
+        assert capsys.readouterr().out == (
+            "PASS US4 diagnostic exact case identity, 1 passed, zero skips (before scoped cleanup)\n"
+        )
+    else:
+        with pytest.raises(ValueError):
+            acceptance.main(["verify-us4-diagnostic", str(report)], context)
+        assert not capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"CP_FOUNDATION_MODE": "full"},
+        {"CP_FOUNDATION_LANE": "ordinary-stack"},
+        {"CP_BROWSER_DIAGNOSTIC": ""},
+        {"CP_NATIVE_EVIDENCE_TRANSFER": "true"},
+        {"CP_NATIVE_EVIDENCE_PUBLIC_KEY": "unexpected-key"},
+        {"CP_ENV": "production"},
+        {"CP_SYNTHETIC_TEST_PROFILE": "false"},
+        {"CP_CI_PROJECT": "wrong-project"},
+        {"CP_B04_SPIKE": "true"},
+        {"CP_T133_MODE": "true"},
+        {"CP_T133_SHA": "a" * 40},
+        {"CP_POSTGRES_DIAGNOSTIC": "booking-races"},
+        {"CP_COMPAT_DIAGNOSTIC": "compat-us1"},
+        {"CP_FOUNDATION_RECEIPT_PATH": "receipt.json"},
+    ],
+)
+def test_us4_report_cli_denies_mixed_execution(us4_env, changes, tmp_path, capsys):
+    context = {
+        **us4_env,
+        "CP_FOUNDATION_MODE": "browser-diagnostic",
+        "CP_FOUNDATION_LANE": "standard",
+        "CP_BROWSER_DIAGNOSTIC": "wave5-us4",
+        **changes,
+    }
+    with pytest.raises(ValueError, match="requires isolated browser diagnostic"):
+        acceptance.main(
+            ["verify-us4-diagnostic", str(tmp_path / "wave5-us4.xml")], context
+        )
+    assert not capsys.readouterr().out
+
+
 def test_pr_merge_context_is_included_and_checked(tmp_path, env):
     number = 27
     ref = f"refs/pull/{number}/merge"
@@ -385,6 +538,7 @@ def test_lane_schema_provenance_cannot_be_interchanged(tmp_path, env, lane, wron
         ("INPUT_RESULT", "skipped"),
         ("LANES_RESULT", "cancelled"),
         ("NORMALIZED_MODE", "compat-diagnostic"),
+        ("NORMALIZED_MODE", "browser-diagnostic"),
         ("CANDIDATE_SHA", "b" * 40),
         ("COMMON_RUN_ID", "2"),
         ("COMMON_ATTEMPT", "3"),

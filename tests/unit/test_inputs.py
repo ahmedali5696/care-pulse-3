@@ -62,6 +62,34 @@ def _check(checkout, mode="inputs", env=None):
     )
 
 
+@pytest.mark.parametrize(
+    "check,mode,selector",
+    [
+        ("browser-diagnostic", "full", "wave5-us4"),
+        ("browser-diagnostic", "postgres-diagnostic", "wave5-us4"),
+        ("integration", "browser-diagnostic", "wave5-us4"),
+        ("integration-diagnostic", "postgres-diagnostic", "wave5-us4"),
+        ("compat-diagnostic", "compat-diagnostic", "wave5-us4"),
+    ],
+)
+def test_browser_diagnostic_controller_rejects_inconsistent_modes(
+    checkout, check, mode, selector
+):
+    completed = _check(
+        checkout,
+        check,
+        {
+            **os.environ,
+            "CP_FOUNDATION_MODE": mode,
+            "CP_BROWSER_DIAGNOSTIC": selector,
+        },
+    )
+    assert completed.returncode != 0
+    assert "inconsistent browser diagnostic invocation" in (
+        completed.stdout + completed.stderr
+    )
+
+
 @pytest.mark.parametrize("version", ["^15.5.28", "15.5.29"])
 def test_floating_or_unapproved_manifest_is_rejected_before_install(checkout, version):
     manifest = checkout / "apps/web/package.json"

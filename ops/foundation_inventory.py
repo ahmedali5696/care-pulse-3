@@ -331,6 +331,19 @@ def expected_evidence(lane: str) -> dict:
     }
 
 
+def verify_us4_diagnostic(report: Path) -> None:
+    """Require the existing mandatory US4 identity without constructing Full evidence."""
+    name = "wave5-us4"
+    _require(report.name == f"{name}.xml")
+    _require(not any(path.is_symlink() for path in report.parents))
+    _require(report.parent.is_dir())
+    _require({path.name for path in report.parent.iterdir()} == {report.name})
+    _require(
+        _report_digest(report, REPORT_COUNTS["ordinary-stack"][name])
+        == EXPECTED_IDENTITY_DIGESTS[name]
+    )
+
+
 def collect(lane: str, folder: Path) -> dict:
     """Validate the independently specified inventory before reports are destroyed."""
     _require(lane in REPORT_COUNTS)

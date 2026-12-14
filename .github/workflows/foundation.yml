@@ -24,7 +24,7 @@ on:
         type: boolean
         default: false
       postgres_diagnostic:
-        description: Focused PostgreSQL diagnostics (full is required for acceptance)
+        description: Focused diagnostics (full is required for acceptance)
         type: choice
         default: full
         options:
@@ -87,6 +87,7 @@ on:
           - compat-us1
           - compat-us2
           - compat-us3
+          - wave5-us4
 
 # Cancel superseded PR/push checks and duplicate manual runs of the same SHA/mode.
 # Keep manual runs for different commits and spike modes independent.
@@ -237,7 +238,7 @@ jobs:
       CP_NATIVE_EVIDENCE_TRANSFER: ${{ inputs.native_evidence_transfer || false }}
       CP_FOUNDATION_LANE: ${{ matrix.lane }}
       CP_FOUNDATION_MODE: ${{ needs.inputs-and-build.outputs.mode }}
-      CP_FOUNDATION_RECEIPT_PATH: ${{ github.workspace }}/foundation-full-receipt.json
+      CP_FOUNDATION_RECEIPT_PATH: ${{ needs.inputs-and-build.outputs.mode != 'browser-diagnostic' && format('{0}/foundation-full-receipt.json', github.workspace) || '' }}
       COMPOSE_PROJECT_NAME: ${{ matrix.lane == 'standard' && format('carepulse-ci-{0}-{1}', github.run_id, github.run_attempt) || format('carepulse-ci-{0}-{1}{2}', github.run_id, github.run_attempt, fromJSON('{"ordinary-db-core":"1","ordinary-db-clinical":"5","historical":"2","compat":"3","ordinary-stack":"4"}')[matrix.lane]) }}
       CP_CI_PROJECT: ${{ matrix.lane == 'standard' && format('carepulse-ci-{0}-{1}', github.run_id, github.run_attempt) || format('carepulse-ci-{0}-{1}{2}', github.run_id, github.run_attempt, fromJSON('{"ordinary-db-core":"1","ordinary-db-clinical":"5","historical":"2","compat":"3","ordinary-stack":"4"}')[matrix.lane]) }}
     steps:
@@ -254,7 +255,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$CANDIDATE_SHA" = "$GITHUB_SHA"
           case "$CP_FOUNDATION_MODE:$CP_FOUNDATION_LANE" in
-            full:ordinary-db-core|full:ordinary-db-clinical|full:ordinary-stack|full:historical|full:compat|postgres-diagnostic:standard|compat-diagnostic:standard|b04-spike:standard|t133:standard) ;;
+            full:ordinary-db-core|full:ordinary-db-clinical|full:ordinary-stack|full:historical|full:compat|postgres-diagnostic:standard|compat-diagnostic:standard|browser-diagnostic:standard|b04-spike:standard|t133:standard) ;;
             *) echo 'FAIL invalid normalized mode/lane combination'; exit 1 ;;
           esac
           test "$CP_CI_PROJECT" = "$COMPOSE_PROJECT_NAME"
@@ -360,7 +361,7 @@ jobs:
           test "$(dpkg-query -W -f='${Version}' docker-buildx-plugin)" = '0.38.1-1~ubuntu.24.04~noble'
 
       - name: Install pinned Playwright browser on disposable runner
-        if: ${{ matrix.lane == 'ordinary-stack' || (matrix.lane == 'standard' && (needs.inputs-and-build.outputs.mode == 'b04-spike' || needs.inputs-and-build.outputs.mode == 't133')) }}
+        if: ${{ matrix.lane == 'ordinary-stack' || (matrix.lane == 'standard' && (needs.inputs-and-build.outputs.mode == 'b04-spike' || needs.inputs-and-build.outputs.mode == 't133' || needs.inputs-and-build.outputs.mode == 'browser-diagnostic')) }}
         shell: bash
         run: |
           set -euo pipefail
@@ -412,6 +413,17 @@ jobs:
         run: |
           if ($PSVersionTable.PSVersion.ToString() -ne '7.6.7') { exit 1 }
           & pwsh -NoProfile -File ops/check.ps1 compat-diagnostic
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Complete US4 browser diagnostic and scoped cleanup (NOT Full acceptance)
+        if: ${{ matrix.lane == 'standard' && needs.inputs-and-build.outputs.mode == 'browser-diagnostic' }}
+        shell: pwsh
+        env:
+          CP_BROWSER_DIAGNOSTIC: ${{ inputs.postgres_diagnostic }}
+          CP_FOUNDATION_RECEIPT_PATH: ''
+        run: |
+          if ($PSVersionTable.PSVersion.ToString() -ne '7.6.7') { exit 1 }
+          & pwsh -NoProfile -File ops/check.ps1 browser-diagnostic
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload post-cleanup Full Foundation lane receipt
@@ -471,7 +483,7 @@ jobs:
           test "$COMMON_WORKFLOW" = "$GITHUB_WORKFLOW_REF"
           case "$NORMALIZED_MODE" in
             full) ;;
-            postgres-diagnostic|compat-diagnostic|b04-spike|t133)
+            postgres-diagnostic|compat-diagnostic|browser-diagnostic|b04-spike|t133)
               echo "NON_FULL_RESULT mode=$NORMALIZED_MODE sha=$GITHUB_SHA run=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT"
               exit 0 ;;
             *) echo 'FAIL invalid or missing normalized mode'; exit 1 ;;

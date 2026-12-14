@@ -466,9 +466,11 @@ test("intake and individual changes confirm attendance replacement and reschedul
     {
       await gotoIntake(owner, "Paid urgent");
       await selectPatient(owner, patientC);
-      await expect(owner.getByRole("alert")).toBeVisible();
-      await expect(owner.getByRole("alert")).toHaveText("Paid urgent attendance can only be recorded by reception staff. Your session cannot confirm this path.", { exact: true });
-      await expect(owner.getByRole("button", { name: "Confirm attendance", exact: true })).toBeDisabled();
+      const urgentForm = owner.getByRole("form", { name: "Paid urgent", exact: true });
+      const alert = urgentForm.getByRole("alert");
+      await expect(alert).toBeVisible();
+      await expect(alert).toHaveText("Paid urgent attendance can only be recorded by reception staff. Your session cannot confirm this path.");
+      await expect(urgentForm.getByRole("button", { name: "Confirm attendance", exact: true })).toBeDisabled();
 
       await gotoIntake(reception, "Paid urgent");
       await selectPatient(reception, patientC);

@@ -103,6 +103,7 @@ DIAGNOSTICS = {
     "compat-us1",
     "compat-us2",
     "compat-us3",
+    "wave5-us4",
 }
 
 
@@ -247,6 +248,11 @@ def validate_request(env: dict[str, str]) -> dict[str, str]:
         diagnostic != "full" or spike or terminal or terminal_sha or native_evidence
     ):
         raise ValueError("nonstandard Foundation mode requires manual dispatch")
+    if diagnostic == "wave5-us4" and (
+        context["repository"] != "ahmedali5696/care-pulse-3"
+        or context["ref"] != "refs/heads/feature/wave-5-frontend-and-e2e"
+    ):
+        raise ValueError("US4 diagnostic requires the authorized repository and ref")
 
     mode = (
         "b04-spike"
@@ -255,6 +261,8 @@ def validate_request(env: dict[str, str]) -> dict[str, str]:
         if terminal
         else "compat-diagnostic"
         if diagnostic.startswith("compat-")
+        else "browser-diagnostic"
+        if diagnostic == "wave5-us4"
         else "postgres-diagnostic"
         if diagnostic != "full"
         else "full"
@@ -302,6 +310,7 @@ def seal(path: Path, env: dict[str, str]) -> dict:
     if (
         lane not in EXPECTED_COVERAGE
         or env.get("CP_FOUNDATION_MODE") != "full"
+        or env.get("CP_BROWSER_DIAGNOSTIC")
         or validate_request(env)["mode"] != "full"
     ):
         raise ValueError("not a full acceptance lane")
@@ -483,9 +492,46 @@ def main(argv: list[str], env: dict[str, str]) -> None:
                 separators=(",", ":"),
             )
         )
+    elif len(argv) == 2 and argv[0] == "verify-us4-diagnostic":
+        context = github_context(env)
+        if (
+            env.get("CP_FOUNDATION_MODE") != "browser-diagnostic"
+            or env.get("CP_FOUNDATION_LANE") != "standard"
+            or env.get("CP_BROWSER_DIAGNOSTIC") != "wave5-us4"
+            or context["event"] != "workflow_dispatch"
+            or env.get("CP_NATIVE_EVIDENCE_TRANSFER", "false") != "false"
+            or env.get("CP_NATIVE_EVIDENCE_PUBLIC_KEY")
+            or env.get("CP_ENV") != "test"
+            or env.get("CP_SYNTHETIC_TEST_PROFILE") != "true"
+            or env.get("CP_CI_PROJECT")
+            != f"carepulse-ci-{context['run_id']}-{context['attempt']}"
+            or env.get("CP_B04_SPIKE", "false") != "false"
+            or env.get("CP_T133_MODE", "false") != "false"
+            or env.get("CP_T133_SHA")
+            or env.get("CP_POSTGRES_DIAGNOSTIC", "") not in {"", "full"}
+            or env.get("CP_COMPAT_DIAGNOSTIC")
+            or env.get("CP_FOUNDATION_RECEIPT_PATH")
+        ):
+            raise ValueError(
+                "US4 report verification requires isolated browser diagnostic"
+            )
+        validate_request({**env, "INPUT_POSTGRES_DIAGNOSTIC": "wave5-us4"})
+        _assert_checkout_sha(context["sha"])
+        report = Path(argv[1])
+        if not env.get("RUNNER_TEMP") or report != (
+            Path(env["RUNNER_TEMP"])
+            / "foundation-ci-private"
+            / "foundation-results"
+            / "wave5-us4.xml"
+        ):
+            raise ValueError("US4 report requires the private diagnostic report path")
+        inventory.verify_us4_diagnostic(report)
+        print(
+            "PASS US4 diagnostic exact case identity, 1 passed, zero skips (before scoped cleanup)"
+        )
     else:
         raise ValueError(
-            "usage: validate-request | verify-coverage <lane> <folder> | seal <receipt-path> | aggregate <download-root>"
+            "usage: validate-request | verify-coverage <lane> <folder> | verify-us4-diagnostic <report> | seal <receipt-path> | aggregate <download-root>"
         )
 
 
