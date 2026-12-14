@@ -63,7 +63,7 @@ REPORT_COUNTS = {
     },
     "ordinary-stack": {
         "d06": 19,
-        "b06": 61,
+        "b06": 62,
         "b07": 71,
         "b08": 34,
         "b09": 79,
@@ -189,7 +189,7 @@ EXPECTED_IDENTITY_DIGESTS = {
     "w4_files_policy_mismatch": "8ce16f8608656d8c4d021f728d9b8e373d47f782ac1d3a9431fc2b0243e3abd9",
     "w3_reconciliation_bff": "f331363b67f757be4160105d5649e56ff292a0b7128aa450302ee39816319e7c",
     "d06": "67c96d46ec3790d9b4ac545cc5255e9507d0606997e9e4205e501453a493d305",
-    "b06": "da894800383bf61c614d56f9bc094e0addb63a607d16856085790732646fe02f",
+    "b06": "f830913e453be63bde452dccc4d42503bf0efb6b1ec9ae4634999b6c7ec4446a",
     "b07": "601e8005ea67693babd6c717ee794fa7ca1d2be08ec7ccac58c2e1355127388c",
     "b08": "66d4d3872b465c860267c4d1589374bec7c9c9d4139405317e621dc4953177b9",
     "b09": "fba276f9cc88aecd5b3e61f507e7fb2b2f008898b9710b442f0cd071ea7e23c9",
