@@ -267,6 +267,19 @@ async function selectPatient(page: Page, record: Patient) {
   await expect(heading).toBeVisible();
 }
 
+async function chooseFollowupSource(page: Page, sourceId: string, date: string) {
+  await page.getByRole("combobox", { name: "Service type", exact: true }).selectOption("FOLLOW_UP");
+  const [response] = await Promise.all([
+    page.waitForResponse(reply => {
+      const url = new URL(reply.url());
+      return url.pathname === "/api/appointments/" + sourceId && url.searchParams.get("intended_service_date") === date;
+    }),
+    page.getByRole("combobox", { name: "Select completed examination", exact: true }).selectOption(sourceId),
+  ]);
+  expect(response.status()).toBe(200);
+  return response;
+}
+
 async function openSlotIn(scope: Page | import("@playwright/test").Locator) {
   await scope.getByRole("radio", { name: "Open day · no fixed time" }).check();
 }
@@ -402,8 +415,7 @@ test("intake and individual changes confirm attendance replacement and reschedul
       await reception.getByLabel("Cairo service date", { exact: true }).fill(routineDate);
       await selectPatient(reception, patientB);
       await openSlotIn(reception);
-      await reception.getByLabel("Service type", { exact: true }).selectOption("FOLLOW_UP");
-      await reception.getByLabel("Select completed examination", { exact: true }).selectOption(sourceB.appointment.id);
+      await chooseFollowupSource(reception, sourceB.appointment.id, routineDate);
       await expect(reception.getByText("This examination qualifies for the follow-up rate on this date.", { exact: true })).toBeVisible();
       await captureQuote(reception, reception);
       await reception.getByLabel(presenceLabel, { exact: true }).check();
@@ -424,15 +436,16 @@ test("intake and individual changes confirm attendance replacement and reschedul
     }
 
     console.log("US4_PHASE routine-fallback-intake");
+    const fallbackPatient = await patient(owner, "Foxtrot");
+    const sourceF = await completedSource(owner, fallbackPatient);
     {
-      const day8 = dayAfter(completionB, 8);
+      const day8 = dayAfter(sourceF.appointment.service_date, 8);
       await gotoIntake(reception, "Routine walk-in");
       const dateField = reception.getByLabel("Cairo service date", { exact: true });
       await dateField.fill(day8);
-      await selectPatient(reception, patientB);
+      await selectPatient(reception, fallbackPatient);
       await openSlotIn(reception);
-      await reception.getByLabel("Service type", { exact: true }).selectOption("FOLLOW_UP");
-      await reception.getByLabel("Select completed examination", { exact: true }).selectOption(sourceB.appointment.id);
+      await chooseFollowupSource(reception, sourceF.appointment.id, day8);
       await expect(reception.getByText(/does not qualify|is not available on this date/)).toBeVisible();
       await reception.getByLabel("Book a new examination instead", { exact: true }).check();
       await captureQuote(reception, reception);
@@ -567,6 +580,8 @@ test("intake and individual changes confirm attendance replacement and reschedul
       await expect(form.getByText("A waiting routine appointment cannot be moved on the same day from here. Choose another Cairo date.", { exact: true })).toBeVisible();
       await expect(form.getByRole("button", { name: "Confirm move", exact: true })).toBeDisabled();
       const tomorrow = dayAfter(today, 1);
+      const tomorrowBefore = (await request<{ items: Appointment[] }>(reception,
+        "/api/appointments?service_date=" + tomorrow + "&limit=25")).data;
       await form.getByLabel("New Cairo service date", { exact: true }).fill(tomorrow);
       await openSlotIn(form);
       await form.getByLabel("Reason", { exact: true }).fill("Synthetic U-04 move");
@@ -582,7 +597,13 @@ test("intake and individual changes confirm attendance replacement and reschedul
       await expect(reception.getByRole("heading", { name: /Appointment moved to/ })).toBeVisible();
       const moved = await detailOf(reception, waiting.id);
       expect(moved).toMatchObject({ status: "Booked", service_date: tomorrow });
-      expect(moved.number).not.toBe(waiting.number);
+      expect(moved.id).toBe(waiting.id);
+      // The cross-day move allocates the next number from tomorrow's day counter.
+      const expectedNumber = tomorrowBefore.items.reduce((max, item) => Math.max(max, item.number), 0) + 1;
+      expect(moved.number).toBe(expectedNumber);
+      const queueToday = (await request<Queue>(reception,
+        "/api/queue?date=" + today + "&lane=MAIN")).data;
+      expect(queueToday.entries.map(entry => entry.appointment_id)).not.toContain(waiting.id);
       const listed = (await request<{ items: Appointment[] }>(reception,
         "/api/appointments?patient_id=" + checkinPatient.id + "&service_date=" + tomorrow + "&limit=25")).data;
       expect(listed.items.map(item => item.id)).toContain(waiting.id);

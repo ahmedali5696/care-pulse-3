@@ -59,6 +59,7 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
   const moveCommand = useGuardedCommand<RescheduleReceipt>();
   const summary = useRef<HTMLParagraphElement | null>(null);
   const doneHeading = useRef<HTMLHeadingElement>(null);
+  const appointmentScope = useRef<string | null>(null);
   const locked = recovery.locked || cancelCommand.pending || moveCommand.pending ||
     !!cancelCommand.unknown || !!moveCommand.unknown;
   const reasonReady = (value: string) =>
@@ -70,8 +71,14 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
   useEffect(() => { if (done) doneHeading.current?.focus(); }, [done]);
 
   useEffect(() => {
+    // A fresh evidence read for the same appointment preserves the chosen
+    // destination; only crossing to another appointment resets it.
+    const scopeChanged = appointmentScope.current !== appointmentId;
+    appointmentScope.current = appointmentId;
     setDetail(null); setControl(null); setControlInvalid(false); setQueueRevision(null);
-    setFactsError(null); setDestinationDate(null); setSelection(null); setPriceRevision(null);
+    setFactsError(null);
+    if (scopeChanged) setDestinationDate(null);
+    setSelection(null); setPriceRevision(null);
     setPresence(false); setDone(null); setCancelReason(""); setMoveReason("");
     if (!appointmentId || signal.aborted) return;
     const controller = new AbortController();
