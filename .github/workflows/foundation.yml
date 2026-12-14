@@ -87,6 +87,7 @@ on:
           - compat-us1
           - compat-us2
           - compat-us3
+          - wave5-us2
           - wave5-us4
 
 # Cancel superseded PR/push checks and duplicate manual runs of the same SHA/mode.
@@ -415,7 +416,7 @@ jobs:
           & pwsh -NoProfile -File ops/check.ps1 compat-diagnostic
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Complete US4 browser diagnostic and scoped cleanup (NOT Full acceptance)
+      - name: Complete Wave 5 browser diagnostic and scoped cleanup (NOT Full acceptance)
         if: ${{ matrix.lane == 'standard' && needs.inputs-and-build.outputs.mode == 'browser-diagnostic' }}
         shell: pwsh
         env:

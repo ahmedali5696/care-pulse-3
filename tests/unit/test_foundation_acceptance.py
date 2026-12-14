@@ -53,14 +53,14 @@ def seal_env(env, lane):
     }
 
 
-@pytest.fixture
-def us4_env(env):
+@pytest.fixture(params=["wave5-us4", "wave5-us2"])
+def us4_env(env, request):
     ref = "refs/heads/feature/wave-5-frontend-and-e2e"
     return {
         **env,
         "GITHUB_REF": ref,
         "GITHUB_WORKFLOW_REF": f"{env['GITHUB_REPOSITORY']}/.github/workflows/foundation.yml@{ref}",
-        "INPUT_POSTGRES_DIAGNOSTIC": "wave5-us4",
+        "INPUT_POSTGRES_DIAGNOSTIC": request.param,
         "CP_ENV": "test",
         "CP_SYNTHETIC_TEST_PROFILE": "true",
         "CP_CI_PROJECT": "carepulse-ci-123456-2",
@@ -322,7 +322,9 @@ def test_us4_diagnostic_is_isolated_and_bound_to_authorized_ref(env, us4_env):
     assert json.loads(normalized["matrix"]) == ["standard"]
     assert normalized["native_evidence_transfer"] == "false"
     with pytest.raises(ValueError, match="authorized repository and ref"):
-        acceptance.validate_request({**env, "INPUT_POSTGRES_DIAGNOSTIC": "wave5-us4"})
+        acceptance.validate_request(
+            {**env, "INPUT_POSTGRES_DIAGNOSTIC": us4_env["INPUT_POSTGRES_DIAGNOSTIC"]}
+        )
     push_ref = "refs/heads/development"
     with pytest.raises(ValueError, match="requires manual dispatch"):
         acceptance.validate_request(
@@ -343,37 +345,53 @@ def test_us4_diagnostic_cannot_seal_full_receipt(tmp_path, us4_env, mode):
             path,
             {
                 **seal_env(us4_env, "ordinary-stack"),
-                "INPUT_POSTGRES_DIAGNOSTIC": "wave5-us4",
+                "INPUT_POSTGRES_DIAGNOSTIC": us4_env["INPUT_POSTGRES_DIAGNOSTIC"],
                 "CP_FOUNDATION_MODE": mode,
             },
         )
     assert not path.exists()
 
 
-def test_browser_selector_cannot_seal_with_default_full_input(tmp_path, env):
+@pytest.mark.parametrize("selector", ["wave5-us4", "wave5-us2"])
+def test_browser_selector_cannot_seal_with_default_full_input(tmp_path, env, selector):
     path = tmp_path / acceptance.RECEIPT_FILE
     with pytest.raises(ValueError, match="not a full acceptance lane"):
         acceptance.seal(
             path,
-            {**seal_env(env, "ordinary-stack"), "CP_BROWSER_DIAGNOSTIC": "wave5-us4"},
+            {**seal_env(env, "ordinary-stack"), "CP_BROWSER_DIAGNOSTIC": selector},
         )
     assert not path.exists()
 
 
 @pytest.mark.parametrize(
     "change",
-    [None, "missing", "wrong-case", "skipped", "failure", "extra", "extra-report"],
+    [
+        None,
+        "missing",
+        "wrong-case",
+        "wrong-suite",
+        "skipped",
+        "failure",
+        "extra",
+        "extra-report",
+    ],
 )
 def test_us4_diagnostic_report_requires_exact_case(
     tmp_path, change, us4_env, monkeypatch, capsys
 ):
-    report = tmp_path / "foundation-ci-private" / "foundation-results" / "wave5-us4.xml"
+    selector = us4_env["INPUT_POSTGRES_DIAGNOSTIC"]
+    command = (
+        "verify-us4-diagnostic" if selector == "wave5-us4" else "verify-us2-diagnostic"
+    )
+    report = (
+        tmp_path / "foundation-ci-private" / "foundation-results" / f"{selector}.xml"
+    )
     report.parent.mkdir(parents=True)
     context = {
         **us4_env,
         "CP_FOUNDATION_MODE": "browser-diagnostic",
         "CP_FOUNDATION_LANE": "standard",
-        "CP_BROWSER_DIAGNOSTIC": "wave5-us4",
+        "CP_BROWSER_DIAGNOSTIC": selector,
         "RUNNER_TEMP": str(tmp_path),
     }
     monkeypatch.setattr(acceptance, "_assert_checkout_sha", lambda _: None)
@@ -381,8 +399,13 @@ def test_us4_diagnostic_report_requires_exact_case(
         '<testcase classname="wave5-us4.spec.ts" '
         'name="intake and individual changes confirm attendance replacement and reschedule evidence"/>'
     )
+    if (selector == "wave5-us2") != (change == "wrong-suite"):
+        case = (
+            '<testcase classname="wave5-us2.spec.ts" '
+            'name="family registry preserves distinct identity, revision intent and role-safe lifecycle history"/>'
+        )
     if change == "wrong-case":
-        case = case.replace("intake and", "other and")
+        case = case.replace(' name="', ' name="different-', 1)
     elif change in {"skipped", "failure"}:
         case = case.replace("/>", f"><{change}/></testcase>")
     elif change == "extra":
@@ -397,13 +420,13 @@ def test_us4_diagnostic_report_requires_exact_case(
     if change == "extra-report":
         (report.parent / "unexpected.xml").write_text("unexpected", encoding="utf-8")
     if change is None:
-        acceptance.main(["verify-us4-diagnostic", str(report)], context)
+        acceptance.main([command, str(report)], context)
         assert capsys.readouterr().out == (
-            "PASS US4 diagnostic exact case identity, 1 passed, zero skips (before scoped cleanup)\n"
+            f"PASS {selector[-3:].upper()} diagnostic exact case identity, 1 passed, zero skips (before scoped cleanup)\n"
         )
     else:
         with pytest.raises(ValueError):
-            acceptance.main(["verify-us4-diagnostic", str(report)], context)
+            acceptance.main([command, str(report)], context)
         assert not capsys.readouterr().out
 
 
@@ -427,18 +450,67 @@ def test_us4_diagnostic_report_requires_exact_case(
     ],
 )
 def test_us4_report_cli_denies_mixed_execution(us4_env, changes, tmp_path, capsys):
+    selector = us4_env["INPUT_POSTGRES_DIAGNOSTIC"]
+    command = (
+        "verify-us4-diagnostic" if selector == "wave5-us4" else "verify-us2-diagnostic"
+    )
     context = {
         **us4_env,
         "CP_FOUNDATION_MODE": "browser-diagnostic",
         "CP_FOUNDATION_LANE": "standard",
-        "CP_BROWSER_DIAGNOSTIC": "wave5-us4",
+        "CP_BROWSER_DIAGNOSTIC": selector,
         **changes,
     }
     with pytest.raises(ValueError, match="requires isolated browser diagnostic"):
-        acceptance.main(
-            ["verify-us4-diagnostic", str(tmp_path / "wave5-us4.xml")], context
-        )
+        acceptance.main([command, str(tmp_path / f"{selector}.xml")], context)
     assert not capsys.readouterr().out
+
+
+def test_browser_report_cli_denies_cross_selector_and_report(
+    us4_env, tmp_path, monkeypatch, capsys
+):
+    selector = us4_env["INPUT_POSTGRES_DIAGNOSTIC"]
+    other = "wave5-us4" if selector == "wave5-us2" else "wave5-us2"
+    command = f"verify-{selector[-3:]}-diagnostic"
+    private = tmp_path / "foundation-ci-private" / "foundation-results"
+    context = {
+        **us4_env,
+        "CP_FOUNDATION_MODE": "browser-diagnostic",
+        "CP_FOUNDATION_LANE": "standard",
+        "CP_BROWSER_DIAGNOSTIC": selector,
+        "RUNNER_TEMP": str(tmp_path),
+    }
+    monkeypatch.setattr(acceptance, "_assert_checkout_sha", lambda _: None)
+    with pytest.raises(ValueError, match="requires isolated browser diagnostic"):
+        acceptance.main(
+            [command, str(private / f"{selector}.xml")],
+            {**context, "CP_BROWSER_DIAGNOSTIC": other},
+        )
+    with pytest.raises(ValueError, match="requires the private diagnostic report path"):
+        acceptance.main([command, str(private / f"{other}.xml")], context)
+    assert not capsys.readouterr().out
+
+
+def test_us2_pagination_projection_only_emits_fixed_markers():
+    lines = [
+        "US2_PAGINATION en request-count=1",
+        "\x1b[32mUS2_PAGINATION ar gate-released=true\x1b[0m",
+        "US2_PAGINATION ar first-response-readable=false",
+        "US2_PAGINATION en cursor=private-value",
+        "US2_PAGINATION fr request-count=1",
+        "US2_PAGINATION en request-count=-1",
+        "US2_PAGINATION en request-count=true",
+        "US2_PAGINATION en gate-released=1",
+        "US2_PAGINATION en cursor-present=0",
+        "US2_PAGINATION en cursor-present=true trailing private-value",
+        "US2_PAGINATION en request-count=999999999999999999999999999",
+        "Error: private-value",
+    ]
+    assert list(acceptance.us2_pagination_markers(lines)) == [
+        "US2_PAGINATION en request-count=1",
+        "US2_PAGINATION ar gate-released=true",
+        "US2_PAGINATION ar first-response-readable=false",
+    ]
 
 
 def test_pr_merge_context_is_included_and_checked(tmp_path, env):

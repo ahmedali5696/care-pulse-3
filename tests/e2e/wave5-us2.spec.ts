@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Request as PlaywrightRequest, type Response as PlaywrightResponse } from "@playwright/test";
 import type { ReadPatient } from "../../apps/web/components/patients/patient-model";
 import { holdMutationDispatch, persistedHistoryReturn } from "./session-continuity";
 import { captureNativeMatrix } from "./native-evidence";
@@ -621,45 +621,122 @@ async function registryPaginationProof(page: Page) {
     expect(Math.max(...bounds.map(box => box.height)) - Math.min(...bounds.map(box => box.height))).toBeLessThanOrEqual(1);
     await page.getByLabel(labels.searchName, { exact: true }).fill(name);
     const pageRead = (url: URL) => url.pathname === "/api/patients" && url.searchParams.get("name") === name;
-    await page.route(pageRead, route => route.abort(), { times: 1 });
-    await page.getByRole("button", { name: labels.search, exact: true }).click();
-    await expect(status).toHaveText(labels.unavailable);
-    const retry = region.getByRole("button", { name: labels.retry, exact: true });
-    await retry.focus();
-    await page.keyboard.press("Enter");
-    await expect(region.getByRole("heading", { name: labels.results, exact: true })).toBeFocused();
-    await expect(rows).toHaveCount(25);
-    await expect(status).toContainText(labels.choosePatient);
-    await expect(status).toContainText(pageCount(25));
-    const first = await rows.getByRole("link").evaluateAll(links => links.map(link => link.getAttribute("href")));
-    await expect(previous).toBeDisabled();
-    await previous.focus();
-    await page.keyboard.press("Tab");
-    await expect(next).toBeFocused();
-    let release!: () => void;
+    const paginationRead = (request: PlaywrightRequest) => {
+      const url = new URL(request.url());
+      return request.method() === "GET" && url.origin === origin && pageRead(url);
+    };
+    let abortHandlerCount = 0;
+    let handlerCount = 0;
+    let routeRegistered = false;
+    let gateReleased = false;
+    let gateEnteredBeforeRelease = false;
+    let responseBeforeRelease = false;
+    const cursorRequests: PlaywrightRequest[] = [];
+    const firstResponses: PlaywrightResponse[] = [];
+    const cursorResponses: PlaywrightResponse[] = [];
+    const finishedReads = new Set<PlaywrightRequest>();
+    let handledRequest: PlaywrightRequest | null = null;
+    const observeRequest = (request: PlaywrightRequest) => {
+      if (paginationRead(request) && new URL(request.url()).searchParams.has("cursor")) cursorRequests.push(request);
+    };
+    const observeResponse = (response: PlaywrightResponse) => {
+      if (!paginationRead(response.request())) return;
+      if (new URL(response.url()).searchParams.has("cursor")) {
+        cursorResponses.push(response);
+        if (!gateReleased) responseBeforeRelease = true;
+      } else firstResponses.push(response);
+    };
+    const observeFinished = (request: PlaywrightRequest) => {
+      if (paginationRead(request)) finishedReads.add(request);
+    };
+    page.on("request", observeRequest);
+    page.on("response", observeResponse);
+    page.on("requestfinished", observeFinished);
     let requestedCursor: string | null = null;
-    const loadingGate = new Promise<void>(resolve => { release = resolve; });
-    await page.route(url => pageRead(url) && url.searchParams.has("cursor"), async route => {
-      requestedCursor = new URL(route.request().url()).searchParams.get("cursor");
-      await loadingGate;
-      await route.continue();
-    }, { times: 1 });
+    let first: (string | null)[] = [];
+    let selectedHref: string | null = null;
     try {
+      await page.route(pageRead, route => {
+        abortHandlerCount++;
+        return route.abort();
+      }, { times: 1 });
+      await page.getByRole("button", { name: labels.search, exact: true }).click();
+      await expect(status).toHaveText(labels.unavailable);
+      const retry = region.getByRole("button", { name: labels.retry, exact: true });
+      await retry.focus();
       await page.keyboard.press("Enter");
-      await expect(status).toHaveText(labels.loading);
+      await expect(region.getByRole("heading", { name: labels.results, exact: true })).toBeFocused();
+      await expect(rows).toHaveCount(25);
+      await expect(status).toContainText(labels.choosePatient);
+      await expect(status).toContainText(pageCount(25));
+      first = await rows.getByRole("link").evaluateAll(links => links.map(link => link.getAttribute("href")));
+      await expect(previous).toBeDisabled();
+      await previous.focus();
+      await page.keyboard.press("Tab");
+      await expect(next).toBeFocused();
+      let release!: () => void;
+      const loadingGate = new Promise<void>(resolve => { release = resolve; });
+      await page.route(url => pageRead(url) && url.searchParams.has("cursor"), async route => {
+        handlerCount++;
+        gateEnteredBeforeRelease = !gateReleased;
+        handledRequest = route.request();
+        requestedCursor = new URL(route.request().url()).searchParams.get("cursor");
+        await loadingGate;
+        await route.continue();
+      }, { times: 1 });
+      routeRegistered = true;
+      try {
+        await page.keyboard.press("Enter");
+        await expect(status).toHaveText(labels.loading);
+        await expect(next).toBeFocused();
+        await expect(next).toBeDisabled();
+      } finally { gateReleased = true; release(); }
+      await expect(rows).toHaveCount(1);
+      await expect(status).toContainText(pageCount(1));
       await expect(next).toBeFocused();
       await expect(next).toBeDisabled();
-    } finally { release(); }
-    await expect(rows).toHaveCount(1);
-    await expect(status).toContainText(pageCount(1));
-    await expect(next).toBeFocused();
-    await expect(next).toBeDisabled();
-    expect(first).not.toContain(await rows.getByRole("link").getAttribute("href"));
-    await page.keyboard.press("Tab");
-    await expect(rows.getByRole("link")).toBeFocused();
-    const selectedHref = await rows.getByRole("link").getAttribute("href");
-    expect(selectedHref).toBeTruthy();
-    expect(requestedCursor).toBeTruthy();
+      expect(first).not.toContain(await rows.getByRole("link").getAttribute("href"));
+      await page.keyboard.press("Tab");
+      await expect(rows.getByRole("link")).toBeFocused();
+      selectedHref = await rows.getByRole("link").getAttribute("href");
+      expect(selectedHref).toBeTruthy();
+      expect(requestedCursor).toBeTruthy();
+    } finally {
+      page.off("request", observeRequest);
+      page.off("response", observeResponse);
+      page.off("requestfinished", observeFinished);
+      const observedCursor = cursorRequests.length === 1 ? new URL(cursorRequests[0].url()).searchParams.get("cursor") : null;
+      // Project only completed responses, including on an assertion failure.
+      const readCompletedPage = async (responses: PlaywrightResponse[]) => {
+        if (responses.length !== 1 || !finishedReads.has(responses[0].request())) return null;
+        try {
+          const body = (await responses[0].json()).data;
+          return Array.isArray(body?.items) && (body.next_cursor === null || typeof body.next_cursor === "string") ? body : null;
+        } catch { return null; }
+      };
+      const firstPage = await readCompletedPage(firstResponses);
+      const secondPage = await readCompletedPage(cursorResponses);
+      const observations = {
+        "abort-handler-count": abortHandlerCount,
+        "first-response-count": firstResponses.length,
+        "first-response-readable": firstPage !== null,
+        "route-registered": routeRegistered,
+        "request-count": cursorRequests.length,
+        "handler-count": handlerCount,
+        "cursor-present": Boolean(observedCursor),
+        "cursor-matches-first-response": Boolean(observedCursor) && observedCursor === firstPage?.next_cursor,
+        "handler-cursor-matches-request": Boolean(requestedCursor) && requestedCursor === observedCursor && handledRequest === cursorRequests[0],
+        "gate-released": gateReleased,
+        "gate-entered-before-release": gateEnteredBeforeRelease,
+        "response-before-release": responseBeforeRelease,
+        "response-count": cursorResponses.length,
+        "response-ok": cursorResponses.length === 1 && cursorResponses[0].status() === 200,
+        "response-item-count": secondPage?.items.length ?? 0,
+        "response-terminal": secondPage?.next_cursor === null,
+        "response-readable": secondPage !== null,
+      };
+      for (const [label, observation] of Object.entries(observations)) console.log(`US2_PAGINATION ${locale} ${label}=${observation}`);
+    }
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(origin + selectedHref);
     const detail = patientMessages(locale).patientDetail;

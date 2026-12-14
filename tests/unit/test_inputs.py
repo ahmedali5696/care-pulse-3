@@ -64,15 +64,16 @@ def _check(checkout, mode="inputs", env=None, stdin=None):
 
 
 @pytest.mark.parametrize(
-    "check,mode,selector",
+    "check,mode",
     [
-        ("browser-diagnostic", "full", "wave5-us4"),
-        ("browser-diagnostic", "postgres-diagnostic", "wave5-us4"),
-        ("integration", "browser-diagnostic", "wave5-us4"),
-        ("integration-diagnostic", "postgres-diagnostic", "wave5-us4"),
-        ("compat-diagnostic", "compat-diagnostic", "wave5-us4"),
+        ("browser-diagnostic", "full"),
+        ("browser-diagnostic", "postgres-diagnostic"),
+        ("integration", "browser-diagnostic"),
+        ("integration-diagnostic", "postgres-diagnostic"),
+        ("compat-diagnostic", "compat-diagnostic"),
     ],
 )
+@pytest.mark.parametrize("selector", ["wave5-us4", "wave5-us2"])
 def test_browser_diagnostic_controller_rejects_inconsistent_modes(
     checkout, check, mode, selector
 ):

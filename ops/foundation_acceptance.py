@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from ops import foundation_inventory as inventory
@@ -103,8 +104,46 @@ DIAGNOSTICS = {
     "compat-us1",
     "compat-us2",
     "compat-us3",
+    "wave5-us2",
     "wave5-us4",
 }
+BROWSER_DIAGNOSTICS = {
+    "verify-us2-diagnostic": "wave5-us2",
+    "verify-us4-diagnostic": "wave5-us4",
+}
+US2_PAGINATION_LABELS = {
+    "abort-handler-count",
+    "first-response-count",
+    "first-response-readable",
+    "route-registered",
+    "request-count",
+    "handler-count",
+    "cursor-present",
+    "cursor-matches-first-response",
+    "handler-cursor-matches-request",
+    "gate-entered-before-release",
+    "gate-released",
+    "response-before-release",
+    "response-count",
+    "response-ok",
+    "response-item-count",
+    "response-terminal",
+    "response-readable",
+}
+
+
+def us2_pagination_markers(lines: Iterable[str]) -> Iterator[str]:
+    for raw in lines:
+        line = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw).strip()
+        marker = re.fullmatch(
+            r"US2_PAGINATION (en|ar) ([a-z-]+)=(true|false|[0-9]{1,10})", line
+        )
+        if (
+            marker
+            and marker[2] in US2_PAGINATION_LABELS
+            and marker[2].endswith("-count") == marker[3].isdigit()
+        ):
+            yield f"US2_PAGINATION {marker[1]} {marker[2]}={marker[3]}"
 
 
 def _require(env: dict[str, str], key: str, pattern: str) -> str:
@@ -248,11 +287,13 @@ def validate_request(env: dict[str, str]) -> dict[str, str]:
         diagnostic != "full" or spike or terminal or terminal_sha or native_evidence
     ):
         raise ValueError("nonstandard Foundation mode requires manual dispatch")
-    if diagnostic == "wave5-us4" and (
+    if diagnostic in BROWSER_DIAGNOSTICS.values() and (
         context["repository"] != "ahmedali5696/care-pulse-3"
         or context["ref"] != "refs/heads/feature/wave-5-frontend-and-e2e"
     ):
-        raise ValueError("US4 diagnostic requires the authorized repository and ref")
+        raise ValueError(
+            "browser diagnostic requires the authorized repository and ref"
+        )
 
     mode = (
         "b04-spike"
@@ -262,7 +303,7 @@ def validate_request(env: dict[str, str]) -> dict[str, str]:
         else "compat-diagnostic"
         if diagnostic.startswith("compat-")
         else "browser-diagnostic"
-        if diagnostic == "wave5-us4"
+        if diagnostic in BROWSER_DIAGNOSTICS.values()
         else "postgres-diagnostic"
         if diagnostic != "full"
         else "full"
@@ -492,12 +533,14 @@ def main(argv: list[str], env: dict[str, str]) -> None:
                 separators=(",", ":"),
             )
         )
-    elif len(argv) == 2 and argv[0] == "verify-us4-diagnostic":
+    elif len(argv) == 2 and argv[0] in BROWSER_DIAGNOSTICS:
+        selector = BROWSER_DIAGNOSTICS[argv[0]]
+        story = selector[-3:].upper()
         context = github_context(env)
         if (
             env.get("CP_FOUNDATION_MODE") != "browser-diagnostic"
             or env.get("CP_FOUNDATION_LANE") != "standard"
-            or env.get("CP_BROWSER_DIAGNOSTIC") != "wave5-us4"
+            or env.get("CP_BROWSER_DIAGNOSTIC") != selector
             or context["event"] != "workflow_dispatch"
             or env.get("CP_NATIVE_EVIDENCE_TRANSFER", "false") != "false"
             or env.get("CP_NATIVE_EVIDENCE_PUBLIC_KEY")
@@ -513,25 +556,27 @@ def main(argv: list[str], env: dict[str, str]) -> None:
             or env.get("CP_FOUNDATION_RECEIPT_PATH")
         ):
             raise ValueError(
-                "US4 report verification requires isolated browser diagnostic"
+                f"{story} report verification requires isolated browser diagnostic"
             )
-        validate_request({**env, "INPUT_POSTGRES_DIAGNOSTIC": "wave5-us4"})
+        validate_request({**env, "INPUT_POSTGRES_DIAGNOSTIC": selector})
         _assert_checkout_sha(context["sha"])
         report = Path(argv[1])
         if not env.get("RUNNER_TEMP") or report != (
             Path(env["RUNNER_TEMP"])
             / "foundation-ci-private"
             / "foundation-results"
-            / "wave5-us4.xml"
+            / f"{selector}.xml"
         ):
-            raise ValueError("US4 report requires the private diagnostic report path")
-        inventory.verify_us4_diagnostic(report)
+            raise ValueError(
+                f"{story} report requires the private diagnostic report path"
+            )
+        inventory.verify_browser_diagnostic(report, selector)
         print(
-            "PASS US4 diagnostic exact case identity, 1 passed, zero skips (before scoped cleanup)"
+            f"PASS {story} diagnostic exact case identity, 1 passed, zero skips (before scoped cleanup)"
         )
     else:
         raise ValueError(
-            "usage: validate-request | verify-coverage <lane> <folder> | verify-us4-diagnostic <report> | seal <receipt-path> | aggregate <download-root>"
+            "usage: validate-request | verify-coverage <lane> <folder> | verify-us2-diagnostic <report> | verify-us4-diagnostic <report> | seal <receipt-path> | aggregate <download-root>"
         )
 
 

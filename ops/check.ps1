@@ -135,7 +135,7 @@ images = re.findall(r'^\s*(?:FROM|image:)\s+(\S+)', Path('compose.yaml').read_te
 require(images == ['postgres:17.11-bookworm@sha256:858bb5e98eed02eb8cafbcdc007f9a65d1b613972028944a8ec2133ccaf80d27','axllent/mailpit:v1.31.6@sha256:23fe39e81bde596a918000b3135c0f85dc8bb4c9ea6be274b051143f3e300387','clamav/clamav:1.5.4-debian13-slim@sha256:d7ede3cefeaf3b8a72ebcdee849d13f504bbca3f3b3cfade5bc7b6ee06a4f62c'], 'compose.yaml approved image references')
 # Fingerprint whole files so added commands cannot evade line-prefix checks.
 approved_bootstrap_files = {
-    '.github/workflows/foundation.yml': 'cd7a354fb3d5f5afdca8f35b09b1ebf334f27e4af0188bb69e9005d808915fc5',
+    '.github/workflows/foundation.yml': '32eec5e7754c4695a02b64f9324c79eedc62fbee8f01faacf0a9a14dbdea023b',
     '.github/workflows/fast-feedback.yml': 'f1b2a9e798fc7e0d5477a61c852e6ee295d00d4bd685cb7f8f52ca802ba972e6',
     'compose.yaml': '3e2ec9c60cb7cb57d54f6364d870b6d8b19911a78727c79fe36aa838dd66c79c',
     'compose.compat.yaml': 'b5db3597e5b57d9cde63858cd66960950a37eca35b546619ee7e5fc962d8ddf2',
@@ -365,8 +365,14 @@ print('PASS approved signed Owner, Receptionist and recovery routes')
             foreach ($suite in @('tests/integration/test_provisioning.py', 'tests/integration/test_staff.py', 'tests/integration/test_recovery.py', 'tests/integration/test_identity_races.py', 'tests/e2e/owner-invite.spec.ts', 'tests/e2e/extract_mailpit_invitation.py', 'apps/web/mail/delivery-material.test.ts', 'tests/unit/test_delivery_material.py', 'apps/web/auth/postgres-adapter.integration.test.ts')) {
                 if (-not (Test-Path -LiteralPath $suite -PathType Leaf)) { throw "Missing required B-03 verification: $suite" }
             }
-            if ($Check -eq 'browser-diagnostic' -and -not (Test-Path -LiteralPath 'tests/e2e/wave5-us4.spec.ts' -PathType Leaf)) {
-                throw 'Missing required Wave 5 US4 verification'
+            if ($Check -eq 'browser-diagnostic' -and
+                ($env:CP_BROWSER_DIAGNOSTIC -cnotin @('wave5-us2', 'wave5-us4') -or
+                -not (Test-Path -LiteralPath "tests/e2e/$($env:CP_BROWSER_DIAGNOSTIC).spec.ts" -PathType Leaf))) {
+                throw 'Missing or invalid required Wave 5 browser verification'
+            }
+            if ($Check -eq 'browser-diagnostic' -and $env:CP_BROWSER_DIAGNOSTIC -ceq 'wave5-us2' -and
+                -not (Test-Path -LiteralPath 'tests/e2e/wave5-us1-fixture.py' -PathType Leaf)) {
+                throw 'Missing required U-02 source-isolation fixture'
             }
             if ($env:CP_FOUNDATION_LANE -eq 'ordinary-stack') {
                 foreach ($suite in @('tests/e2e/wave5-us1.spec.ts', 'tests/e2e/wave5-us1-fixture.py', 'tests/e2e/wave5-us2.spec.ts', 'tests/e2e/wave5-us3.spec.ts', 'tests/e2e/wave5-us4.spec.ts')) {
@@ -495,7 +501,7 @@ elif [[ "$foundation_lane" != standard ]]; then
 fi
 if [ "$1" = browser-diagnostic ]; then
   if [[ "${CP_FOUNDATION_MODE:-}" != browser-diagnostic || "${CP_FOUNDATION_LANE:-}" != standard ||
-        "${CP_BROWSER_DIAGNOSTIC:-}" != wave5-us4 || "${CP_POSTGRES_DIAGNOSTIC:-full}" != full ||
+        ! "${CP_BROWSER_DIAGNOSTIC:-}" =~ ^wave5-us[24]$ || "${CP_POSTGRES_DIAGNOSTIC:-full}" != full ||
         -n "${CP_COMPAT_DIAGNOSTIC:-}" || -n "${CP_FOUNDATION_RECEIPT_PATH:-}" ||
         "${CP_B04_SPIKE:-false}" != false || "${CP_T133_MODE:-false}" != false || -n "${CP_T133_SHA:-}" ||
         "${CP_NATIVE_EVIDENCE_TRANSFER:-false}" != false || -n "${CP_NATIVE_EVIDENCE_PUBLIC_KEY:-}" ||
@@ -505,10 +511,13 @@ if [ "$1" = browser-diagnostic ]; then
         ! "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ || "$(git rev-parse HEAD)" != "$GITHUB_SHA" ||
         "$CP_CI_PROJECT" != "carepulse-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" ||
         "$(realpath "$(git rev-parse --show-toplevel)")" != "$(realpath "$GITHUB_WORKSPACE")" ]]; then
-    echo 'FAIL unauthorized US4 browser diagnostic invocation'; exit 1
+    echo 'FAIL unauthorized Wave 5 browser diagnostic invocation'; exit 1
   fi
   foundation_browser=true
-  printf 'US4 browser diagnostic only (SHA %s, project %s)\n' "$GITHUB_SHA" "$CP_CI_PROJECT"
+  browser_suite="$CP_BROWSER_DIAGNOSTIC"
+  browser_story="${browser_suite##*-}"
+  browser_label="${browser_story^^}"
+  printf '%s browser diagnostic only (SHA %s, project %s)\n' "$browser_label" "$GITHUB_SHA" "$CP_CI_PROJECT"
 elif [[ "${CP_FOUNDATION_MODE:-}" = browser-diagnostic || -n "${CP_BROWSER_DIAGNOSTIC:-}" ]]; then
   echo 'FAIL inconsistent browser diagnostic invocation'; exit 1
 fi
@@ -596,29 +605,29 @@ restore_browser_setup_output() {
   exec 1>&3 2>&4 3>&- 4>&-
   browser_setup_capture=false
 }
-scan_us4_diagnostic_files() {
+scan_browser_diagnostic_files() {
   local path scan_status
   local -a scan_paths=()
   if ! [[ -s "$private/canaries" ]] || ! awk 'length($0) != 64 || $0 !~ /^[0-9a-f]+$/ || seen[$0]++ { invalid=1 } END { if (NR != 15 || invalid) exit 1 }' "$private/canaries"; then
-    echo 'FAIL US4 diagnostic canaries unavailable'; return 1
+    echo "FAIL $browser_label diagnostic canaries unavailable"; return 1
   fi
-  for path in "$private"/*.log "$private/runtime-logs" "$private/foundation-results" "$private/us4-playwright-output" "$private/wave5-us4-operator-id" "$private/wave5-us4-clinic.json" "$private/wave5-us4-invite-link" "$private/compose.json"; do
+  for path in "$private"/*.log "$private/runtime-logs" "$private/foundation-results" "$private/$browser_story-playwright-output" "$private/$browser_suite-operator-id" "$private/$browser_suite-clinic.json" "$private/$browser_suite-invite-link" "$private/compose.json" "$private"/native-*; do
     if [[ -f "$path" || -d "$path" ]]; then scan_paths+=("$path"); fi
   done
-  if [ "${#scan_paths[@]}" -eq 0 ]; then echo 'FAIL US4 diagnostic scan inputs unavailable'; return 1; fi
+  if [ "${#scan_paths[@]}" -eq 0 ]; then echo "FAIL $browser_label diagnostic scan inputs unavailable"; return 1; fi
   if timeout -k 5s 20s grep -arF -f "$private/canaries" "${scan_paths[@]}" > /dev/null 2>&1; then
-    echo 'FAIL synthetic key in US4 diagnostic reports/output'; return 1
+    echo "FAIL synthetic key in $browser_label diagnostic reports/output"; return 1
   else
-    scan_status=$?; if [ "$scan_status" -ne 1 ]; then echo 'FAIL US4 diagnostic report/output scan error'; return 1; fi
+    scan_status=$?; if [ "$scan_status" -ne 1 ]; then echo "FAIL $browser_label diagnostic report/output scan error"; return 1; fi
   fi
 }
-scan_us4_setup_failure() {
+scan_browser_setup_failure() {
   local scan_failed=0
   if ! timeout -k 5s 15s docker compose logs --no-color web api worker > "$private/runtime-logs" 2>&1; then
-    echo 'FAIL US4 setup runtime-log collection'; scan_failed=1
+    echo "FAIL $browser_label setup runtime-log collection"; scan_failed=1
   fi
-  if ! scan_us4_diagnostic_files; then scan_failed=1; fi
-  if [ "$scan_failed" -eq 0 ]; then echo 'PASS US4 setup-failure canary scan of available files'; fi
+  if ! scan_browser_diagnostic_files; then scan_failed=1; fi
+  if [ "$scan_failed" -eq 0 ]; then echo "PASS $browser_label setup-failure canary scan of available files"; fi
   return "$scan_failed"
 }
 cleanup() {
@@ -628,7 +637,7 @@ cleanup() {
   if [ "$browser_setup_capture" = true ]; then
     restore_browser_setup_output
     setup_failed=true
-    printf 'FAIL US4 setup phase=%s exit=%s\n' "$browser_setup_phase" "$code"
+    printf 'FAIL %s setup phase=%s exit=%s\n' "$browser_label" "$browser_setup_phase" "$code"
   fi
   if [ "$foundation_browser" = true ]; then exec 2>/dev/null; fi
   if [[ -n "${host_pid:-}" ]]; then
@@ -644,7 +653,7 @@ cleanup() {
     host_pid=''
   fi
   if [[ "$COMPOSE_PROJECT_NAME" =~ ^carepulse-ci-[0-9]+-[0-9]+$ && "$COMPOSE_PROJECT_NAME" = "$CP_CI_PROJECT" && "$private" = "$RUNNER_TEMP/foundation-ci-private" && -d "$private" && -O "$private" && ! -L "$private" ]]; then
-    if [ "$setup_failed" = true ]; then scan_us4_setup_failure || echo 'FAIL US4 setup-failure scan incomplete'; fi
+    if [ "$setup_failed" = true ]; then scan_browser_setup_failure || echo "FAIL $browser_label setup-failure scan incomplete"; fi
     if [ "$foundation_browser" = true ]; then
       if ! docker compose --profile mail --profile scan --profile test --profile sender --profile operator down --remove-orphans --volumes > /dev/null 2>&1; then
         echo 'FAIL scoped Compose cleanup'; cleanup_failed=1
@@ -671,10 +680,10 @@ cleanup() {
       done
     fi
     if [ "$cleanup_failed" = 1 ]; then
-      if [ "$foundation_browser" = true ]; then echo 'FAIL US4 scoped cleanup verification'; fi
+      if [ "$foundation_browser" = true ]; then echo "FAIL $browser_label scoped cleanup verification"; fi
       if [ "$foundation_browser" = false ] || [ "$code" -eq 0 ]; then code=1; fi
     elif [ "$setup_failed" = true ]; then
-      echo 'PASS US4 setup-failure scoped cleanup'
+      echo "PASS $browser_label setup-failure scoped cleanup"
     elif [ -n "$focused_target" ] || [ "${CP_B04_SPIKE:-false}" = true ]; then
       echo 'PASS scoped PostgreSQL volume and synthetic secret cleanup'
     fi
@@ -684,9 +693,9 @@ cleanup() {
   fi
   if [ "$code" -eq 0 ] && [ "$foundation_browser" = true ]; then
     if [[ "$browser_verified" != true || -e "$private" ]]; then
-      echo 'FAIL incomplete US4 diagnostic evidence or private cleanup'; code=1
+      echo "FAIL incomplete $browser_label diagnostic evidence or private cleanup"; code=1
     else
-      echo 'PASS US4 browser diagnostic, zero skips and verified scoped cleanup (non-Full)'
+      echo "PASS $browser_label browser diagnostic, zero skips and verified scoped cleanup (non-Full)"
     fi
   fi
   if [ "$code" -eq 0 ] && [ "$foundation_full" = true ]; then
@@ -716,7 +725,7 @@ trap cleanup EXIT
 if [ "$foundation_browser" = true ]; then
   exec 3>&1 4>&2
   browser_setup_capture=true
-  exec > "$private/us4-setup.log" 2>&1
+  exec > "$private/$browser_story-setup.log" 2>&1
 fi
 write_canaries() {
   cat "$CP_DB_PASSWORD_FILE" "$CP_RUNTIME_DB_PASSWORD_FILE" "$CP_API_DB_PASSWORD_SOURCE_FILE" "$CP_WEB_DB_PASSWORD_SOURCE_FILE" "$CP_WORKER_DB_PASSWORD_SOURCE_FILE" "$CP_GATE_DB_PASSWORD_SOURCE_FILE" "$CP_DB_IDENTITY_KEY_SOURCE_FILE" "$CP_AUTH_DB_PASSWORD_SOURCE_FILE" "$CP_SERVICE_KEY_SOURCE_FILE" "$CP_AUTH_SECRET_SOURCE_FILE" \
@@ -1395,63 +1404,69 @@ if grep -Eq '[0-9]+ skipped|no tests ran' "$private/b05-backend.log"; then
   echo 'FAIL mandatory B-05 backend evidence skipped'; exit 1
 fi
 fi
-run_wave5_us4() {
-  # Independent U-04 clinic for intake and individual-change proof. The
-  # synthetic operator authenticates at most 4 times per 10-minute window
-  # (0008 bound), already spent by B-03/U-01/U-02/U-03 creates in this lane,
-  # and credential digests are unique per identity, so U-04 uses its own
-  # disposable operator identity with a distinct derived synthetic credential.
+run_wave5_browser() {
+  local suite=wave5-us4 story=us4 unit=04
+  if [ "$foundation_browser" = true ]; then
+    suite="$browser_suite"
+    story="$browser_story"
+    unit="0${story#us}"
+  fi
+  # The four synthetic operator authentications per 10-minute window (0008)
+  # are already spent by B-03/U-01/U-02/U-03 in Full. Use a separate identity
+  # for U-04 and the isolated browser diagnostic.
   browser_setup_phase=operator-identity
-  wave5_us4_credential="$(cat "$CP_OPERATOR_CREDENTIAL_SOURCE_FILE")"
-  printf %s "${wave5_us4_credential}-wave5-u04" > "$private/wave5-us4-operator-secret"
-  chmod 644 "$private/wave5-us4-operator-secret"
-  unset wave5_us4_credential
+  local browser_credential selected_operator_id selected_clinic_id
+  browser_credential="$(cat "$CP_OPERATOR_CREDENTIAL_SOURCE_FILE")"
+  printf %s "${browser_credential}-wave5-u$unit" > "$private/$suite-operator-secret"
+  chmod 644 "$private/$suite-operator-secret"
+  unset browser_credential
   docker compose --profile test run --rm --no-deps -T \
     -v "$CP_MIGRATION_SECRET_FILE:/run/secrets/migration_password:ro" \
-    -v "$private/wave5-us4-operator-secret:/run/secrets/operator_credential_u04:ro" \
-    test python - <<'PY' > "$private/wave5-us4-operator-id"
+    -v "$private/$suite-operator-secret:/run/secrets/operator_credential_u$unit:ro" \
+    test python - "$unit" <<'PY' > "$private/$suite-operator-id"
 import hashlib
+import sys
 from pathlib import Path
 from uuid import uuid4
 import psycopg
 password = Path('/run/secrets/migration_password').read_text().strip()
-credential = Path('/run/secrets/operator_credential_u04').read_text().strip()
+credential = Path(f'/run/secrets/operator_credential_u{sys.argv[1]}').read_text().strip()
 actor = uuid4()
 with psycopg.connect(host='db', dbname='carepulse', user='carepulse_migration', password=password) as connection:
     connection.execute('''INSERT INTO public.operator_identities
         (id, credential_digest, issued_by_reference, issued_at)
-        VALUES (%s, %s, 'synthetic-wave5-u04-CI', clock_timestamp())''',
-        (actor, hashlib.sha256(credential.encode()).hexdigest()))
+        VALUES (%s, %s, %s, clock_timestamp())''',
+        (actor, hashlib.sha256(credential.encode()).hexdigest(), f'synthetic-wave5-u{sys.argv[1]}-CI'))
 print(actor)
 PY
-  wave5_us4_operator_id="$(tail -n 1 "$private/wave5-us4-operator-id")"
-  if ! [[ "$wave5_us4_operator_id" =~ ^[a-f0-9-]{36}$ ]]; then echo 'FAIL synthetic U-04 operator identity'; exit 1; fi
+  selected_operator_id="$(tail -n 1 "$private/$suite-operator-id")"
+  if ! [[ "$selected_operator_id" =~ ^[a-f0-9-]{36}$ ]]; then echo "FAIL synthetic U-$unit operator identity"; exit 1; fi
   browser_setup_phase=clinic-provisioning
-  CP_OPERATOR_CREDENTIAL_SOURCE_FILE="$private/wave5-us4-operator-secret" \
+  CP_OPERATOR_CREDENTIAL_SOURCE_FILE="$private/$suite-operator-secret" \
     docker compose --profile operator run --rm --no-deps -T operator clinics create \
-    --operator-id "$wave5_us4_operator_id" --reason synthetic-wave5-u04-acceptance \
-    --branch 'Synthetic U-04 clinic' --owner-email wave5-us4-owner@example.invalid \
-    --idempotency-key synthetic-wave5-u04-create > "$private/wave5-us4-clinic.json"
-  wave5_us4_clinic_id="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["organization_id"])' "$private/wave5-us4-clinic.json")"
-  [[ "$wave5_us4_clinic_id" =~ ^[a-f0-9-]{36}$ ]]
+    --operator-id "$selected_operator_id" --reason "synthetic-wave5-u$unit-acceptance" \
+    --branch "Synthetic U-$unit clinic" --owner-email "$suite-owner@example.invalid" \
+    --idempotency-key "synthetic-wave5-u$unit-create" > "$private/$suite-clinic.json"
+  selected_clinic_id="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["organization_id"])' "$private/$suite-clinic.json")"
+  [[ "$selected_clinic_id" =~ ^[a-f0-9-]{36}$ ]]
   if [ "$foundation_browser" = false ]; then
-  [[ "$wave5_us4_clinic_id" =~ ^[a-f0-9-]{36}$ && "$wave5_us4_clinic_id" != "$clinic_id" && "$wave5_us4_clinic_id" != "$wave5_clinic_id" && "$wave5_us4_clinic_id" != "$wave5_us2_clinic_id" && "$wave5_us4_clinic_id" != "$wave5_us3_clinic_id" ]]
+  [[ "$selected_clinic_id" =~ ^[a-f0-9-]{36}$ && "$selected_clinic_id" != "$clinic_id" && "$selected_clinic_id" != "$wave5_clinic_id" && "$selected_clinic_id" != "$wave5_us2_clinic_id" && "$selected_clinic_id" != "$wave5_us3_clinic_id" ]]
   fi
   browser_setup_phase=invitation-delivery
-  if [ "$(docker compose --profile sender run --rm --no-deps -T sender --organization-id "$wave5_us4_clinic_id")" != SENT ]; then
-    echo 'FAIL U-04 synthetic Owner delivery'; exit 1
+  if [ "$(docker compose --profile sender run --rm --no-deps -T sender --organization-id "$selected_clinic_id")" != SENT ]; then
+    echo "FAIL U-$unit synthetic Owner delivery"; exit 1
   fi
   docker compose --profile test run --rm --no-deps -T \
-    test python tests/e2e/extract_mailpit_invitation.py --recipient wave5-us4-owner@example.invalid --kind invite > "$private/wave5-us4-invite-link"
-  if ! grep -Eq '^http://127\.0\.0\.1:3000/auth/invite-accept#' "$private/wave5-us4-invite-link"; then
-    echo 'FAIL private U-04 invitation artifact'; exit 1
+    test python tests/e2e/extract_mailpit_invitation.py --recipient "$suite-owner@example.invalid" --kind invite > "$private/$suite-invite-link"
+  if ! grep -Eq '^http://127\.0\.0\.1:3000/auth/invite-accept#' "$private/$suite-invite-link"; then
+    echo "FAIL private U-$unit invitation artifact"; exit 1
   fi
   if [ "$foundation_browser" = true ]; then
     browser_setup_phase=playwright-output
-    mkdir -m 0700 "$private/us4-playwright-output"
-    if CP_WAVE5_US4_INVITE_LINK_FILE="$private/wave5-us4-invite-link" CP_WAVE5_COMPOSE_CONFIG_PATH="$private/compose.json" \
-      PLAYWRIGHT_JUNIT_OUTPUT_FILE="$private/foundation-results/wave5-us4.xml" \
-      pnpm --filter @carepulse/web test:wave5-us4 --reporter=line,junit --output "$private/us4-playwright-output" > "$private/us4-playwright.log" 2>&1; then
+    mkdir -m 0700 "$private/$story-playwright-output"
+    if env "CP_WAVE5_${story^^}_INVITE_LINK_FILE=$private/$suite-invite-link" CP_WAVE5_COMPOSE_CONFIG_PATH="$private/compose.json" \
+      PLAYWRIGHT_JUNIT_OUTPUT_FILE="$private/foundation-results/$suite.xml" \
+      pnpm --filter @carepulse/web "test:$suite" --reporter=line,junit --output "$private/$story-playwright-output" > "$private/$story-playwright.log" 2>&1; then
       browser_status=0
     else
       browser_status=$?
@@ -1701,7 +1716,7 @@ done
 scan_runtime_logs() {
 if [ "$foundation_browser" = true ]; then
   if ! docker compose logs --no-color web api worker > "$private/runtime-logs" 2>&1; then
-    echo 'FAIL US4 runtime-log collection'; return 1
+    echo "FAIL $browser_label runtime-log collection"; return 1
   fi
 else
   docker compose logs --no-color web api worker > "$private/runtime-logs"
@@ -1712,8 +1727,8 @@ else
   code=$?; if [ "$code" -ne 1 ]; then echo 'FAIL runtime-log scan error'; return 1; fi
 fi
 }
-us4_failure_location() {
-  python3 - "$private/us4-playwright.log" <<'PY'
+browser_failure_location() {
+  python3 - "$private/$browser_story-playwright.log" "$browser_story" <<'PY'
 import re
 import sys
 from pathlib import Path
@@ -1724,6 +1739,10 @@ phases = {'fixture-setup', 'emergency-intake', 'prebooked-checkin', 'routine-fol
 awaits = {'owner-context', 'reception-context', 'owner-page', 'reception-page', 'owner-activation', 'receptionist-invitation'}
 phase = stage = state = location = 'unavailable'
 category = 'runner-or-unclassified'
+story = sys.argv[2]
+if story not in {'us2', 'us4'}:
+    raise SystemExit('FAIL invalid browser diagnostic story')
+filename = f'wave5-{story}.spec.ts'
 with Path(sys.argv[1]).open(encoding='utf-8', errors='replace') as log:
     for raw in log:
         line = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', raw).strip()
@@ -1739,10 +1758,13 @@ with Path(sys.argv[1]).open(encoding='utf-8', errors='replace') as log:
             category = 'assertion'
         elif category == 'runner-or-unclassified' and re.match(r'Error:', line):
             category = 'test-error'
-        match = re.fullmatch(r'at .*[/\\]wave5-us4\.spec\.ts:([1-9][0-9]{0,3}):([1-9][0-9]{0,2})\)?', line)
+        match = re.fullmatch(r'at .*[/\\]' + re.escape(filename) + r':([1-9][0-9]{0,3}):([1-9][0-9]{0,2})\)?', line)
         if match and location == 'unavailable':
-            location = f'wave5-us4.spec.ts:{match[1]}:{match[2]}'
-print(f'US4 failure: phase={phase} await={stage} await_state={state} category={category} location={location}')
+            location = f'{filename}:{match[1]}:{match[2]}'
+if story == 'us4':
+    print(f'US4 failure: phase={phase} await={stage} await_state={state} category={category} location={location}')
+else:
+    print(f'US2 failure: category={category} location={location}')
 PY
 }
 browser_setup_phase=mail-readiness
@@ -1752,21 +1774,36 @@ if [ "$foundation_browser" = true ]; then
   worker_state 0
   await_stack_health
   : > "$private/denials.log"
-  run_wave5_us4
+  run_wave5_browser
   restore_browser_setup_output
-  echo 'PASS US4 synthetic setup and provisioning completed'
+  echo "PASS $browser_label synthetic setup and provisioning completed"
   scan_failed=0
   if ! scan_runtime_logs; then scan_failed=1; fi
-  if ! scan_us4_diagnostic_files; then scan_failed=1; fi
+  if ! scan_browser_diagnostic_files; then scan_failed=1; fi
+  if [ "$scan_failed" -eq 0 ] && [ "$browser_story" = us2 ]; then
+    if ! python3 - "$private/us2-playwright.log" <<'PY'
+import sys
+from pathlib import Path
+from ops.foundation_acceptance import us2_pagination_markers
+
+try:
+    with Path(sys.argv[1]).open(encoding='utf-8', errors='replace') as log:
+        for marker in us2_pagination_markers(log):
+            print(marker)
+except OSError:
+    raise SystemExit('FAIL US2 pagination projection unavailable') from None
+PY
+    then scan_failed=1; fi
+  fi
   if [ "$browser_status" -ne 0 ]; then
-    printf 'FAIL US4 Playwright (exit %s)\n' "$browser_status"
+    printf 'FAIL %s Playwright (exit %s)\n' "$browser_label" "$browser_status"
     if [ "$scan_failed" -eq 0 ]; then
-      us4_failure_location || echo 'US4 failure location unavailable'
+      browser_failure_location || echo "$browser_label failure location unavailable"
     fi
     exit "$browser_status"
   fi
   test "$scan_failed" -eq 0
-  python3 -m ops.foundation_acceptance verify-us4-diagnostic "$private/foundation-results/wave5-us4.xml"
+  python3 -m ops.foundation_acceptance "verify-$browser_story-diagnostic" "$private/foundation-results/$browser_suite.xml"
   browser_verified=true
   exit 0
 fi
@@ -2295,7 +2332,7 @@ if [ "$foundation_lane" = ordinary-stack ]; then
     PLAYWRIGHT_JUNIT_OUTPUT_FILE="$private/foundation-results/wave5-us3.xml" \
     pnpm --filter @carepulse/web test:wave5-us3 --reporter=line,junit
   echo 'PASS visible U-03 calendar, server slots and booking price evidence'
-  run_wave5_us4
+  run_wave5_browser
 fi
 docker compose logs --no-color api > "$private/auth-logs"
 if grep -Fq '__foundation_bff_must_not_forward__' "$private/auth-logs"; then
