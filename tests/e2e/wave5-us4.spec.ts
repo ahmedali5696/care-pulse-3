@@ -205,14 +205,17 @@ async function completedSource(owner: Page, record: Patient): Promise<Source> {
   }, 201);
   const queue = await request<Queue>(owner, "/api/queue?date=" + appointment.service_date + "&lane=EMERGENCY");
   const selected = queue.data.entries.find(entry => entry.appointment_id === appointment.id);
-  if (!selected) throw new Error("Synthetic source queue entry missing");
+  const head = queue.data.entries[0]?.appointment_id;
+  if (!selected || !head) throw new Error("Synthetic source queue entry missing");
   const admission = await request(owner, "/api/settings/admission");
   const { data: admitted } = await request<{ visit_id: string; status: string }>(owner, "/api/queue/admit", "POST", {
     appointment_id: appointment.id, patient_id: record.id, date: appointment.service_date, lane: "EMERGENCY",
     expected_appointment_revision: selected.appointment_revision, expected_queue_day_revision: queue.revision,
     expected_control_revision: queue.data.control_revision, expected_capacity_revision: queue.data.capacity_policy_version,
     expected_admission_revision: admission.revision, expected_queue_entry_revision: selected.queue_entry_revision,
-    expected_head_appointment_id: selected.appointment_id, physical_presence_confirmed: true,
+    expected_head_appointment_id: head,
+    ...(head !== appointment.id ? { non_head_reason: "Synthetic U-04 source completion" } : {}),
+    physical_presence_confirmed: true,
   });
   expect(admitted.status).toBe("In Examination");
   const detail = await detailOf(owner, appointment.id);
@@ -457,12 +460,12 @@ test("intake and individual changes confirm attendance replacement and reschedul
       await selectPatient(reception, patientC);
       await openSlotIn(reception);
       const slots = (await request<Slots>(reception, "/api/slots?service_date=" + today)).data;
-      const quoteReply = await captureQuote(reception, reception);
-      expect(quoteReply.data.price_quote).toMatchObject({ classification: "URGENT", base_egp: "150.00", net_egp: "150.00", is_free: false });
-      expect(quoteReply.data.urgent_base_egp).toBeUndefined();
       await switchLocale(reception, "ar");
       await captureNativeMatrix(reception, "u04-intake");
       await switchLocale(reception, "en");
+      const quoteReply = await captureQuote(reception, reception);
+      expect(quoteReply.data.price_quote).toMatchObject({ classification: "URGENT", base_egp: "150.00", net_egp: "150.00", is_free: false });
+      expect(quoteReply.data.urgent_base_egp).toBeUndefined();
       await reception.getByLabel(presenceLabel, { exact: true }).check();
       const response = await capturePost(reception, "/api/intake/urgent", async () => {
         await reception.getByRole("button", { name: "Confirm attendance", exact: true }).click();
