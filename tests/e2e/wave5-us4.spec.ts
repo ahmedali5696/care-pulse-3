@@ -365,10 +365,11 @@ test("intake and individual changes confirm attendance replacement and reschedul
 
     console.log("US4_PHASE prebooked-checkin");
     let checkedInId = "";
+    const checkinPatient = await patient(owner, "Echo");
     {
-      const booked = await apiBook(owner, patientA, today);
+      const booked = await apiBook(owner, checkinPatient, today);
       await gotoIntake(reception, "Prebooked check-in");
-      await selectPatient(reception, patientA);
+      await selectPatient(reception, checkinPatient);
       const option = reception.locator("label", { hasText: "#" + booked.number }).getByRole("radio");
       await expect(option).toBeVisible();
       await option.check();
@@ -388,8 +389,10 @@ test("intake and individual changes confirm attendance replacement and reschedul
     console.log("US4_PHASE routine-followup-intake");
     const sourceB = await completedSource(owner, patientB);
     const completionB = sourceB.appointment.service_date;
+    const routineDate = dayAfter(today, 1);
     {
       await gotoIntake(reception, "Routine walk-in");
+      await reception.getByLabel("Cairo service date", { exact: true }).fill(routineDate);
       await selectPatient(reception, patientB);
       await openSlotIn(reception);
       await reception.getByLabel("Service type", { exact: true }).selectOption("FOLLOW_UP");
@@ -408,7 +411,7 @@ test("intake and individual changes confirm attendance replacement and reschedul
       });
       const recorded = (await response.json() as Envelope<Appointment>).data;
       const detail = await detailOf(reception, recorded.id);
-      expect(detail).toMatchObject({ status: "Waiting", service_type: "FOLLOW_UP", classification: "ROUTINE", net_egp: "40.00" });
+      expect(detail).toMatchObject({ status: "Waiting", service_type: "FOLLOW_UP", classification: "ROUTINE", net_egp: "40.00", service_date: routineDate });
       expect(detail.followup_control?.approved_deadline).toBe(dayAfter(completionB, 7));
       expect(detail.followup_control?.current_extension).toBeNull();
     }
@@ -491,9 +494,10 @@ test("intake and individual changes confirm attendance replacement and reschedul
     }
 
     console.log("US4_PHASE urgent-replacement");
+    const replacePatient = await patient(owner, "Golf");
     {
-      const booked = await apiBook(owner, patientC, today);
-      await openChange(reception, today, patientC, booked.number);
+      const booked = await apiBook(owner, replacePatient, today);
+      await openChange(reception, today, replacePatient, booked.number);
       await captureNativeMatrix(reception, "u04-change-panel");
       const form = replacementForm(reception);
       await expect(form).toBeVisible();
@@ -531,9 +535,10 @@ test("intake and individual changes confirm attendance replacement and reschedul
     }
 
     console.log("US4_PHASE cancel");
+    const cancelPatient = await patient(owner, "Hotel");
     {
-      const booked = await apiBook(owner, patientA, today);
-      await openChange(reception, today, patientA, booked.number);
+      const booked = await apiBook(owner, cancelPatient, today);
+      await openChange(reception, today, cancelPatient, booked.number);
       const form = cancelForm(reception);
       await form.getByLabel("Reason", { exact: true }).fill("Synthetic U-04 cancellation");
       const response = await capturePost(reception, "/api/appointments/" + booked.id + "/cancel", async () => {
@@ -550,7 +555,7 @@ test("intake and individual changes confirm attendance replacement and reschedul
     console.log("US4_PHASE cross-day-reschedule");
     {
       const waiting = await detailOf(reception, checkedInId);
-      await openChange(reception, today, patientA, waiting.number);
+      await openChange(reception, today, checkinPatient, waiting.number);
       const form = moveForm(reception);
       await expect(form.getByText("A waiting routine appointment cannot be moved on the same day from here. Choose another Cairo date.", { exact: true })).toBeVisible();
       await expect(form.getByRole("button", { name: "Confirm move", exact: true })).toBeDisabled();
@@ -572,7 +577,7 @@ test("intake and individual changes confirm attendance replacement and reschedul
       expect(moved).toMatchObject({ status: "Booked", service_date: tomorrow });
       expect(moved.number).not.toBe(waiting.number);
       const listed = (await request<{ items: Appointment[] }>(reception,
-        "/api/appointments?patient_id=" + patientA.id + "&service_date=" + tomorrow + "&limit=25")).data;
+        "/api/appointments?patient_id=" + checkinPatient.id + "&service_date=" + tomorrow + "&limit=25")).data;
       expect(listed.items.map(item => item.id)).toContain(waiting.id);
     }
 
