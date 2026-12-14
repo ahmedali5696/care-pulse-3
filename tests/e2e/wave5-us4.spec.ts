@@ -368,6 +368,8 @@ test("intake and individual changes confirm attendance replacement and reschedul
     const checkinPatient = await patient(owner, "Echo");
     {
       const booked = await apiBook(owner, checkinPatient, today);
+      const queueBefore = (await request<{ queue_day_id: string | null; queue_day_revision: number }>(
+        reception, "/api/queue?date=" + today + "&lane=MAIN")).data;
       await gotoIntake(reception, "Prebooked check-in");
       await selectPatient(reception, checkinPatient);
       const option = reception.locator("label", { hasText: "#" + booked.number }).getByRole("radio");
@@ -380,7 +382,9 @@ test("intake and individual changes confirm attendance replacement and reschedul
       expect([200, 201]).toContain(response.status());
       const body = response.request().postDataJSON();
       expect(body).toMatchObject({ physical_presence_confirmed: true, expected_appointment_revision: booked.revision });
-      expect(typeof body.expected_queue_day_revision).toBe("number");
+      // The guard binds the existing original queue day; a first arrival has none yet.
+      expect(body.expected_queue_day_revision).toBe(
+        queueBefore.queue_day_id ? queueBefore.queue_day_revision : undefined);
       await expect(reception.getByRole("heading", { name: "Checked in and waiting. No visit is recorded yet.", exact: true })).toBeVisible();
       checkedInId = booked.id;
       expect(await detailOf(reception, booked.id)).toMatchObject({ status: "Waiting", service_date: today });
