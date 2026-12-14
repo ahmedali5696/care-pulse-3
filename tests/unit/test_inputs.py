@@ -45,7 +45,7 @@ def checkout(tmp_path):
     return tmp_path
 
 
-def _check(checkout, mode="inputs", env=None):
+def _check(checkout, mode="inputs", env=None, stdin=None):
     if env is None:
         env = {
             **os.environ,
@@ -58,6 +58,7 @@ def _check(checkout, mode="inputs", env=None):
         env=env,
         capture_output=True,
         text=True,
+        input=stdin,
         timeout=45,
     )
 
@@ -228,6 +229,64 @@ def test_native_failure_becomes_runner_failure(checkout):
     completed = _check(checkout, "unit", env)
     assert completed.returncode != 0
     assert "exit 23" in completed.stdout + completed.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Controller requires Linux CI")
+@pytest.mark.parametrize(
+    ("mode", "status"), [("compat-diagnostic", 0), ("compat-full", 23)]
+)
+def test_large_bash_controller_preserves_stdin_exit_and_cleanup(checkout, mode, status):
+    controller = checkout / "ops/check.ps1"
+    source = controller.read_text()
+    start = source.index("$compatScript = @'\n") + len("$compatScript = @'\n")
+    end = source.index("\n'@", start)
+    probe = (
+        "set -euo pipefail\n"
+        + ("# " + "x" * 1022 + "\n") * 160
+        + 'trap \'printf "controller-cleanup=%s\\n" "$?"\' EXIT\n'
+        + 'test "$#" -eq 1\n'
+        + f'test "$1" = {mode}\n'
+        + 'test "$(stat -c %a "$0")" = 600\n'
+        + "if grep -q $'\\r' \"$0\"; then exit 42; fi\n"
+        + "IFS= read -r message\n"
+        + 'test "$message" = "synthetic stdin"\n'
+        + 'printf "controller-path=%s\\n" "$0"\n'
+        + f"bash -c 'exit {status}'\n"
+        + "echo controller-completed\n"
+    )
+    assert len(probe.encode()) > 128 * 1024
+    controller.write_bytes(
+        (source[:start] + probe + source[end:]).replace("\n", "\r\n").encode()
+    )
+    temporary = checkout / "private script temp"
+    temporary.mkdir()
+    env = {
+        **os.environ,
+        "CI": "true",
+        "RUNNER_OS": "Linux",
+        "CP_CI_PROJECT": "carepulse-ci-123-1",
+        "COMPOSE_PROJECT_NAME": "carepulse-ci-123-1",
+        "CP_FOUNDATION_MODE": "",
+        "CP_BROWSER_DIAGNOSTIC": "",
+        "TMPDIR": str(temporary),
+    }
+    completed = _check(checkout, mode, env, stdin="synthetic stdin\n")
+    output = completed.stdout + completed.stderr
+    assert f"controller-cleanup={status}" in output, output
+    assert ("controller-completed" in output) == (status == 0)
+    assert completed.returncode == (1 if status else 0)
+    if status:
+        assert f"Compatibility verification failed (exit {status})" in output
+    paths = [
+        line.removeprefix("controller-path=")
+        for line in completed.stdout.splitlines()
+        if line.startswith("controller-path=")
+    ]
+    assert len(paths) == 1
+    script = Path(paths[0])
+    assert script.parent == temporary
+    assert not script.exists()
+    assert not list(temporary.iterdir())
 
 
 def test_peer_validation_cannot_be_disabled(checkout):

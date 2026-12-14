@@ -19,6 +19,20 @@ function Invoke-Checked {
     if ($LASTEXITCODE -ne 0) { throw "$Command failed (exit $LASTEXITCODE)" }
 }
 
+function Invoke-BashController {
+    param([string]$Script, [string]$Mode, [string]$FailureLabel)
+    # Linux limits a single argv entry; keep the controller off argv and leave stdin available.
+    $scriptPath = & mktemp -- (Join-Path ([IO.Path]::GetTempPath()) 'carepulse-controller-XXXXXXXX')
+    if ($LASTEXITCODE -ne 0 -or -not $scriptPath) { throw 'Failed to create private controller script' }
+    try {
+        [IO.File]::WriteAllText($scriptPath, $Script.Replace("`r`n", "`n") + "`n", [Text.UTF8Encoding]::new($false))
+        & bash -e -- $scriptPath $Mode
+        if ($LASTEXITCODE -ne 0) { throw "$FailureLabel failed (exit $LASTEXITCODE)" }
+    } finally {
+        Remove-Item -LiteralPath $scriptPath -Force
+    }
+}
+
 function Assert-JUnit {
     param([string]$Report)
     $validate = @'
@@ -2511,8 +2525,7 @@ else
 } >> "$GITHUB_STEP_SUMMARY"
 fi
 '@
-            & bash -e -c $integration -- $Check
-            if ($LASTEXITCODE -ne 0) { throw "Integration failed (exit $LASTEXITCODE)" }
+            Invoke-BashController $integration $Check 'Integration'
         }
         { $_ -in @('compat-diagnostic', 'compat-full') } {
             if ($env:CI -ne 'true' -or $env:RUNNER_OS -ne 'Linux' -or $PSVersionTable.PSVersion.Major -lt 7) {
@@ -2845,8 +2858,7 @@ if [[ "$mode" = compat-full ]]; then
   fi
 fi
 '@
-            & bash -e -c $compatScript -- $Check
-            if ($LASTEXITCODE -ne 0) { throw "Compatibility verification failed (exit $LASTEXITCODE)" }
+            Invoke-BashController $compatScript $Check 'Compatibility verification'
         }
     }
 } catch {
