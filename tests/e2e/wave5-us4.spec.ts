@@ -901,6 +901,15 @@ test("intake and individual changes confirm attendance replacement and reschedul
       const confirmed = reception.getByRole("heading", { name: /Appointment moved to/ });
       const attendance = reception.getByText("The patient must check in again on the new service date.", { exact: true });
       await expect(confirmed).toBeFocused();
+      // The confirmation refreshes the calendar above this panel asynchronously.
+      // Require successful listing status and old-row absence in the same locator.
+      const oldRow = reception.getByRole("listitem")
+        .filter({ has: reception.getByRole("link", { name: "Open patient record for " + checkinPatient.name_parts.join(" ") + ", record " + checkinPatient.id, exact: true }) })
+        .filter({ has: reception.locator("strong").filter({ hasText: new RegExp("^Number " + waiting.number + " · ") }) });
+      const settledCalendar = reception.getByRole("region", { name: "Daily appointments", exact: true })
+        .filter({ has: reception.getByRole("status").filter({ hasText: /^(?:Appointments on this page: [1-9][0-9]*|No appointments match this date and filters\.)$/ }) })
+        .filter({ hasNot: oldRow });
+      await expect(settledCalendar.getByLabel("Cairo service date", { exact: true })).toHaveValue(today);
       await captureReviewState(reception, "u04-cross-day-confirmed", [
         ...changeWitnesses(reception, false, true),
         witness("confirmation", confirmed),
