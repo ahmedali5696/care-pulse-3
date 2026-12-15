@@ -790,7 +790,7 @@ test("intake and individual changes confirm attendance replacement and reschedul
       const sourceD = await completedSource(owner, patientD);
       const completionD = sourceD.appointment.service_date;
       const bookedF = await followupBook(owner, sourceD.appointment.id, dayAfter(completionD, 1));
-      // Fresh receptionist session: no retained receipt is needed to read evidence.
+      // The Receptionist did not create this booking; a clean-session witness follows the extension.
       const freshControl = (await detailOf(reception, bookedF.id)).followup_control;
       expect(freshControl?.approved_deadline).toBe(dayAfter(completionD, 7));
       expect(freshControl?.current_extension).toBeNull();
@@ -882,6 +882,45 @@ test("intake and individual changes confirm attendance replacement and reschedul
         }, 201);
       const beforeRejectedMove = await detailOf(reception, bookedF.id);
       expect(beforeRejectedMove.followup_control!.authorization_revision).toBeGreaterThan(staleControl.authorization_revision);
+      console.log("US4_PHASE fresh-followup-session");
+      const expectedDetail = await detailOf(owner, bookedF.id);
+      const expectedControl = expectedDetail.followup_control!;
+      const previousActor = (await request<Session>(reception, "/api/session")).data;
+      // No storage state or mutation receipt is imported into this new context.
+      const freshContext = await browser.newContext({ baseURL: origin, locale: "en-US" });
+      try {
+        const fresh = await freshContext.newPage();
+        await fresh.goto("/auth/login");
+        await request(fresh, "/api/session", "GET", undefined, 401);
+        await request(fresh, "/api/auth/login", "POST", { email: receptionEmail, password });
+        try {
+          const actor = (await request<Session>(fresh, "/api/session")).data;
+          expect(actor.id === previousActor.id && actor.organization_id === session.organization_id &&
+            actor.role === "RECEPTIONIST" && !actor.operational_manager && actor.revision === previousActor.revision).toBe(true);
+          expect(/^[0-9a-f]{64}$/.test(actor.session_marker) && actor.session_marker !== previousActor.session_marker).toBe(true);
+          const freshDetail = await detailOf(fresh, bookedF.id);
+          expect(freshDetail).toEqual(beforeRejectedMove);
+          expect(freshDetail).toMatchObject({ id: bookedF.id, revision: expectedDetail.revision,
+            status: "Booked", service_type: "FOLLOW_UP", service_date: approved,
+            followup_control: {
+              approved_deadline: dayAfter(completionD, 7),
+              current_extension: { event_id: updatedExtension.data.event_id, extended_deadline: dayAfter(extendedDeadline, 1) },
+              claim_revision: expectedControl.claim_revision, authorization_revision: expectedControl.authorization_revision,
+              source_decision_revision: expectedControl.source_decision_revision, visit_revision: expectedControl.visit_revision,
+              followup_revision: expectedControl.followup_revision,
+            },
+          });
+          expect([expectedDetail.revision, expectedControl.claim_revision, expectedControl.authorization_revision,
+            expectedControl.source_decision_revision, expectedControl.visit_revision, expectedControl.followup_revision]
+            .every(value => Number.isSafeInteger(value) && value >= 0)).toBe(true);
+        } finally {
+          await request(fresh, "/api/auth/logout", "POST");
+          await request(fresh, "/api/session", "GET", undefined, 401);
+        }
+      } finally {
+        await freshContext.close();
+      }
+      console.log("US4_FRESH_FOLLOWUP_SESSION_PASS");
       const rejected = await capturePost(reception, "/api/appointments/" + bookedF.id + "/reschedule", async () => {
         await extendedForm.getByRole("button", { name: "Confirm move", exact: true }).click();
       });
