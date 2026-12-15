@@ -5,15 +5,28 @@ import { join } from "node:path";
 import { deflateSync, crc32 as zlibCrc32 } from "node:zlib";
 
 // shortcut: Node OAEP has no label option, so domain/context binding uses AES-GCM AAD instead; upgrade only if a reviewed need appears.
-const DOMAIN = "carepulse-native-evidence-v1";
-const OUTER_FORMAT = "cp-native-evidence-packet-v1";
-const INNER_FORMAT = "cp-native-evidence-members-v1";
+const DOMAIN = "carepulse-u04-native-evidence-v1";
+const OUTER_FORMAT = "cp-u04-native-evidence-packet-v1";
+const INNER_FORMAT = "cp-u04-native-evidence-members-v1";
 const MAX_PNG = 4 * 1024 * 1024;
 const MAX_MANIFEST = 256 * 1024;
 const MAX_TOTAL = 64 * 1024 * 1024;
 const MAX_PACKET = 96 * 1024 * 1024;
 const MATRIX_DIR = /^native-([a-z][a-z0-9-]*)-(en|ar)$/;
 const MEMBER_PATH = /^native-[a-z][a-z0-9-]*-(en|ar)\/(manifest\.json|[0-6]\.png)$/;
+const U04_MATRICES = [
+  "native-u04-intake-ready-en", "native-u04-intake-ready-ar",
+  "native-u04-intake-en", "native-u04-intake-ar",
+  "native-u04-change-panel-en", "native-u04-change-panel-ar",
+  "native-u04-replacement-ready-en", "native-u04-replacement-ready-ar",
+  "native-u04-change-unknown-ar",
+  "native-u04-urgent-quoted-en", "native-u04-urgent-quoted-ar",
+  "native-u04-followup-move-ready-en", "native-u04-followup-move-ready-ar",
+  "native-u04-followup-refresh-en", "native-u04-followup-refresh-ar",
+  "native-u04-followup-reconfirmed-en", "native-u04-followup-reconfirmed-ar",
+  "native-u04-cross-day-confirmed-en", "native-u04-cross-day-confirmed-ar",
+];
+const VIEWPORTS = [[1440,900], [1024,768], [390,844], [1366,768], [1310,633], [320,844], [1280,720]];
 
 function sha256(bytes) { return createHash("sha256").update(bytes).digest("hex"); }
 function fail(message) { throw new Error("native-evidence-transfer: " + message); }
@@ -49,30 +62,48 @@ function parseManifest(bytes, pathLabel) {
   return manifest;
 }
 function requireManifestProvenance(manifest, context, pathLabel) {
-  if (manifest.sha !== context.sha || String(manifest.run) !== String(context.runId) || String(manifest.attempt) !== String(context.attempt)) {
+  if (manifest.sha !== context.sha || manifest.run !== context.runId || manifest.attempt !== context.attempt) {
     fail("manifest provenance mismatch in " + pathLabel);
   }
+}
+function requireMatrixAllowlist(actual, allowed) {
+  if (actual.length !== allowed.length || new Set(actual).size !== allowed.length || actual.some(name => !allowed.includes(name))) {
+    fail("U04 matrix allowlist mismatch");
+  }
+}
+function validGeometry(geometry) {
+  return Array.isArray(geometry) && geometry.every(entry => entry &&
+    Object.keys(entry).sort().join(",") === "clipped,fragments,lineCount,offsetCount,surface" &&
+    ["slot", "calendar", "other"].includes(entry.surface) && typeof entry.clipped === "boolean" &&
+    [entry.lineCount, entry.offsetCount].every(count => Number.isSafeInteger(count) && count >= 0) &&
+    Array.isArray(entry.fragments) && entry.fragments.every(rect => rect &&
+      Object.keys(rect).sort().join(",") === "height,width,x,y" && Object.values(rect).every(Number.isFinite)));
 }
 function requireManifestEntries(manifest, pngByName, locale, pathLabel) {
   const filenames = manifest.manifest.map(entry => entry?.filename);
   const expected = ["0.png", "1.png", "2.png", "3.png", "4.png", "5.png", "6.png"];
   if (new Set(filenames).size !== 7 || expected.some(name => !filenames.includes(name))) fail("manifest entry coverage invalid in " + pathLabel);
   for (const entry of manifest.manifest) {
+    if (Object.keys(entry).sort().join(",") !== "direction,filename,focusVisible,height,locale,overflow,safe,sha256,timedGeometry,width" ||
+        typeof entry.focusVisible !== "boolean" || !validGeometry(entry.timedGeometry)) fail("unexpected viewport manifest fields in " + pathLabel);
     const png = pngByName.get(entry.filename);
     if (!png || entry.sha256 !== sha256(png.bytes)) fail("manifest hash mismatch in " + pathLabel + " for " + entry.filename);
     if (entry.width !== png.dims.width || entry.height !== png.dims.height || entry.locale !== locale) fail("manifest entry mismatch in " + pathLabel + " for " + entry.filename);
+    const [width, height] = VIEWPORTS[Number(entry.filename[0])];
+    if (entry.width !== width || entry.height !== height || entry.safe !== true || entry.overflow !== false || entry.direction !== (locale === "ar" ? "rtl" : "ltr")) fail("unsafe or unexpected viewport in " + pathLabel);
   }
 }
-function collectMembers(root, expectedMatrices, context) {
+function collectMembers(root, allowedMatrices, context) {
   if (!existsSync(root) || !lstatSync(root).isDirectory() || lstatSync(root).isSymbolicLink()) fail("private root missing or unsafe");
   const dirs = readdirSync(root, { withFileTypes: true })
-    .filter(entry => entry.isDirectory() && !entry.isSymbolicLink() && MATRIX_DIR.test(entry.name))
+    .filter(entry => entry.name.toLowerCase().startsWith("native-u04-"))
     .map(entry => entry.name).sort();
-  if (dirs.length !== expectedMatrices) fail("matrix count " + dirs.length + " != expected " + expectedMatrices);
+  requireMatrixAllowlist(dirs, allowedMatrices);
   const members = []; let total = 0;
   const seenFolded = new Set();
   for (const dir of dirs) {
     const dirPath = join(root, dir);
+    if (lstatSync(dirPath).isSymbolicLink() || !lstatSync(dirPath).isDirectory()) fail("unsafe matrix directory");
     const files = readdirSync(dirPath).sort();
     const expectedFiles = ["0.png", "1.png", "2.png", "3.png", "4.png", "5.png", "6.png", "manifest.json"].sort();
     if (files.join(",") !== expectedFiles.join(",")) fail("unexpected files in matrix " + dir);
@@ -99,7 +130,7 @@ function collectMembers(root, expectedMatrices, context) {
     }
     const manifest = parseManifest(byName.get("manifest.json").bytes, dir + "/manifest.json");
     requireManifestProvenance(manifest, context, dir + "/manifest.json");
-    if (!dir.startsWith("native-" + manifest.state + "-" + match[2])) fail("manifest state mismatch in " + dir);
+    if (manifest.state !== match[1]) fail("manifest state mismatch in " + dir);
     requireManifestEntries(manifest, byName, match[2], dir + "/manifest.json");
   }
   return members;
@@ -144,7 +175,7 @@ function parseOuter(bytes) {
   if (sha256(Buffer.from(outer.data_b64, "base64")) !== outer.data_sha256) fail("ciphertext digest mismatch");
   return outer;
 }
-function validateDecodedMembers(plaintext, outer, expectedMatrices) {
+function validateDecodedMembers(plaintext, outer, allowedMatrices) {
   let inner;
   try { inner = JSON.parse(plaintext.toString("utf8")); } catch { fail("invalid inner JSON"); }
   if (!inner || typeof inner !== "object" || Array.isArray(inner)) fail("invalid inner payload");
@@ -167,16 +198,17 @@ function validateDecodedMembers(plaintext, outer, expectedMatrices) {
     decoded.push({ path: member.p, bytes, dims });
   }
   const matrices = new Set(decoded.map(m => m.path.split("/")[0]));
+  requireMatrixAllowlist([...matrices], allowedMatrices);
   const pngs = decoded.filter(m => m.path.endsWith(".png")).length;
   const manifestCount = decoded.filter(m => m.path.endsWith("manifest.json")).length;
-  if (matrices.size !== expectedMatrices || pngs !== expectedMatrices * 7 || manifestCount !== expectedMatrices) fail("member counts inconsistent with expected matrices");
+  if (pngs !== allowedMatrices.length * 7 || manifestCount !== allowedMatrices.length) fail("member counts inconsistent with expected matrices");
   const byPath = new Map(decoded.map(m => [m.path, m]));
   for (const matrix of matrices) {
     const manifestPath = matrix + "/manifest.json";
     const manifest = parseManifest(byPath.get(manifestPath).bytes, manifestPath);
     requireManifestProvenance(manifest, { sha: outer.sha, runId: outer.run_id, attempt: outer.attempt }, manifestPath);
     const match = matrix.match(MATRIX_DIR);
-    if (!matrix.startsWith("native-" + manifest.state + "-" + match[2])) fail("manifest state mismatch in " + matrix);
+    if (manifest.state !== match[1]) fail("manifest state mismatch in " + matrix);
     const pngByName = new Map();
     for (let i = 0; i < 7; i++) {
       const member = byPath.get(matrix + "/" + i + ".png");
@@ -187,8 +219,8 @@ function validateDecodedMembers(plaintext, outer, expectedMatrices) {
   }
   return { decoded, matrices: matrices.size, pngs, total };
 }
-function validateAndWriteMembers(plaintext, outer, outDir, expectedMatrices) {
-  const { decoded, matrices, pngs, total } = validateDecodedMembers(plaintext, outer, expectedMatrices);
+function validateAndWriteMembers(plaintext, outer, outDir, allowedMatrices) {
+  const { decoded, matrices, pngs, total } = validateDecodedMembers(plaintext, outer, allowedMatrices);
   if (existsSync(outDir)) {
     const stat = lstatSync(outDir);
     if (stat.isSymbolicLink() || !stat.isDirectory() || readdirSync(outDir).length) fail("output directory must be absent, real and empty");
@@ -213,20 +245,25 @@ function argValue(argv, flag) {
   if (index < 0 || !argv[index + 1]) fail("missing " + flag);
   return argv[index + 1];
 }
-function packContext(argv) {
+function expectedContext(argv) {
   const contextIds = {
-    packetId: randomBytes(16).toString("hex"),
     sha: argValue(argv, "--sha"), runId: argValue(argv, "--run"), attempt: argValue(argv, "--attempt"),
   };
-  if (!/^[0-9a-f]{40}$/.test(contextIds.sha) || !/^[0-9]+$/.test(contextIds.runId) || !/^[0-9]+$/.test(contextIds.attempt)) fail("invalid pack context");
+  if (!/^[0-9a-f]{40}$/.test(contextIds.sha) || !/^[1-9][0-9]*$/.test(contextIds.runId) || contextIds.attempt !== "1") fail("invalid U04 transfer context");
   return contextIds;
 }
-function doPack(argv) {
+function requireArguments(argv, sourceFlag) {
+  const flags = argv.filter((_, index) => index % 2 === 0).sort();
+  const expected = [sourceFlag, "--key", "--out", "--sha", "--run", "--attempt", "--expect-fingerprint"].sort();
+  if (argv.length !== expected.length * 2 || flags.join(",") !== expected.join(",")) fail("unexpected transfer arguments");
+}
+function doPack(argv, allowedMatrices = U04_MATRICES) {
+  requireArguments(argv, "--root");
   const publicKeyPem = readFileSync(argValue(argv, "--key"), "utf8");
   const pubkeyFp = fingerprintOf(publicKeyPem);
   if (argValue(argv, "--expect-fingerprint") !== pubkeyFp) fail("public-key fingerprint mismatch");
-  const contextIds = { ...packContext(argv), pubkeyFp };
-  const members = collectMembers(argValue(argv, "--root"), Number(argValue(argv, "--expect-matrices")), contextIds);
+  const contextIds = { packetId: randomBytes(16).toString("hex"), ...expectedContext(argv), pubkeyFp };
+  const members = collectMembers(argValue(argv, "--root"), allowedMatrices, contextIds);
   const innerPlaintext = Buffer.from(JSON.stringify({ format: INNER_FORMAT, packet_id: contextIds.packetId, members }));
   const { wrapped, iv, tag, data } = encryptMembers(innerPlaintext, publicKeyPem, contextIds);
   const outer = {
@@ -237,15 +274,18 @@ function doPack(argv) {
   };
   const packetBytes = Buffer.from(JSON.stringify(outer));
   if (packetBytes.length > MAX_PACKET) fail("packet too large");
-  writeFileSync(argValue(argv, "--out"), packetBytes, { mode: 0o600 });
-  console.log("NATIVE_EVIDENCE_PACKET " + JSON.stringify({ packet_id: contextIds.packetId, data_sha256: outer.data_sha256, members: members.length }));
+  writeFileSync(argValue(argv, "--out"), packetBytes, { mode: 0o600, flag: "wx" });
+  console.log("U04_NATIVE_EVIDENCE_PACKET " + JSON.stringify({ packet_id: contextIds.packetId, sha: outer.sha, run_id: outer.run_id, attempt: outer.attempt, pubkey_fp: pubkeyFp, data_sha256: outer.data_sha256, members: members.length }));
 }
-function doUnpack(argv) {
+function doUnpack(argv, allowedMatrices = U04_MATRICES) {
+  requireArguments(argv, "--packet");
   const outer = parseOuter(readFileSync(argValue(argv, "--packet")));
+  const expected = expectedContext(argv);
+  if (outer.sha !== expected.sha || outer.run_id !== expected.runId || outer.attempt !== expected.attempt) fail("unexpected packet provenance");
   if (argValue(argv, "--expect-fingerprint") !== outer.pubkey_fp) fail("public-key fingerprint mismatch");
   const privateKeyPem = readFileSync(argValue(argv, "--key"), "utf8");
-  const summary = validateAndWriteMembers(decryptMembers(outer, privateKeyPem), outer, argValue(argv, "--out"), Number(argValue(argv, "--expect-matrices")));
-  console.log("NATIVE_EVIDENCE_UNPACKED " + JSON.stringify({ packet_id: outer.packet_id, ...summary }));
+  const summary = validateAndWriteMembers(decryptMembers(outer, privateKeyPem), outer, argValue(argv, "--out"), allowedMatrices);
+  console.log("U04_NATIVE_EVIDENCE_UNPACKED " + JSON.stringify({ packet_id: outer.packet_id, ...summary }));
 }
 function tinyPng(width, height) {
   const raw = Buffer.alloc((width * 4 + 1) * height);
@@ -263,20 +303,27 @@ function tinyPng(width, height) {
   ]);
 }
 function writeMatrix(root, locale, sha, run) {
-  const dirName = "native-r-test-" + locale; const dir = join(root, dirName);
+  const dirName = "native-u04-test-" + locale; const dir = join(root, dirName);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const entries = [];
   for (let i = 0; i < 7; i++) {
-    const png = tinyPng(3, 2);
+    const [width, height] = VIEWPORTS[i];
+    const png = tinyPng(width, height);
     writeFileSync(join(dir, i + ".png"), png);
-    entries.push({ filename: i + ".png", sha256: sha256(png), width: 3, height: 2, locale });
+    entries.push({ filename: i + ".png", sha256: sha256(png), width, height, locale, direction: locale === "ar" ? "rtl" : "ltr", safe: true, overflow: false, focusVisible: true, timedGeometry: [] });
   }
-  writeFileSync(join(dir, "manifest.json"), JSON.stringify({ sha, run, attempt: "1", state: "r-test", capture: "ci-viewport", manifest: entries }));
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify({ sha, run, attempt: "1", state: "u04-test", capture: "ci-viewport", manifest: entries }));
 }
 function expectThrow(label, run) {
   let threw = false;
   try { run(); } catch { threw = true; }
   if (!threw) fail("selftest negative case accepted: " + label);
+}
+function rejectWithoutOutput(base, label, args, run) {
+  const destination = join(base, "rejected-" + randomBytes(8).toString("hex"));
+  const isolatedArgs = args.map((argument, index) => args[index - 1] === "--out" ? destination : argument);
+  expectThrow(label, () => run(isolatedArgs));
+  if (existsSync(destination)) fail("rejected transfer wrote output: " + label);
 }
 function doSelftest() {
   const base = mkdtempSync(join(tmpdir(), "cp-native-transfer-"));
@@ -286,27 +333,55 @@ function doSelftest() {
     const privPem = privateKey.export({ type: "pkcs8", format: "pem" });
     const fingerprint = fingerprintOf(pubPem);
     const sha = "a".repeat(40);
+    const allowed = ["native-u04-test-en", "native-u04-test-ar"];
     const root = join(base, "private-root");
     writeMatrix(root, "en", sha, "123");
     writeMatrix(root, "ar", sha, "123");
+    mkdirSync(join(root, "native-r-test-en"));
+    writeFileSync(join(root, "native-r-test-en", "excluded.txt"), "unrelated synthetic evidence");
     writeFileSync(join(base, "pub.pem"), pubPem);
     writeFileSync(join(base, "priv.pem"), privPem, { mode: 0o600 });
     const packetPath = join(base, "packet.json");
-    const packArgs = ["--root", root, "--key", join(base, "pub.pem"), "--out", packetPath, "--sha", sha, "--run", "123", "--attempt", "1", "--expect-matrices", "2", "--expect-fingerprint", fingerprint];
-    doPack(packArgs);
-    const unpackArgs = ["--packet", packetPath, "--key", join(base, "priv.pem"), "--out", join(base, "unpacked"), "--expect-matrices", "2", "--expect-fingerprint", fingerprint];
-    doUnpack(unpackArgs);
-    if (readdirSync(join(base, "unpacked", "native-r-test-en")).length !== 8) fail("selftest roundtrip incomplete");
+    const contextArgs = ["--sha", sha, "--run", "123", "--attempt", "1", "--expect-fingerprint", fingerprint];
+    const packArgs = ["--root", root, "--key", join(base, "pub.pem"), "--out", packetPath, ...contextArgs];
+    doPack(packArgs, allowed);
+    const unpackArgs = ["--packet", packetPath, "--key", join(base, "priv.pem"), "--out", join(base, "unpacked"), ...contextArgs];
+    doUnpack(unpackArgs, allowed);
+    if (readdirSync(join(base, "unpacked", "native-u04-test-en")).length !== 8 || readdirSync(join(base, "unpacked")).length !== 2) fail("selftest roundtrip incomplete or unrelated evidence included");
     const outer = parseOuter(readFileSync(packetPath));
     const tampered = { ...outer, data_b64: Buffer.from(outer.data_b64, "base64").map((b, i) => i === 0 ? b ^ 1 : b).toString("base64") };
     tampered.data_sha256 = sha256(Buffer.from(tampered.data_b64, "base64"));
-    expectThrow("ciphertext tamper", () => validateAndWriteMembers(decryptMembers(tampered, privPem), tampered, join(base, "bad1"), 2));
+    expectThrow("ciphertext tamper", () => validateAndWriteMembers(decryptMembers(tampered, privPem), tampered, join(base, "bad1"), allowed));
     expectThrow("AAD context swap", () => decryptMembers({ ...outer, run_id: "124" }, privPem));
-    expectThrow("fingerprint pin", () => doPack([...packArgs].map((v, i, a) => a[i - 1] === "--expect-fingerprint" ? "0".repeat(64) : v)));
-    expectThrow("unpack count", () => doUnpack(unpackArgs.map((v, i, a) => a[i - 1] === "--expect-matrices" ? "3" : i === a.indexOf("--out") + 1 ? join(base, "bad2") : v)));
+    rejectWithoutOutput(base, "fingerprint pin", packArgs.map((v, i, a) => a[i - 1] === "--expect-fingerprint" ? "0".repeat(64) : v), args => doPack(args, allowed));
+    const wrongAllowlist = [allowed[0], "native-u04-other-ar"];
+    rejectWithoutOutput(base, "pack same-count substitution", packArgs, args => doPack(args, wrongAllowlist));
+    rejectWithoutOutput(base, "unpack same-count substitution", unpackArgs, args => doUnpack(args, wrongAllowlist));
+    for (const [flag, replacement] of [["--sha", "b".repeat(40)], ["--run", "124"], ["--attempt", "2"]]) {
+      const badArgs = unpackArgs.map((v, i, a) => a[i - 1] === flag ? replacement : v);
+      rejectWithoutOutput(base, "external provenance " + flag, badArgs, args => doUnpack(args, allowed));
+    }
+    mkdirSync(join(root, "native-u04-unexpected-en"));
+    expectThrow("unexpected U04 matrix", () => collectMembers(root, allowed, { sha, runId: "123", attempt: "1" }));
+    rmSync(join(root, "native-u04-unexpected-en"), { recursive: true });
+    expectThrow("missing matrix", () => requireMatrixAllowlist([allowed[0]], allowed));
+    expectThrow("case-colliding matrix", () => requireMatrixAllowlist([allowed[0], allowed[0].toUpperCase()], allowed));
+    const testManifestPath = join(root, allowed[0], "manifest.json");
+    const originalManifest = readFileSync(testManifestPath, "utf8");
+    for (const [label, corrupt] of [
+      ["unsafe capture", manifest => { manifest.manifest[0].safe = false; }],
+      ["wrong state", manifest => { manifest.state = "u04-other"; }],
+      ["wrong dimensions", manifest => { manifest.manifest[0].width = 1; }],
+      ["unexpected manifest text", manifest => { manifest.manifest[0].text = "unapproved metadata"; }],
+    ]) {
+      const testManifest = JSON.parse(originalManifest);
+      corrupt(testManifest);
+      writeFileSync(testManifestPath, JSON.stringify(testManifest));
+      expectThrow(label, () => collectMembers(root, allowed, { sha, runId: "123", attempt: "1" }));
+    }
     const other = generateKeyPairSync("rsa", { modulusLength: 3072 });
     writeFileSync(join(base, "other-priv.pem"), other.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
-    expectThrow("wrong key", () => doUnpack(["--packet", packetPath, "--key", join(base, "other-priv.pem"), "--out", join(base, "bad3"), "--expect-matrices", "2", "--expect-fingerprint", fingerprint]));
+    expectThrow("wrong key", () => doUnpack(["--packet", packetPath, "--key", join(base, "other-priv.pem"), "--out", join(base, "bad3"), ...contextArgs], allowed));
     const weak = generateKeyPairSync("rsa", { modulusLength: 2048 });
     writeFileSync(join(base, "weak-pub.pem"), weak.publicKey.export({ type: "spki", format: "pem" }));
     expectThrow("RSA-2048 key", () => fingerprintOf(readFileSync(join(base, "weak-pub.pem"), "utf8")));
@@ -314,7 +389,7 @@ function doSelftest() {
     const badRoot = join(base, "bad-root");
     writeMatrix(badRoot, "en", sha, "999");
     writeMatrix(badRoot, "ar", sha, "123");
-    expectThrow("manifest provenance", () => collectMembers(badRoot, 2, { sha, runId: "123", attempt: "1" }));
+    expectThrow("manifest provenance", () => collectMembers(badRoot, allowed, { sha, runId: "123", attempt: "1" }));
     const evilContext = { packetId: randomBytes(16).toString("hex"), sha, runId: "123", attempt: "1", pubkeyFp: fingerprint };
     const evilInner = Buffer.from(JSON.stringify({ format: INNER_FORMAT, packet_id: evilContext.packetId, members: [{ p: "../evil.png", s: "0".repeat(64), b: 1, c: "AA==" }] }));
     const evil = encryptMembers(evilInner, pubPem, evilContext);
@@ -325,7 +400,7 @@ function doSelftest() {
     };
     const evilPath = join(base, "evil.json");
     writeFileSync(evilPath, JSON.stringify(evilOuter));
-    expectThrow("traversal member", () => doUnpack(["--packet", evilPath, "--key", join(base, "priv.pem"), "--out", join(base, "bad4"), "--expect-matrices", "1", "--expect-fingerprint", fingerprint]));
+    expectThrow("traversal member", () => doUnpack(["--packet", evilPath, "--key", join(base, "priv.pem"), "--out", join(base, "bad4"), ...contextArgs], allowed));
     console.log("TRANSFER_SELFTEST_OK");
   } finally {
     rmSync(base, { recursive: true, force: true });

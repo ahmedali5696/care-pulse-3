@@ -221,16 +221,17 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
         }
         return receipt;
       },
-      verify: async (receipt, verifySignal) => {
-        const { data: current } = await request<ApiEnvelope<AppointmentDetail>>(
+      verify: async (receipt, verifySignal, read) => {
+        const { data: current } = await read<ApiEnvelope<AppointmentDetail>>(
           "/api/appointments/" + currentDetail.id, { signal: verifySignal });
         verifySignal.throwIfAborted();
         if (current.id !== currentDetail.id || current.status !== "Cancelled" || current.revision !== receipt.appointment_revision) {
           throw new ApiError(503, "UNAVAILABLE");
         }
+        return { kind: "appointment", detail: current };
       },
-      reconcile: async reconcileSignal => {
-        await request<ApiEnvelope<AppointmentDetail>>("/api/appointments/" + currentDetail.id, { signal: reconcileSignal });
+      reconcile: async (reconcileSignal, read) => {
+        await read<ApiEnvelope<AppointmentDetail>>("/api/appointments/" + currentDetail.id, { signal: reconcileSignal });
       },
       onConfirmed: () => { setDone("cancelled"); onRefreshFacts(signal); },
       onDefinitiveError: error => rejectChange(errorNotice(error)),
@@ -260,24 +261,27 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
       if (beyondFrozen) body.extension_event_id = moveControl.current_extension!.event_id;
     }
     if (selection.startsAt && selection.endsAt) { body.starts_at = selection.startsAt; body.ends_at = selection.endsAt; }
+    const expectedStatus = currentDetail.status === "Waiting" && sameDay ? "Waiting" : "Booked";
     moveCommand.send({ ...createCommand("/api/appointments/" + currentDetail.id + "/reschedule", body), method: "POST" }, {
       validate: receipt => {
         if (!receipt || receipt.appointment_id !== currentDetail.id ||
-            !["Booked", "Waiting"].includes(receipt.status) ||
+            receipt.status !== expectedStatus || !Number.isSafeInteger(receipt.number) || receipt.number < 1 ||
+            (sameDay && receipt.number !== currentDetail.number) ||
             receipt.appointment_revision !== currentDetail.revision + 1 || receipt.service_date !== destination) {
           throw new ApiError(503, "UNAVAILABLE");
         }
         return receipt;
       },
-      verify: async (receipt, verifySignal) => {
-        const { data: current } = await request<ApiEnvelope<AppointmentDetail>>(
+      verify: async (receipt, verifySignal, read) => {
+        const { data: current } = await read<ApiEnvelope<AppointmentDetail>>(
           "/api/appointments/" + currentDetail.id, { signal: verifySignal });
         verifySignal.throwIfAborted();
         if (current.id !== currentDetail.id || current.service_date !== receipt.service_date || current.revision !== receipt.appointment_revision ||
             current.status !== receipt.status || current.number !== receipt.number) throw new ApiError(503, "UNAVAILABLE");
+        return { kind: "appointment", detail: current };
       },
-      reconcile: async reconcileSignal => {
-        await request<ApiEnvelope<AppointmentDetail>>("/api/appointments/" + currentDetail.id, { signal: reconcileSignal });
+      reconcile: async (reconcileSignal, read) => {
+        await read<ApiEnvelope<AppointmentDetail>>("/api/appointments/" + currentDetail.id, { signal: reconcileSignal });
       },
       onConfirmed: receipt => { setDone("moved:" + receipt.service_date + ":" + receipt.number); onRefreshFacts(signal); },
       onDefinitiveError: error => rejectChange(errorNotice(error)),

@@ -1,0 +1,35 @@
+import type { ApiEnvelope, Command, bindProtectedRequest } from "../../lib/api";
+import type { AppointmentDetail, BookingReceipt } from "./booking-model";
+
+type ProtectedRequest = ReturnType<typeof bindProtectedRequest>;
+export type GuardedEvidence =
+  | { kind: "booking"; receipt: BookingReceipt }
+  | { kind: "appointment"; detail: AppointmentDetail };
+export type GuardedReadback<T> = {
+  validate: (data: T) => T;
+  verify: (receipt: T, signal: AbortSignal, request: ProtectedRequest) => Promise<GuardedEvidence>;
+  reconcile: (signal: AbortSignal, request: ProtectedRequest) => Promise<void>;
+};
+export type DetachedGuardedRecovery = (request: ProtectedRequest, signal: AbortSignal) => Promise<GuardedEvidence>;
+
+export function createGuardedRecovery<T>(command: Command, { validate, verify, reconcile }: GuardedReadback<T>) {
+  let receipt: T | undefined;
+  return {
+    remember(confirmed: T) { receipt = confirmed; },
+    async recover(request: ProtectedRequest, signal: AbortSignal): Promise<GuardedEvidence> {
+      signal.throwIfAborted();
+      if (receipt === undefined) {
+        await reconcile(signal, request);
+        signal.throwIfAborted();
+        const { data } = await request<ApiEnvelope<T>>(command.path, {
+          method: "POST", body: command.body, idempotencyKey: command.key, signal,
+        });
+        signal.throwIfAborted();
+        receipt = validate(data);
+      }
+      const evidence = await verify(receipt, signal, request);
+      signal.throwIfAborted();
+      return evidence;
+    },
+  };
+}

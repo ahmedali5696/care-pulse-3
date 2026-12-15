@@ -20,9 +20,13 @@ on:
         type: string
         default: ''
       native_evidence_transfer:
-        description: Pack and upload the ciphertext-only T035 native evidence packet
+        description: Pack and upload the approved U-04 ciphertext-only native evidence packet
         type: boolean
         default: false
+      native_evidence_sha:
+        description: Exact authorized executable SHA for the U-04 native evidence exception
+        type: string
+        default: ''
       postgres_diagnostic:
         description: Focused diagnostics (full is required for acceptance)
         type: choice
@@ -127,6 +131,7 @@ jobs:
           INPUT_T133_TERMINAL: ${{ inputs.t133_terminal }}
           INPUT_T133_SHA: ${{ inputs.t133_sha }}
           INPUT_NATIVE_EVIDENCE_TRANSFER: ${{ inputs.native_evidence_transfer }}
+          INPUT_NATIVE_EVIDENCE_SHA: ${{ inputs.native_evidence_sha }}
         run: |
           set -euo pipefail
           python3 -m ops.foundation_acceptance validate-request
@@ -236,7 +241,7 @@ jobs:
       CP_B04_SPIKE: ${{ inputs.b04_spike || false }}
       CP_T133_MODE: ${{ inputs.t133_terminal || false }}
       CP_T133_SHA: ${{ inputs.t133_sha || '' }}
-      CP_NATIVE_EVIDENCE_TRANSFER: ${{ inputs.native_evidence_transfer || false }}
+      CP_NATIVE_EVIDENCE_TRANSFER: ${{ needs.inputs-and-build.outputs.native_evidence_transfer }}
       CP_FOUNDATION_LANE: ${{ matrix.lane }}
       CP_FOUNDATION_MODE: ${{ needs.inputs-and-build.outputs.mode }}
       CP_FOUNDATION_RECEIPT_PATH: ${{ needs.inputs-and-build.outputs.mode != 'browser-diagnostic' && format('{0}/foundation-full-receipt.json', github.workspace) || '' }}
@@ -380,7 +385,7 @@ jobs:
         if: ${{ matrix.lane == 'ordinary-db-core' || matrix.lane == 'ordinary-db-clinical' || matrix.lane == 'ordinary-stack' || matrix.lane == 'historical' || (matrix.lane == 'standard' && (needs.inputs-and-build.outputs.mode == 'b04-spike' || needs.inputs-and-build.outputs.mode == 't133')) }}
         shell: pwsh
         env:
-          CP_NATIVE_EVIDENCE_PUBLIC_KEY: ${{ matrix.lane == 'ordinary-stack' && vars.CP_NATIVE_EVIDENCE_PUBLIC_KEY || '' }}
+          CP_NATIVE_EVIDENCE_PUBLIC_KEY: ${{ matrix.lane == 'ordinary-stack' && needs.inputs-and-build.outputs.native_evidence_transfer == 'true' && vars.CP_U04_NATIVE_EVIDENCE_PUBLIC_KEY || '' }}
         run: |
           if ($PSVersionTable.PSVersion.ToString() -ne '7.6.7') { exit 1 }
           & pwsh -NoProfile -File ops/check.ps1 integration
@@ -442,8 +447,8 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' && needs.inputs-and-build.outputs.native_evidence_transfer == 'true' && matrix.lane == 'ordinary-stack' && success() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2, Node.js 24
         with:
-          name: foundation-native-evidence-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
-          path: ${{ runner.temp }}/native-evidence-packet.json
+          name: foundation-u04-native-evidence-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/u04-native-evidence-packet.json
           retention-days: 1
           archive: true
           overwrite: false

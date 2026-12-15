@@ -136,8 +136,8 @@ export function UrgentReplacement({ detail, control, queueRevision, onRefreshFac
         }
         return receipt;
       },
-      verify: async (receipt, verifySignal) => {
-        const { data: created } = await request<ApiEnvelope<AppointmentDetail>>(
+      verify: async (receipt, verifySignal, read) => {
+        const { data: created } = await read<ApiEnvelope<AppointmentDetail>>(
           "/api/appointments/" + receipt.replacement_appointment_id, { signal: verifySignal });
         verifySignal.throwIfAborted();
         if (created.id !== receipt.replacement_appointment_id || created.status !== "Waiting" ||
@@ -145,13 +145,14 @@ export function UrgentReplacement({ detail, control, queueRevision, onRefreshFac
             created.net_egp !== quote.net_egp || created.number !== receipt.new_number) {
           throw new ApiError(503, "UNAVAILABLE");
         }
-        const { data: original } = await request<ApiEnvelope<AppointmentDetail>>(
+        const { data: original } = await read<ApiEnvelope<AppointmentDetail>>(
           "/api/appointments/" + detail.id, { signal: verifySignal });
         verifySignal.throwIfAborted();
         if (original.id !== detail.id || original.status !== "Cancelled" || original.revision !== receipt.appointment_revision) throw new ApiError(503, "UNAVAILABLE");
+        return { kind: "appointment", detail: created };
       },
-      reconcile: async reconcileSignal => {
-        await request<ApiEnvelope<AppointmentDetail>>("/api/appointments/" + detail.id, { signal: reconcileSignal });
+      reconcile: async (reconcileSignal, read) => {
+        await read<ApiEnvelope<AppointmentDetail>>("/api/appointments/" + detail.id, { signal: reconcileSignal });
       },
       onConfirmed: receipt => { setConfirmed(receipt); onRefreshFacts(signal); },
       onDefinitiveError: error => onRejected(errorNotice(error)),

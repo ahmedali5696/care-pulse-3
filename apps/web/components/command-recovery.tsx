@@ -3,14 +3,14 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useTranslations } from "next-intl";
 import { ApiError, bindProtectedRequest, type ApiEnvelope, type RecoveryCommand, type Session } from "../lib/api";
-import { validateReceipt, verifyFrozenSnapshot, type AppointmentDetail, type BookingBody, type BookingReceipt } from "./appointments/booking-model";
+import { validateReceipt, verifyFrozenSnapshot, type BookingBody, type BookingReceipt } from "./appointments/booking-model";
+import type { DetachedGuardedRecovery, GuardedEvidence } from "./appointments/guarded-recovery";
 import { ServiceSnapshot } from "./appointments/service-price";
 import type { PatientFields, ReadPatient } from "./patients/patient-model";
 import styles from "./clinic-shell.module.css";
 
 type RecoveryEvidence =
-  | { kind: "booking"; receipt: BookingReceipt }
-  | { kind: "appointment"; detail: AppointmentDetail }
+  | GuardedEvidence
   | { kind: "registration"; patient: Pick<ReadPatient, "id" | "name_parts"> }
   | { kind: "current"; patient: Pick<ReadPatient, "id" | "name_parts" | "archived" | "demographic_revision" | "lifecycle_revision">; comparisons: { field: keyof PatientFields; intended: unknown; current: unknown }[]; requestedArchived?: boolean; differs: boolean };
 
@@ -23,6 +23,7 @@ type Pending = {
   busy: boolean;
   error: boolean;
   receipt?: BookingReceipt;
+  recoverGuarded?: DetachedGuardedRecovery;
   evidence?: RecoveryEvidence;
 };
 
@@ -45,80 +46,26 @@ async function recoverBooking(pending: Pending, request: ReturnType<typeof bindP
   return { kind: "booking", receipt };
 }
 
-function isRecordValue(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
-async function recoverAppointmentChange(
+async function recoverRoutineIntake(
   pending: Pending,
   request: ReturnType<typeof bindProtectedRequest>,
   signal: AbortSignal,
 ): Promise<RecoveryEvidence> {
   const { command } = pending;
-  const body = isRecordValue(command.body) ? command.body : {};
-  const segments = command.path.split("/").filter(Boolean);
-  const appointmentId = segments[1] === "appointments" && segments[2] && UUID.test(segments[2])
-    ? segments[2] : null;
-  if (appointmentId) {
-    await request<ApiEnvelope<AppointmentDetail>>("/api/appointments/" + appointmentId, { signal });
-  } else {
-    const query = new URLSearchParams({ patient_id: String(body.patient_id ?? ""), limit: "25" });
-    if (typeof body.service_date === "string") query.set("service_date", body.service_date);
-    await request("/api/appointments?" + query, { signal });
-  }
+  const body = command.body as BookingBody;
+  const query = new URLSearchParams({ patient_id: body.patient_id, service_date: body.service_date, limit: "25" });
+  await request("/api/appointments?" + query, { signal });
   signal.throwIfAborted();
-  const { data } = await request<ApiEnvelope<unknown>>(command.path, {
+  const { data } = await request<ApiEnvelope<BookingReceipt>>(command.path, {
     method: "POST", body: command.body, idempotencyKey: command.key, signal,
   });
   signal.throwIfAborted();
-  if (!isRecordValue(data)) throw new ApiError(503, "UNAVAILABLE");
-  const action = segments[segments.length - 1] ?? "";
-  const isIntake = segments[1] === "intake";
-  if (isIntake) {
-    const receipt = data as unknown as BookingReceipt;
-    const isRoutine = action === "routine";
-    if (isRoutine) {
-      validateReceipt(receipt, body as BookingBody, "Waiting", "ROUTINE", "MAIN");
-    } else if (!receipt || receipt.patient_id !== body.patient_id || receipt.status !== "Waiting" ||
-        receipt.service_type !== "NEW_EXAMINATION" ||
-        receipt.classification !== (action === "urgent" ? "URGENT" : "EMERGENCY") ||
-        receipt.lane !== (action === "urgent" ? "MAIN" : "EMERGENCY") ||
-        receipt.base_egp !== body.expected_base_egp || receipt.net_egp !== body.expected_net_egp ||
-        receipt.is_free !== (receipt.net_egp === "0.00") || (action === "urgent" && receipt.is_free)) {
-      throw new ApiError(503, "UNAVAILABLE");
-    }
-    const { data: current } = await request<ApiEnvelope<BookingReceipt>>(
-      "/api/appointments/" + receipt.id, { signal });
-    signal.throwIfAborted();
-    verifyFrozenSnapshot(current, receipt);
-    return { kind: "booking", receipt };
-  }
-  if (!appointmentId) throw new ApiError(503, "UNAVAILABLE");
-  if (action === "replace-urgent") {
-    const replacementId = data.replacement_appointment_id;
-    if (typeof replacementId !== "string" || !UUID.test(replacementId) || replacementId === appointmentId ||
-        data.status !== "Cancelled" || data.new_status !== "Waiting") {
-      throw new ApiError(503, "UNAVAILABLE");
-    }
-    const { data: created } = await request<ApiEnvelope<AppointmentDetail>>(
-      "/api/appointments/" + replacementId, { signal });
-    signal.throwIfAborted();
-    if (created.status !== "Waiting" || created.classification !== "URGENT") throw new ApiError(503, "UNAVAILABLE");
-    const { data: original } = await request<ApiEnvelope<AppointmentDetail>>(
-      "/api/appointments/" + appointmentId, { signal });
-    signal.throwIfAborted();
-    if (original.status !== "Cancelled") throw new ApiError(503, "UNAVAILABLE");
-    return { kind: "appointment", detail: created };
-  }
-  if (data.appointment_id !== appointmentId) throw new ApiError(503, "UNAVAILABLE");
-  const { data: current } = await request<ApiEnvelope<AppointmentDetail>>(
-    "/api/appointments/" + appointmentId, { signal });
+  const receipt = validateReceipt(data, body, "Waiting", "ROUTINE", "MAIN");
+  const { data: current } = await request<ApiEnvelope<BookingReceipt>>(
+    "/api/appointments/" + receipt.id, { signal });
   signal.throwIfAborted();
-  const expectedStatus = action === "cancel" ? "Cancelled" : action === "check-in" ? "Waiting" : current.status;
-  if (current.status !== expectedStatus) throw new ApiError(503, "UNAVAILABLE");
-  if (action === "reschedule" && data.service_date !== body.service_date) throw new ApiError(503, "UNAVAILABLE");
-  if (action === "reschedule" && current.service_date !== body.service_date) throw new ApiError(503, "UNAVAILABLE");
-  return { kind: "appointment", detail: current };
+  verifyFrozenSnapshot(current, receipt);
+  return { kind: "booking", receipt };
 }
 
 async function recoverPatient(pending: Pending, request: ReturnType<typeof bindProtectedRequest>, signal: AbortSignal): Promise<RecoveryEvidence> {
@@ -163,12 +110,12 @@ export function useCommandRecovery(session: Session, signal: AbortSignal, pathna
     return () => signal.removeEventListener("abort", clear);
   }, [signal, clear]);
 
-  const begin = useCallback((command: RecoveryCommand) => {
+  const begin = useCallback((command: RecoveryCommand, recoverGuarded?: DetachedGuardedRecovery) => {
     if (signal.aborted) return null;
     const active = current.current;
     if (active) return active.command === command && !active.detached ? active.attempt.signal : null;
     const attempt = new AbortController();
-    publish({ command, session, pathname, attempt, detached: false, busy: false, error: false });
+    publish({ command, session, pathname, attempt, detached: false, busy: false, error: false, recoverGuarded });
     return attempt.signal;
   }, [session, signal, pathname, publish]);
 
@@ -203,10 +150,12 @@ export function useCommandRecovery(session: Session, signal: AbortSignal, pathna
     const requestSignal = AbortSignal.any([signal, attempt.signal, AbortSignal.timeout(30_000)]);
     const request = bindProtectedRequest(recovery.session, signal);
     try {
-      const evidence = recovery.command.path === "/api/appointments" ? await recoverBooking(recovery, request, requestSignal) :
-        recovery.command.path.startsWith("/api/appointments/") || recovery.command.path.startsWith("/api/intake/")
-          ? await recoverAppointmentChange(recovery, request, requestSignal)
-          : await recoverPatient(recovery, request, requestSignal);
+      const path = recovery.command.path;
+      const evidence = recovery.recoverGuarded ? await recovery.recoverGuarded(request, requestSignal) :
+        path === "/api/appointments" ? await recoverBooking(recovery, request, requestSignal) :
+        path === "/api/intake/routine" ? await recoverRoutineIntake(recovery, request, requestSignal) :
+        path.startsWith("/api/patients") ? await recoverPatient(recovery, request, requestSignal) : null;
+      if (!evidence) throw new ApiError(503, "UNAVAILABLE");
       requestSignal.throwIfAborted();
       if (current.current === recovery) publish({ ...recovery, busy: false, evidence });
     } catch {

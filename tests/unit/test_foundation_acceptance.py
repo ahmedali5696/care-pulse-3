@@ -287,10 +287,15 @@ def test_unapproved_modes_on_push_fail(env):
         acceptance.validate_request({**push, "INPUT_NATIVE_EVIDENCE_TRANSFER": "true"})
 
 
-def test_native_evidence_transfer_stays_full_mode(env):
-    normalized = acceptance.validate_request(
-        {**env, "INPUT_NATIVE_EVIDENCE_TRANSFER": "true"}
-    )
+def test_native_evidence_transfer_stays_full_mode(us4_env):
+    transfer = {
+        **us4_env,
+        "INPUT_POSTGRES_DIAGNOSTIC": "full",
+        "INPUT_NATIVE_EVIDENCE_TRANSFER": "true",
+        "INPUT_NATIVE_EVIDENCE_SHA": us4_env["GITHUB_SHA"],
+        "GITHUB_RUN_ATTEMPT": "1",
+    }
+    normalized = acceptance.validate_request(transfer)
     assert normalized["mode"] == "full"
     assert normalized["native_evidence_transfer"] == "true"
     assert json.loads(normalized["matrix"]) == [
@@ -300,6 +305,24 @@ def test_native_evidence_transfer_stays_full_mode(env):
         "historical",
         "compat",
     ]
+    for changes in (
+        {"INPUT_NATIVE_EVIDENCE_SHA": ""},
+        {"INPUT_NATIVE_EVIDENCE_SHA": "b" * 40},
+        {"GITHUB_RUN_ATTEMPT": "2"},
+        {"INPUT_NATIVE_EVIDENCE_TRANSFER": "false"},
+        {"INPUT_POSTGRES_DIAGNOSTIC": "wave5-us4"},
+    ):
+        with pytest.raises(ValueError):
+            acceptance.validate_request({**transfer, **changes})
+    unrelated_ref = "refs/heads/development"
+    with pytest.raises(ValueError):
+        acceptance.validate_request(
+            {
+                **transfer,
+                "GITHUB_REF": unrelated_ref,
+                "GITHUB_WORKFLOW_REF": f"{transfer['GITHUB_REPOSITORY']}/.github/workflows/foundation.yml@{unrelated_ref}",
+            }
+        )
 
 
 @pytest.mark.parametrize(

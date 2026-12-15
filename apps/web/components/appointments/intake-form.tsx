@@ -145,15 +145,16 @@ function CheckinIntake({ patient, date, generation, refreshScope, onRefreshFacts
         }
         return data;
       },
-      verify: async (receipt, verifySignal) => {
-        const { data: current } = await request<ApiEnvelope<AppointmentDetail>>(
+      verify: async (receipt, verifySignal, read) => {
+        const { data: current } = await read<ApiEnvelope<AppointmentDetail>>(
           "/api/appointments/" + receipt.appointment_id, { signal: verifySignal });
         verifySignal.throwIfAborted();
         if (current.id !== receipt.appointment_id || current.status !== "Waiting" ||
             current.revision !== receipt.appointment_revision) throw new ApiError(503, "UNAVAILABLE");
+        return { kind: "appointment", detail: current };
       },
-      reconcile: async reconcileSignal => {
-        await request<ApiEnvelope<AppointmentDetail>>("/api/appointments/" + detail.id, { signal: reconcileSignal });
+      reconcile: async (reconcileSignal, read) => {
+        await read<ApiEnvelope<AppointmentDetail>>("/api/appointments/" + detail.id, { signal: reconcileSignal });
       },
       onConfirmed: receipt => { setConfirmed(receipt); onRefreshFacts(signal); },
       onConflict: () => { setDetail(null); setQueueRevision(null); setPresence(false); onRefreshFacts(signal); },
@@ -300,15 +301,16 @@ function PricedIntake({ mode, patient, selection, onRefreshFacts, onNextIntake }
         }
         return receipt;
       },
-      verify: async (receipt, verifySignal) => {
-        const { data: current } = await request<ApiEnvelope<BookingReceipt>>(
+      verify: async (receipt, verifySignal, read) => {
+        const { data: current } = await read<ApiEnvelope<BookingReceipt>>(
           "/api/appointments/" + receipt.id, { signal: verifySignal });
         verifySignal.throwIfAborted();
         verifyFrozenSnapshot(current, receipt);
+        return { kind: "booking", receipt };
       },
-      reconcile: async reconcileSignal => {
+      reconcile: async (reconcileSignal, read) => {
         const query = new URLSearchParams({ patient_id: patient.id, limit: "25" });
-        await request<ApiEnvelope<{ items: BookingReceipt[] }>>("/api/appointments?" + query, { signal: reconcileSignal });
+        await read<ApiEnvelope<{ items: BookingReceipt[] }>>("/api/appointments?" + query, { signal: reconcileSignal });
       },
       onConfirmed: receipt => { setConfirmed(receipt); onRefreshFacts(signal); },
       onConflict: () => { setQuoted(null); setPresence(false); onRefreshFacts(signal); },

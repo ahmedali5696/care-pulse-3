@@ -135,7 +135,7 @@ images = re.findall(r'^\s*(?:FROM|image:)\s+(\S+)', Path('compose.yaml').read_te
 require(images == ['postgres:17.11-bookworm@sha256:858bb5e98eed02eb8cafbcdc007f9a65d1b613972028944a8ec2133ccaf80d27','axllent/mailpit:v1.31.6@sha256:23fe39e81bde596a918000b3135c0f85dc8bb4c9ea6be274b051143f3e300387','clamav/clamav:1.5.4-debian13-slim@sha256:d7ede3cefeaf3b8a72ebcdee849d13f504bbca3f3b3cfade5bc7b6ee06a4f62c'], 'compose.yaml approved image references')
 # Fingerprint whole files so added commands cannot evade line-prefix checks.
 approved_bootstrap_files = {
-    '.github/workflows/foundation.yml': '32eec5e7754c4695a02b64f9324c79eedc62fbee8f01faacf0a9a14dbdea023b',
+    '.github/workflows/foundation.yml': '60a3b4174eeed532e53efefc3617fadeb5ab2f28ce204bd7721c50f9ad3c2457',
     '.github/workflows/fast-feedback.yml': 'f1b2a9e798fc7e0d5477a61c852e6ee295d00d4bd685cb7f8f52ca802ba972e6',
     'compose.yaml': '3e2ec9c60cb7cb57d54f6364d870b6d8b19911a78727c79fe36aa838dd66c79c',
     'compose.compat.yaml': 'b5db3597e5b57d9cde63858cd66960950a37eca35b546619ee7e5fc962d8ddf2',
@@ -171,7 +171,7 @@ print('PASS approved manifests, complete locks, installed Python closure, privat
         }
         'web' {
             Invoke-Checked pnpm @('typecheck')
-            foreach ($webSuite in @('apps/web/auth/signing.test.ts', 'apps/web/mail/delivery-material.test.ts', 'apps/web/lib/format.test.ts')) {
+            foreach ($webSuite in @('apps/web/auth/signing.test.ts', 'apps/web/mail/delivery-material.test.ts', 'apps/web/lib/format.test.ts', 'apps/web/components/appointments/guarded-recovery.test.ts')) {
                 $tapReport = Join-Path $(if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }) ((Split-Path $webSuite -Leaf) + '.tap')
                 & node --no-warnings --experimental-strip-types --test --test-reporter=tap $webSuite | Tee-Object -FilePath $tapReport
                 if ($LASTEXITCODE -ne 0) { throw "Node tests failed: $webSuite (exit $LASTEXITCODE)" }
@@ -2535,10 +2535,17 @@ PY
 fi
 if [ "${CP_NATIVE_EVIDENCE_TRANSFER:-false}" = true ] && [ "$foundation_lane" = ordinary-stack ]; then
   test "$foundation_full" = true
+  test "$foundation_coverage_verified" = true
+  test "$GITHUB_RUN_ATTEMPT" = 1
   test -n "${CP_NATIVE_EVIDENCE_PUBLIC_KEY:-}"
-  printf '%s' "$CP_NATIVE_EVIDENCE_PUBLIC_KEY" > "$RUNNER_TEMP/native-evidence-pubkey.pem"
-  node ops/native-evidence-transfer.mjs pack --root "$private" --key "$RUNNER_TEMP/native-evidence-pubkey.pem" --out "$RUNNER_TEMP/native-evidence-packet.json" --sha "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --expect-matrices 39 --expect-fingerprint 0ae83e1a1e79173a50bd371d432ef85e617e9a1463615c79847bae15ab877f5a
-  rm -f "$RUNNER_TEMP/native-evidence-pubkey.pem"
+  if grep -aRF -f "$private/canaries" "$private"/native-u04-* > /dev/null; then
+    echo 'FAIL U04 native evidence canary scan'; exit 1
+  else
+    code=$?; test "$code" -eq 1
+  fi
+  printf '%s' "$CP_NATIVE_EVIDENCE_PUBLIC_KEY" > "$private/u04-native-evidence-pubkey.pem"
+  node ops/native-evidence-transfer.mjs pack --root "$private" --key "$private/u04-native-evidence-pubkey.pem" --out "$RUNNER_TEMP/u04-native-evidence-packet.json" --sha "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --expect-fingerprint 2795f70f75801b61eeba40a898ea65719b17ce866f5b45e8d29f2a856e6f1ba8
+  rm -f "$private/u04-native-evidence-pubkey.pem"
 fi
 if [ "$foundation_lane" = ordinary-stack ]; then
   printf '### Provisional ordinary-stack checks (before scoped cleanup)\n- %s mandatory JUnit/TAP cases, zero skips; service and runtime probes passed.\n' "$foundation_tests" >> "$GITHUB_STEP_SUMMARY"

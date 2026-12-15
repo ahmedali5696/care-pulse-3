@@ -266,6 +266,7 @@ def validate_request(env: dict[str, str]) -> dict[str, str]:
     spike = env.get("INPUT_B04_SPIKE") == "true"
     terminal = env.get("INPUT_T133_TERMINAL") == "true"
     native_evidence = env.get("INPUT_NATIVE_EVIDENCE_TRANSFER") == "true"
+    native_sha = env.get("INPUT_NATIVE_EVIDENCE_SHA", "")
     terminal_sha = env.get("INPUT_T133_SHA", "")
     if (
         (spike and terminal)
@@ -287,6 +288,18 @@ def validate_request(env: dict[str, str]) -> dict[str, str]:
         diagnostic != "full" or spike or terminal or terminal_sha or native_evidence
     ):
         raise ValueError("nonstandard Foundation mode requires manual dispatch")
+    if native_evidence:
+        if (
+            native_sha != context["sha"]
+            or context["attempt"] != "1"
+            or context["repository"] != "ahmedali5696/care-pulse-3"
+            or context["ref"] != "refs/heads/feature/wave-5-frontend-and-e2e"
+        ):
+            raise ValueError(
+                "U04 native evidence requires the authorized repository, ref, exact SHA and first attempt"
+            )
+    elif native_sha:
+        raise ValueError("U04 native evidence SHA without enabled transfer")
     if diagnostic in BROWSER_DIAGNOSTICS.values() and (
         context["repository"] != "ahmedali5696/care-pulse-3"
         or context["ref"] != "refs/heads/feature/wave-5-frontend-and-e2e"
