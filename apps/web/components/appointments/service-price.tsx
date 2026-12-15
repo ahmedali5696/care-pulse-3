@@ -19,7 +19,7 @@ export function ServicePrice({ discount, onDiscount, quote, disabled, canQuote, 
   const invalidValue = !validDiscountValue(discount);
   const invalidReason = !validDiscountReason(discount);
   return <section className={styles.section} aria-labelledby={uid + "-price"}>
-    <h3 id={uid + "-price"}>{t("discount")}</h3>
+    <h3 id={uid + "-price"}>{t("priceAndDiscount")}</h3>
     <div className={styles.fields}>
       <label className={styles.field}><span>{t("discount")}</span>
         <select disabled={disabled || quoteBusy} value={discount.discount_type} onChange={event => {

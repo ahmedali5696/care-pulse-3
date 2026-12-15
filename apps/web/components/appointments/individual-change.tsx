@@ -25,6 +25,10 @@ type RescheduleReceipt = {
   appointment_id: string; status: string; appointment_revision: number;
   service_date: string; number: number;
 };
+type ConfirmedChange = {
+  kind: "cancelled" | "moved";
+  status: string; service_date: string; number: number;
+};
 
 function errorNotice(error: unknown): Notice {
   if (error instanceof ApiError) {
@@ -54,7 +58,7 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
   const [cancelReason, setCancelReason] = useState("");
   const [moveReason, setMoveReason] = useState("");
   const [presence, setPresence] = useState(false);
-  const [done, setDone] = useState<string | null>(null);
+  const [done, setDone] = useState<ConfirmedChange | null>(null);
   const cancelCommand = useGuardedCommand<CancelReceipt>();
   const moveCommand = useGuardedCommand<RescheduleReceipt>();
   const summary = useRef<HTMLParagraphElement | null>(null);
@@ -225,7 +229,8 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
         const { data: current } = await read<ApiEnvelope<AppointmentDetail>>(
           "/api/appointments/" + currentDetail.id, { signal: verifySignal });
         verifySignal.throwIfAborted();
-        if (current.id !== currentDetail.id || current.status !== "Cancelled" || current.revision !== receipt.appointment_revision) {
+        if (current.id !== currentDetail.id || current.status !== "Cancelled" || current.revision !== receipt.appointment_revision ||
+            current.service_date !== currentDetail.service_date || current.number !== currentDetail.number) {
           throw new ApiError(503, "UNAVAILABLE");
         }
         return { kind: "appointment", detail: current };
@@ -233,7 +238,10 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
       reconcile: async (reconcileSignal, read) => {
         await read<ApiEnvelope<AppointmentDetail>>("/api/appointments/" + currentDetail.id, { signal: reconcileSignal });
       },
-      onConfirmed: () => { setDone("cancelled"); onRefreshFacts(signal); },
+      onConfirmed: receipt => {
+        setDone({ kind: "cancelled", status: receipt.status, service_date: currentDetail.service_date, number: currentDetail.number });
+        onRefreshFacts(signal);
+      },
       onDefinitiveError: error => rejectChange(errorNotice(error)),
     });
   }
@@ -283,7 +291,10 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
       reconcile: async (reconcileSignal, read) => {
         await read<ApiEnvelope<AppointmentDetail>>("/api/appointments/" + currentDetail.id, { signal: reconcileSignal });
       },
-      onConfirmed: receipt => { setDone("moved:" + receipt.service_date + ":" + receipt.number); onRefreshFacts(signal); },
+      onConfirmed: receipt => {
+        setDone({ kind: "moved", status: receipt.status, service_date: receipt.service_date, number: receipt.number });
+        onRefreshFacts(signal);
+      },
       onDefinitiveError: error => rejectChange(errorNotice(error)),
     });
   }
@@ -291,26 +302,28 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
   const notice = factsError ?? rejection;
   const moveNotice = cancelCommand.unknown || moveCommand.unknown ? t("unknown") :
     notice ? t(notice === "unavailable" ? "changeUnavailable" : notice === "denied" ? "changeDenied" : notice) : null;
+  const displayedFacts = done ?? currentDetail;
+  const displayedStatus = history.has("values." + displayedFacts.status) ? history("values." + displayedFacts.status) : history("unknownValue");
 
   return <section className={styles.panel} aria-labelledby={uid + "-change-title"}>
     <div className={styles.heading}>
       <h2 id={uid + "-change-title"}>{t("title")}</h2>
-      <button type="button" className="button-secondary" disabled={recovery.locked} onClick={() => {
+      {!done && <button type="button" className="button-secondary" disabled={recovery.locked} onClick={() => {
         if (!recovery.isLocked()) onClose();
-      }}>{t("closeChange")}</button>
+      }}>{t("closeChange")}</button>}
     </div>
     <dl className={styles.details}>
-      <div><dt>{history("number")}</dt><dd className={styles.numeric}>{currentDetail.number}</dd></div>
+      <div><dt>{history("number")}</dt><dd className={styles.numeric}>{displayedFacts.number}</dd></div>
       <div><dt>{history("appointmentId")}</dt><dd><bdi dir="ltr">{currentDetail.id}</bdi></dd></div>
-      <div><dt>{history("status")}</dt><dd>{history.has("values." + currentDetail.status) ? history("values." + currentDetail.status) : history("unknownValue")}</dd></div>
-      <div><dt>{history("date")}</dt><dd><time dateTime={currentDetail.service_date}>{formatCalendarDay(currentDetail.service_date, locale)}</time></dd></div>
+      <div><dt>{history("status")}</dt><dd>{displayedStatus}</dd></div>
+      <div><dt>{history("date")}</dt><dd><time dateTime={displayedFacts.service_date}>{formatCalendarDay(displayedFacts.service_date, locale)}</time></dd></div>
     </dl>
     {done ? <section className={styles.section}>
       <h3 ref={doneHeading} tabIndex={-1} className={styles.status}>
-        {done === "cancelled" ? t("cancelledConfirmed") :
-          t("rescheduledConfirmed", { date: formatCalendarDay(done.split(":")[1]!, locale), id: currentDetail.id, number: done.split(":")[2] })}
+        {done.kind === "cancelled" ? t("cancelledConfirmed") :
+          t("rescheduledConfirmed", { date: formatCalendarDay(done.service_date, locale), status: displayedStatus, number: done.number })}
       </h3>
-      {done.startsWith("moved:") && currentDetail.status === "Waiting" && currentDetail.service_date !== done.split(":")[1] &&
+      {done.kind === "moved" && currentDetail.status === "Waiting" && currentDetail.service_date !== done.service_date &&
         <p>{t("newAttendanceRequired")}</p>}
       <button type="button" className="button-secondary" disabled={recovery.locked} onClick={() => {
         if (!recovery.isLocked()) onClose();
@@ -326,9 +339,10 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
         <p className={styles.muted}>{t("cancelDescription")}</p>
         <label className={styles.field}><span>{t("reason")}</span>
           <input dir="auto" autoComplete="off" required disabled={locked} value={cancelReason}
-            aria-invalid={!cancelReasonReady || undefined} onChange={event => setCancelReason(event.target.value)} />
+            aria-invalid={!cancelReasonReady || undefined} aria-describedby={!cancelReasonReady ? uid + "-cancel-reason" : undefined}
+            onChange={event => setCancelReason(event.target.value)} />
         </label>
-        {!cancelReasonReady && <p className={styles.error}>{t("reasonRequired")}</p>}
+        {!cancelReasonReady && <p id={uid + "-cancel-reason"} className={styles.error}>{t("reasonRequired")}</p>}
         {isFollowup && !control && <p className={styles.error}>{t("cancelEvidenceUnavailable")}</p>}
         {!queueReady && <p className={styles.muted}>{t("queueEvidenceUnavailable")}</p>}
         <div className={styles.actions}>
@@ -366,9 +380,10 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
           onRefresh={reloadFacts} />
         <label className={styles.field}><span>{t("reason")}</span>
           <input dir="auto" autoComplete="off" required disabled={locked} value={moveReason}
-            aria-invalid={!moveReasonReady || undefined} onChange={event => setMoveReason(event.target.value)} />
+            aria-invalid={!moveReasonReady || undefined} aria-describedby={!moveReasonReady ? uid + "-move-reason" : undefined}
+            onChange={event => setMoveReason(event.target.value)} />
         </label>
-        {!moveReasonReady && <p className={styles.error}>{t("reasonRequired")}</p>}
+        {!moveReasonReady && <p id={uid + "-move-reason"} className={styles.error}>{t("reasonRequired")}</p>}
         {currentDetail.classification === "URGENT" && <>
           <label><input type="checkbox" checked={presence} disabled={locked || !selection}
             onChange={event => setPresence(event.target.checked)} /> {t("presenceUrgent")}</label>

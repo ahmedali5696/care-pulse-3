@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { captureNativeMatrix } from "./native-evidence";
+import { captureNativeMatrix, type ReviewWitness } from "./native-evidence";
 
 const origin = "http://127.0.0.1:3000";
 const repository = resolve(__dirname, "../..");
@@ -329,23 +329,110 @@ async function switchLocale(page: Page, locale: "en" | "ar") {
   await expect(page.locator("html")).toHaveAttribute("dir", locale === "ar" ? "rtl" : "ltr");
 }
 
-async function captureReviewState(page: Page, state: string, anchor: Locator) {
-  await expect(anchor).toBeVisible();
-  // Keep the actual review region in view as the existing matrix resizes the viewport.
-  const scrolling = await anchor.evaluateHandle(element => {
-    const controller = new AbortController();
-    const align = () => element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
-    align();
-    window.addEventListener("resize", align, { signal: controller.signal });
-    return controller;
+const witness = (name: string, locator: Locator, context = false): ReviewWitness => ({ name, locator, context });
+const labelled = (control: Locator) => control.locator("..");
+
+async function captureReviewState(page: Page, state: string, witnesses: ReviewWitness[], verify: () => Promise<void>) {
+  await captureNativeMatrix(page, state, { witnesses, verify });
+}
+
+async function captureIntakeState(page: Page, state: "u04-intake-ready" | "u04-intake" | "u04-urgent-quoted", locale: "en" | "ar") {
+  const ar = locale === "ar";
+  const emergency = state === "u04-intake-ready";
+  const quoted = state !== "u04-intake";
+  const mode = emergency ? (ar ? "طارئ" : "Emergency") : (ar ? "عاجل مدفوع" : "Paid urgent");
+  const form = page.getByRole("form", { name: mode, exact: true });
+  const presence = form.getByLabel(ar ? "أؤكد أن المريض حاضر جسديًا الآن." : presenceLabel, { exact: true });
+  const submit = form.getByRole("button", { name: ar ? "تأكيد الحضور" : "Confirm attendance", exact: true });
+  const quote = form.getByText(ar ? "صافي قيمة الخدمة" : "Net service value", { exact: true });
+  const quoteHeading = form.getByRole("heading", { name: ar ? "عرض السعر الحالي" : "Current price quote", exact: true });
+  const quoteAction = form.getByRole("button", { name: ar ? "الحصول على عرض السعر" : "Get price quote", exact: true });
+  const witnesses = [
+    ...(quoted ? [witness("net-quote", quote.locator("..")), witness("net-value", quote.locator("xpath=following-sibling::dd"))] :
+      [witness("quote-heading", quoteHeading), witness("request-quote", quoteAction)]),
+    witness("presence", labelled(presence)),
+    witness("confirm-attendance", submit),
+    witness("quote-context", quoted ? quoteHeading : form.getByRole("heading", { name: mode, exact: true }), true),
+    ...(!emergency ? [witness("selected-slot", labelled(page.getByRole("radio", { name: ar ? "يوم مفتوح · دون وقت محدد" : "Open day · no fixed time" })), true)] : []),
+    witness("patient-context", page.getByRole("heading", { name: ar ? "المريض المحدد" : "Selected patient", exact: true }), true),
+    witness("intake-mode", labelled(page.getByRole("radio", { name: mode, exact: true })), true),
+  ];
+  await captureReviewState(page, state, witnesses, async () => {
+    await expect(page.getByRole("radio", { name: mode, exact: true })).toBeChecked();
+    await expect(page.getByRole("heading", { name: ar ? "المريض المحدد" : "Selected patient", exact: true })).toBeVisible();
+    if (!emergency) await expect(page.getByRole("radio", { name: ar ? "يوم مفتوح · دون وقت محدد" : "Open day · no fixed time" })).toBeChecked();
+    if (quoted) {
+      await expect(quote).toBeVisible();
+      await expect(presence).toBeEnabled();
+    } else {
+      await expect(quote).toHaveCount(0);
+      await expect(presence).toBeDisabled();
+    }
+    if (state === "u04-urgent-quoted") {
+      await expect(presence).toBeChecked();
+      await expect(submit).toBeEnabled();
+    } else {
+      await expect(presence).not.toBeChecked();
+      await expect(submit).toBeDisabled();
+    }
   });
-  try {
-    await expect(anchor).toBeInViewport();
-    await captureNativeMatrix(page, state);
-  } finally {
-    await scrolling.evaluate(controller => controller.abort());
-    await scrolling.dispose();
-  }
+}
+
+function changeWitnesses(page: Page, ar: boolean, confirmed: boolean): ReviewWitness[] {
+  const panel = page.getByRole("region", { name: ar ? "تغيير الموعد" : "Change appointment", exact: true });
+  const facts = panel.locator("dl").first();
+  const row = (label: string) => facts.getByText(label, { exact: true }).locator("..");
+  return [
+    witness("appointment-number", row(ar ? "الرقم" : "Number")),
+    witness("appointment-status", row(ar ? "الحالة" : "Status")),
+    witness("service-date", row(ar ? "تاريخ الخدمة" : "Service date")),
+    witness("appointment-id", row(ar ? "معرّف الموعد" : "Appointment ID"), confirmed),
+    witness("change-heading", panel.getByRole("heading", { name: ar ? "تغيير الموعد" : "Change appointment", exact: true }), confirmed),
+  ];
+}
+
+function moveWitnesses(form: Locator, ar: boolean, state: "ready" | "reconfirmed"): ReviewWitness[] {
+  const date = labelled(form.getByLabel(ar ? "تاريخ القاهرة الجديد" : "New Cairo service date", { exact: true }));
+  const slot = labelled(form.getByRole("radio", { name: ar ? "يوم مفتوح · دون وقت محدد" : "Open day · no fixed time" }));
+  const reason = labelled(form.getByLabel(ar ? "السبب" : "Reason", { exact: true }));
+  const submit = form.getByRole("button", { name: ar ? "تأكيد النقل" : "Confirm move", exact: true });
+  const reconfirmed = state === "reconfirmed";
+  return [
+    witness("frozen-deadline", form.getByText(ar ? /الموعد النهائي المجمد للمتابعة:/ : /Frozen follow-up deadline:/), reconfirmed),
+    witness("extension-deadline", form.getByText(ar ? /التمديد الحالي حتى:/ : /Current extension until:/), reconfirmed),
+    witness("destination-date", date, reconfirmed),
+    witness("selected-slot", slot),
+    witness("move-reason", reason, !reconfirmed),
+    witness("confirm-move", submit, !reconfirmed),
+  ];
+}
+
+function refreshWitnesses(page: Page, form: Locator, ar: boolean): ReviewWitness[] {
+  // The reset controls lie below the cancellation form. Record them only when
+  // they fit alongside the conflict and refresh action; never infer their pixels.
+  return [
+    witness("conflict-notice", page.getByText(ar ? "لم يُؤكّد التغيير. حدّث التفاصيل وأكّد التغيير المقصود مرة أخرى." : "Change not confirmed. Refresh the details and reconfirm the intended change.", { exact: true })),
+    witness("refresh-details", page.getByRole("button", { name: ar ? "تحديث التفاصيل" : "Refresh details", exact: true })),
+    ...changeWitnesses(page, ar, true).map(item => ({ ...item, context: true })),
+    witness("reset-destination", labelled(form.getByLabel(ar ? "تاريخ القاهرة الجديد" : "New Cairo service date", { exact: true })), true),
+    witness("reset-slot", labelled(form.getByRole("radio", { name: ar ? "يوم مفتوح · دون وقت محدد" : "Open day · no fixed time" })), true),
+    witness("reset-reason", labelled(form.getByLabel(ar ? "السبب" : "Reason", { exact: true })), true),
+    witness("disabled-confirm-move", form.getByRole("button", { name: ar ? "تأكيد النقل" : "Confirm move", exact: true }), true),
+  ];
+}
+
+async function expectConfirmedFacts(page: Page, appointment: Appointment, locale: "en" | "ar" = "en") {
+  const ar = locale === "ar";
+  const panel = page.getByRole("region", { name: ar ? "تغيير الموعد" : "Change appointment", exact: true });
+  const facts = panel.locator("dl").first();
+  const field = (label: string) => facts.getByText(label, { exact: true }).locator("xpath=following-sibling::dd");
+  const statuses: Record<string, string> = { Booked: "محجوز", Waiting: "في الانتظار", Cancelled: "ملغى" };
+  await expect(field(ar ? "الحالة" : "Status")).toHaveText(ar ? statuses[appointment.status] : appointment.status);
+  await expect(field(ar ? "الرقم" : "Number")).toHaveText(String(appointment.number));
+  await expect(field(ar ? "معرّف الموعد" : "Appointment ID")).toHaveText(appointment.id);
+  const date = field(ar ? "تاريخ الخدمة" : "Service date").locator("time");
+  await expect(date).toHaveAttribute("datetime", appointment.service_date);
+  await expect(date).toHaveText(new Intl.DateTimeFormat(locale, { dateStyle: "long", timeZone: "Africa/Cairo", calendar: "gregory" }).format(new Date(appointment.service_date + "T12:00:00Z")));
 }
 
 test("intake and individual changes confirm attendance replacement and reschedule evidence", async ({ browser }) => {
@@ -382,10 +469,10 @@ test("intake and individual changes confirm attendance replacement and reschedul
       const priced = (await readPricing(reception)).data.price_revision;
       const quoteReply = await captureQuote(reception, reception);
       expect(quoteReply.data.price_quote).toMatchObject({ base_egp: "100.00", net_egp: "100.00", price_revision: priced });
-      await captureNativeMatrix(reception, "u04-intake-ready");
+      await captureIntakeState(reception, "u04-intake-ready", "en");
       await switchLocale(reception, "ar");
       await expect(reception.getByLabel("أؤكد أن المريض حاضر جسديًا الآن.", { exact: true })).toBeVisible();
-      await captureNativeMatrix(reception, "u04-intake-ready");
+      await captureIntakeState(reception, "u04-intake-ready", "ar");
       await switchLocale(reception, "en");
       await reception.getByLabel(presenceLabel, { exact: true }).check();
       const response = await capturePost(reception, "/api/intake/emergency", async () => {
@@ -501,21 +588,21 @@ test("intake and individual changes confirm attendance replacement and reschedul
       await selectPatient(reception, patientC);
       await openSlotIn(reception);
       const slots = (await request<Slots>(reception, "/api/slots?service_date=" + today)).data;
-      await captureNativeMatrix(reception, "u04-intake");
+      await captureIntakeState(reception, "u04-intake", "en");
       await switchLocale(reception, "ar");
-      await captureNativeMatrix(reception, "u04-intake");
+      await captureIntakeState(reception, "u04-intake", "ar");
       await switchLocale(reception, "en");
       const quoteReply = await captureQuote(reception, reception);
       expect(quoteReply.data.price_quote).toMatchObject({ classification: "URGENT", base_egp: "150.00", net_egp: "150.00", is_free: false });
       expect(quoteReply.data.urgent_base_egp).toBeUndefined();
       await reception.getByLabel(presenceLabel, { exact: true }).check();
       await expect(reception.getByRole("button", { name: "Confirm attendance", exact: true })).toBeEnabled();
-      await captureReviewState(reception, "u04-urgent-quoted", reception.getByLabel(presenceLabel, { exact: true }));
+      await captureIntakeState(reception, "u04-urgent-quoted", "en");
       await switchLocale(reception, "ar");
       const arabicPresence = reception.getByLabel("أؤكد أن المريض حاضر جسديًا الآن.", { exact: true });
       await expect(arabicPresence).toBeChecked();
       await expect(reception.getByRole("button", { name: "تأكيد الحضور", exact: true })).toBeEnabled();
-      await captureReviewState(reception, "u04-urgent-quoted", arabicPresence);
+      await captureIntakeState(reception, "u04-urgent-quoted", "ar");
       await switchLocale(reception, "en");
       await expect(reception.getByLabel(presenceLabel, { exact: true })).toBeChecked();
       const response = await capturePost(reception, "/api/intake/urgent", async () => {
@@ -574,10 +661,32 @@ test("intake and individual changes confirm attendance replacement and reschedul
       await openChange(reception, today, replacePatient, booked.number);
       const form = replacementForm(reception);
       await expect(form).toBeVisible();
-      await captureNativeMatrix(reception, "u04-change-panel");
+      await captureReviewState(reception, "u04-change-panel", [
+        ...changeWitnesses(reception, false, false),
+        witness("refresh-details", reception.getByRole("button", { name: "Refresh details", exact: true })),
+        witness("cancel-heading", cancelForm(reception).getByRole("heading", { name: "Cancel appointment", exact: true }), true),
+        witness("move-heading", moveForm(reception).getByRole("heading", { name: "Move appointment", exact: true }), true),
+        witness("replacement-heading", form.getByRole("heading", { name: "Replace with paid urgent", exact: true }), true),
+      ], async () => {
+        await expectConfirmedFacts(reception, booked);
+        await expect(cancelForm(reception)).toBeVisible();
+        await expect(moveForm(reception)).toBeVisible();
+        await expect(form).toBeVisible();
+      });
       await switchLocale(reception, "ar");
       await expect(reception.getByRole("heading", { name: "الاستبدال بعاجل مدفوع", exact: true })).toBeVisible();
-      await captureNativeMatrix(reception, "u04-change-panel");
+      await captureReviewState(reception, "u04-change-panel", [
+        ...changeWitnesses(reception, true, false),
+        witness("refresh-details", reception.getByRole("button", { name: "تحديث التفاصيل", exact: true })),
+        witness("cancel-heading", reception.getByRole("heading", { name: "إلغاء الموعد", exact: true }), true),
+        witness("move-heading", reception.getByRole("heading", { name: "نقل الموعد", exact: true }), true),
+        witness("replacement-heading", reception.getByRole("heading", { name: "الاستبدال بعاجل مدفوع", exact: true }), true),
+      ], async () => {
+        await expectConfirmedFacts(reception, booked, "ar");
+        for (const heading of ["إلغاء الموعد", "نقل الموعد", "الاستبدال بعاجل مدفوع"]) {
+          await expect(reception.getByRole("heading", { name: heading, exact: true })).toBeVisible();
+        }
+      });
       await switchLocale(reception, "en");
       const fillReplacement = async () => {
         const slots = (await request<Slots>(reception, "/api/slots?service_date=" + today)).data;
@@ -599,14 +708,35 @@ test("intake and individual changes confirm attendance replacement and reschedul
       };
       const staleBody = await fillReplacement();
       await expect(form.getByRole("button", { name: "Confirm urgent replacement", exact: true })).toBeEnabled();
-      await captureReviewState(reception, "u04-replacement-ready", form.getByLabel("Type REPLACE to confirm replacing this appointment with a paid urgent attendance.", { exact: true }));
+      const replacementConfirmation = form.getByLabel("Type REPLACE to confirm replacing this appointment with a paid urgent attendance.", { exact: true });
+      await captureReviewState(reception, "u04-replacement-ready", [
+        witness("replacement-reason", labelled(form.getByLabel("Replacement reason", { exact: true }))),
+        witness("typed-confirmation", labelled(replacementConfirmation)),
+        witness("presence", labelled(form.getByLabel(presenceLabel, { exact: true }))),
+        witness("confirm-replacement", form.getByRole("button", { name: "Confirm urgent replacement", exact: true })),
+        witness("net-quote", form.getByText("Net service value", { exact: true }).locator(".."), true),
+      ], async () => {
+        await expect(replacementConfirmation).toHaveValue("REPLACE");
+        await expect(form.getByLabel(presenceLabel, { exact: true })).toBeChecked();
+        await expect(form.getByRole("button", { name: "Confirm urgent replacement", exact: true })).toBeEnabled();
+      });
       await switchLocale(reception, "ar");
       const arabicReplacement = reception.locator("form", { has: reception.getByRole("heading", { name: "الاستبدال بعاجل مدفوع", exact: true }) });
       const arabicConfirmation = arabicReplacement.getByLabel("اكتب REPLACE لتأكيد استبدال هذا الموعد بحضور عاجل مدفوع.", { exact: true });
       await expect(arabicConfirmation).toHaveValue("REPLACE");
       await expect(arabicReplacement.getByLabel("أؤكد أن المريض حاضر جسديًا الآن.", { exact: true })).toBeChecked();
       await expect(arabicReplacement.getByRole("button", { name: "تأكيد الاستبدال العاجل", exact: true })).toBeEnabled();
-      await captureReviewState(reception, "u04-replacement-ready", arabicConfirmation);
+      await captureReviewState(reception, "u04-replacement-ready", [
+        witness("replacement-reason", labelled(arabicReplacement.getByLabel("سبب الاستبدال", { exact: true }))),
+        witness("typed-confirmation", labelled(arabicConfirmation)),
+        witness("presence", labelled(arabicReplacement.getByLabel("أؤكد أن المريض حاضر جسديًا الآن.", { exact: true }))),
+        witness("confirm-replacement", arabicReplacement.getByRole("button", { name: "تأكيد الاستبدال العاجل", exact: true })),
+        witness("net-quote", arabicReplacement.getByText("صافي قيمة الخدمة", { exact: true }).locator(".."), true),
+      ], async () => {
+        await expect(arabicConfirmation).toHaveValue("REPLACE");
+        await expect(arabicReplacement.getByLabel("أؤكد أن المريض حاضر جسديًا الآن.", { exact: true })).toBeChecked();
+        await expect(arabicReplacement.getByRole("button", { name: "تأكيد الاستبدال العاجل", exact: true })).toBeEnabled();
+      });
       await switchLocale(reception, "en");
       await expect(form.getByRole("button", { name: "Confirm urgent replacement", exact: true })).toBeEnabled();
       await setUrgent(owner, "170.00");
@@ -683,7 +813,19 @@ test("intake and individual changes confirm attendance replacement and reschedul
         await expect(unknownNotice).toBeFocused();
         await reception.keyboard.press("Tab");
         await expect(reconcile).toBeFocused();
-        await captureReviewState(reception, "u04-change-unknown", reconcile);
+        await captureReviewState(reception, "u04-change-unknown", [
+          witness("unknown-notice", unknownNotice),
+          witness("disabled-cancel-reason", labelled(form.getByLabel("السبب", { exact: true }))),
+          witness("disabled-cancel", form.getByRole("button", { name: "تأكيد الإلغاء", exact: true })),
+          witness("reconcile", reconcile),
+          ...changeWitnesses(reception, true, true).map(item => ({ ...item, context: true })),
+        ], async () => {
+          await expect(unknownNotice).toBeVisible();
+          await expect(reconcile).toBeFocused();
+          await expect(form.getByLabel("السبب", { exact: true })).toBeDisabled();
+          await expect(form.getByRole("button", { name: "تأكيد الإلغاء", exact: true })).toBeDisabled();
+          await expect(reception.getByRole("button", { name: "حجز جديد", exact: true })).toBeDisabled();
+        });
         expect(await detailOf(reception, booked.id)).toMatchObject({ status: "Cancelled", revision: booked.revision + 1 });
         const detailRoute = origin + "/api/appointments/" + booked.id;
         await reception.route(detailRoute, route => route.abort());
@@ -708,7 +850,9 @@ test("intake and individual changes confirm attendance replacement and reschedul
         expect(replayMatched).toBe(true);
         expect(forwarded).toBe(2);
         await expect(reception.getByRole("heading", { name: "تم إلغاء الموعد. لم يُنشأ بديل.", exact: true })).toBeFocused();
-        expect(await detailOf(reception, booked.id)).toMatchObject({ status: "Cancelled", revision: booked.revision + 1 });
+        const cancelled = await detailOf(reception, booked.id);
+        expect(cancelled).toMatchObject({ status: "Cancelled", revision: booked.revision + 1, service_date: booked.service_date, number: booked.number });
+        await expectConfirmedFacts(reception, cancelled, "ar");
         await expect(reception.getByRole("button", { name: "حجز جديد", exact: true })).toBeEnabled();
       } finally {
         await reception.unroute(routePath);
@@ -734,8 +878,13 @@ test("intake and individual changes confirm attendance replacement and reschedul
       await form.getByLabel("New Cairo service date", { exact: true }).fill(tomorrow);
       await openSlotIn(form);
       await form.getByLabel("Reason", { exact: true }).fill("Synthetic U-04 move");
+      const confirmMove = form.getByRole("button", { name: "Confirm move", exact: true });
+      await expect(confirmMove).toBeEnabled();
+      await form.getByLabel("Reason", { exact: true }).focus();
+      await reception.keyboard.press("Tab");
+      await expect(confirmMove).toBeFocused();
       const response = await capturePost(reception, "/api/appointments/" + waiting.id + "/reschedule", async () => {
-        await form.getByRole("button", { name: "Confirm move", exact: true }).click();
+        await reception.keyboard.press("Enter");
       });
       expect(response.status()).toBe(200);
       const body = response.request().postDataJSON();
@@ -743,18 +892,38 @@ test("intake and individual changes confirm attendance replacement and reschedul
       expect(body.expected_queue_day_revision).toBe(originalQueue.queue_day_revision);
       expect(body).not.toHaveProperty("extension_event_id");
       expect(body).not.toHaveProperty("expected_claim_revision");
-      await expect(reception.getByRole("heading", { name: /Appointment moved to/ })).toBeVisible();
-      await captureReviewState(reception, "u04-cross-day-confirmed", reception.getByText("The patient must check in again on the new service date.", { exact: true }));
-      await switchLocale(reception, "ar");
-      await expect(reception.getByRole("heading", { name: /تم نقل الموعد إلى/ })).toBeVisible();
-      await captureReviewState(reception, "u04-cross-day-confirmed", reception.getByText("يجب تسجيل وصول المريض مرة أخرى في تاريخ الخدمة الجديد.", { exact: true }));
-      await switchLocale(reception, "en");
       const moved = await detailOf(reception, waiting.id);
       expect(moved).toMatchObject({ status: "Booked", service_date: tomorrow });
       expect(moved.id).toBe(waiting.id);
       // The cross-day move allocates the next number from tomorrow's day counter.
       const expectedNumber = tomorrowBefore.items.reduce((max, item) => Math.max(max, item.number), 0) + 1;
       expect(moved.number).toBe(expectedNumber);
+      const confirmed = reception.getByRole("heading", { name: /Appointment moved to/ });
+      const attendance = reception.getByText("The patient must check in again on the new service date.", { exact: true });
+      await expect(confirmed).toBeFocused();
+      await captureReviewState(reception, "u04-cross-day-confirmed", [
+        ...changeWitnesses(reception, false, true),
+        witness("confirmation", confirmed),
+        witness("fresh-attendance", attendance),
+        witness("close-change", reception.getByRole("button", { name: "Close changes", exact: true }), true),
+      ], async () => {
+        await expectConfirmedFacts(reception, moved);
+        await expect(confirmed).toContainText("Status: Booked. Number: " + moved.number + ".");
+        await expect(attendance).toBeVisible();
+      });
+      await switchLocale(reception, "ar");
+      const arabicConfirmed = reception.getByRole("heading", { name: /تم نقل الموعد إلى/ });
+      await captureReviewState(reception, "u04-cross-day-confirmed", [
+        ...changeWitnesses(reception, true, true),
+        witness("confirmation", arabicConfirmed),
+        witness("fresh-attendance", reception.getByText("يجب تسجيل وصول المريض مرة أخرى في تاريخ الخدمة الجديد.", { exact: true })),
+        witness("close-change", reception.getByRole("button", { name: "إغلاق التغييرات", exact: true }), true),
+      ], async () => {
+        await expectConfirmedFacts(reception, moved, "ar");
+        await expect(arabicConfirmed).toContainText("الحالة: محجوز.");
+        await expect(reception.getByText("يجب تسجيل وصول المريض مرة أخرى في تاريخ الخدمة الجديد.", { exact: true })).toBeVisible();
+      });
+      await switchLocale(reception, "en");
       const queueToday = (await request<Queue>(reception,
         "/api/queue?date=" + today + "&lane=MAIN")).data;
       expect(queueToday.entries.map(entry => entry.appointment_id)).not.toContain(waiting.id);
@@ -780,9 +949,14 @@ test("intake and individual changes confirm attendance replacement and reschedul
       expect(response.request().postDataJSON()).toMatchObject({
         service_date: today, physical_presence_confirmed: true, expected_price_revision: priceRevision,
       });
-      expect(await detailOf(reception, urgent.id)).toMatchObject({
+      const movedUrgent = await detailOf(reception, urgent.id);
+      expect(movedUrgent).toMatchObject({
         status: "Waiting", classification: "URGENT", net_egp: "150.00", service_date: today,
       });
+      expect(movedUrgent.number).toBe(urgent.number);
+      await expect(reception.getByRole("heading", { name: /Appointment moved to/ })).toBeFocused();
+      await expectConfirmedFacts(reception, movedUrgent);
+      await expect(reception.getByText("The patient must check in again on the new service date.", { exact: true })).toHaveCount(0);
     }
 
     console.log("US4_PHASE followup-reschedule");
@@ -825,7 +999,10 @@ test("intake and individual changes confirm attendance replacement and reschedul
         expected_followup_revision: freshControl!.followup_revision,
         expected_authorization_revision: freshControl!.authorization_revision,
       });
-      expect(await detailOf(reception, bookedF.id)).toMatchObject({ status: "Booked", service_date: approved });
+      const confirmedWithinDeadline = await detailOf(reception, bookedF.id);
+      expect(confirmedWithinDeadline).toMatchObject({ status: "Booked", service_date: approved });
+      await expect(reception.getByRole("heading", { name: /Appointment moved to/ })).toBeFocused();
+      await expectConfirmedFacts(reception, confirmedWithinDeadline);
 
       const extendedDeadline = dayAfter(approved, 3);
       const current = await detailOf(owner, bookedF.id);
@@ -849,14 +1026,26 @@ test("intake and individual changes confirm attendance replacement and reschedul
       await openSlotIn(extendedForm);
       await extendedForm.getByLabel("Reason", { exact: true }).fill("Synthetic U-04 extended move");
       await expect(extendedForm.getByRole("button", { name: "Confirm move", exact: true })).toBeEnabled();
-      await captureReviewState(reception, "u04-followup-move-ready", extendedForm.getByText(/Current extension until:/));
+      await captureReviewState(reception, "u04-followup-move-ready", moveWitnesses(extendedForm, false, "ready"), async () => {
+        await expect(extendedForm.getByText(/Frozen follow-up deadline:/)).toBeVisible();
+        await expect(extendedForm.getByLabel("New Cairo service date", { exact: true })).toHaveValue(extendedTo);
+        await expect(extendedForm.getByLabel("Reason", { exact: true })).toHaveValue("Synthetic U-04 extended move");
+        await expect(extendedForm.getByRole("radio", { name: "Open day · no fixed time" })).toBeChecked();
+        await expect(extendedForm.getByRole("button", { name: "Confirm move", exact: true })).toBeEnabled();
+      });
       await switchLocale(reception, "ar");
       const arabicMove = reception.locator("form", { has: reception.getByRole("heading", { name: "نقل الموعد", exact: true }) });
       await expect(arabicMove.getByText(/الموعد النهائي المجمد للمتابعة:/)).toBeVisible();
       await expect(arabicMove.getByLabel("تاريخ القاهرة الجديد", { exact: true })).toHaveValue(extendedTo);
       await expect(arabicMove.getByLabel("السبب", { exact: true })).toHaveValue("Synthetic U-04 extended move");
       await expect(arabicMove.getByRole("button", { name: "تأكيد النقل", exact: true })).toBeEnabled();
-      await captureReviewState(reception, "u04-followup-move-ready", arabicMove.getByText(/التمديد الحالي حتى:/));
+      await captureReviewState(reception, "u04-followup-move-ready", moveWitnesses(arabicMove, true, "ready"), async () => {
+        await expect(arabicMove.getByText(/الموعد النهائي المجمد للمتابعة:/)).toBeVisible();
+        await expect(arabicMove.getByLabel("تاريخ القاهرة الجديد", { exact: true })).toHaveValue(extendedTo);
+        await expect(arabicMove.getByLabel("السبب", { exact: true })).toHaveValue("Synthetic U-04 extended move");
+        await expect(arabicMove.getByRole("radio", { name: "يوم مفتوح · دون وقت محدد" })).toBeChecked();
+        await expect(arabicMove.getByRole("button", { name: "تأكيد النقل", exact: true })).toBeEnabled();
+      });
       await switchLocale(reception, "en");
       await expect(extendedForm.getByRole("button", { name: "Confirm move", exact: true })).toBeEnabled();
       const staleControl = moved.followup_control!;
@@ -933,22 +1122,40 @@ test("intake and individual changes confirm attendance replacement and reschedul
       await expect(extendedForm.getByLabel("Reason", { exact: true })).toHaveValue("");
       await expect(extendedForm.getByRole("radio", { name: "Open day · no fixed time" })).not.toBeChecked();
       await expect(extendedForm.getByLabel("New Cairo service date", { exact: true })).toHaveValue(extendedTo);
-      await captureReviewState(reception, "u04-followup-refresh", reception.getByText("Change not confirmed. Refresh the details and reconfirm the intended change.", { exact: true }));
+      await captureReviewState(reception, "u04-followup-refresh", refreshWitnesses(reception, extendedForm, false), async () => {
+        await expect(extendedForm.getByLabel("Reason", { exact: true })).toHaveValue("");
+        await expect(extendedForm.getByRole("radio", { name: "Open day · no fixed time" })).not.toBeChecked();
+        await expect(extendedForm.getByLabel("New Cairo service date", { exact: true })).toHaveValue(extendedTo);
+        await expect(extendedForm.getByRole("button", { name: "Confirm move", exact: true })).toBeDisabled();
+      });
       await switchLocale(reception, "ar");
       await expect(arabicMove.getByLabel("السبب", { exact: true })).toHaveValue("");
       await expect(arabicMove.getByRole("button", { name: "تأكيد النقل", exact: true })).toBeDisabled();
-      await captureReviewState(reception, "u04-followup-refresh", reception.getByText("لم يُؤكّد التغيير. حدّث التفاصيل وأكّد التغيير المقصود مرة أخرى.", { exact: true }));
+      await captureReviewState(reception, "u04-followup-refresh", refreshWitnesses(reception, arabicMove, true), async () => {
+        await expect(arabicMove.getByLabel("السبب", { exact: true })).toHaveValue("");
+        await expect(arabicMove.getByRole("radio", { name: "يوم مفتوح · دون وقت محدد" })).not.toBeChecked();
+        await expect(arabicMove.getByLabel("تاريخ القاهرة الجديد", { exact: true })).toHaveValue(extendedTo);
+        await expect(arabicMove.getByRole("button", { name: "تأكيد النقل", exact: true })).toBeDisabled();
+      });
       await switchLocale(reception, "en");
       await openSlotIn(extendedForm);
       await extendedForm.getByLabel("Reason", { exact: true }).fill("Synthetic U-04 extended move");
       const refreshedControl = beforeRejectedMove.followup_control!;
       expect(refreshedControl.current_extension?.event_id).toBe(updatedExtension.data.event_id);
       await expect(extendedForm.getByRole("button", { name: "Confirm move", exact: true })).toBeEnabled();
-      await captureReviewState(reception, "u04-followup-reconfirmed", extendedForm.getByLabel("Reason", { exact: true }));
+      await captureReviewState(reception, "u04-followup-reconfirmed", moveWitnesses(extendedForm, false, "reconfirmed"), async () => {
+        await expect(extendedForm.getByLabel("Reason", { exact: true })).toHaveValue("Synthetic U-04 extended move");
+        await expect(extendedForm.getByRole("radio", { name: "Open day · no fixed time" })).toBeChecked();
+        await expect(extendedForm.getByRole("button", { name: "Confirm move", exact: true })).toBeEnabled();
+      });
       await switchLocale(reception, "ar");
       await expect(arabicMove.getByLabel("السبب", { exact: true })).toHaveValue("Synthetic U-04 extended move");
       await expect(arabicMove.getByRole("button", { name: "تأكيد النقل", exact: true })).toBeEnabled();
-      await captureReviewState(reception, "u04-followup-reconfirmed", arabicMove.getByLabel("السبب", { exact: true }));
+      await captureReviewState(reception, "u04-followup-reconfirmed", moveWitnesses(arabicMove, true, "reconfirmed"), async () => {
+        await expect(arabicMove.getByLabel("السبب", { exact: true })).toHaveValue("Synthetic U-04 extended move");
+        await expect(arabicMove.getByRole("radio", { name: "يوم مفتوح · دون وقت محدد" })).toBeChecked();
+        await expect(arabicMove.getByRole("button", { name: "تأكيد النقل", exact: true })).toBeEnabled();
+      });
       await switchLocale(reception, "en");
       response = await capturePost(reception, "/api/appointments/" + bookedF.id + "/reschedule", async () => {
         await extendedForm.getByRole("button", { name: "Confirm move", exact: true }).click();
@@ -964,7 +1171,10 @@ test("intake and individual changes confirm attendance replacement and reschedul
         extension_event_id: updatedExtension.data.event_id,
       });
       expect(await response.request().headerValue("Idempotency-Key") === await rejected.request().headerValue("Idempotency-Key")).toBe(false);
-      expect(await detailOf(reception, bookedF.id)).toMatchObject({ status: "Booked", service_date: extendedTo });
+      const confirmedExtension = await detailOf(reception, bookedF.id);
+      expect(confirmedExtension).toMatchObject({ status: "Booked", service_date: extendedTo });
+      await expect(reception.getByRole("heading", { name: /Appointment moved to/ })).toBeFocused();
+      await expectConfirmedFacts(reception, confirmedExtension);
     }
 
     console.log("US4_PHASE waiting-followup-cancel");
@@ -1019,7 +1229,9 @@ test("intake and individual changes confirm attendance replacement and reschedul
         expected_source_revision: control.source_decision_revision, expected_authorization_revision: control.authorization_revision,
       });
       await expect(reception.getByRole("heading", { name: "Appointment cancelled. No replacement was created.", exact: true })).toBeVisible();
-      expect(await detailOf(reception, waiting.id)).toMatchObject({ status: "Cancelled", revision: waiting.revision + 1 });
+      const cancelled = await detailOf(reception, waiting.id);
+      expect(cancelled).toMatchObject({ status: "Cancelled", revision: waiting.revision + 1, service_date: waiting.service_date, number: waiting.number });
+      await expectConfirmedFacts(reception, cancelled);
       expect((await request<Queue>(reception, queuePath)).data.entries.map(entry => entry.appointment_id)).not.toContain(waiting.id);
     }
   } finally {

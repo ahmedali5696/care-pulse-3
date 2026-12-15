@@ -60,7 +60,14 @@ from test_w3_intake import (
     set_intake_schedule,
 )
 from test_w3_intake import intake_clinic as intake_clinic  # noqa: PLC0414
-from test_w3_reschedule import assert_move, denied, move_body, move_request, rows
+from test_w3_reschedule import (
+    assert_followup_move_tokens,
+    assert_move,
+    denied,
+    move_body,
+    move_request,
+    rows,
+)
 from test_w3_visit_races import _claimed_visit, _denied_holder, _visit_command
 from test_w3_visits import detail, effects, terminal_body, visit_request
 
@@ -178,7 +185,25 @@ def test_confirmed_extension_move_and_claim_authority_races(
 ):
     clinic = intake_clinic
     source, target, destination, event_id = _extended_claim(clinic)
-    body = move_body(clinic, target, destination, extension_event_id=event_id)
+    read_before = effects(clinic)
+    status, detail = booking_request(
+        clinic, clinic.receptionist, method="GET", path=f"/v1/appointments/{target}"
+    )
+    assert status == 200, detail
+    assert detail["data"]["followup_control"]["current_extension"] == {
+        "event_id": event_id,
+        "extended_deadline": destination.isoformat(),
+    }
+    body = move_body(
+        clinic,
+        target,
+        destination,
+        extension_event_id=detail["data"]["followup_control"]["current_extension"][
+            "event_id"
+        ],
+    )
+    assert_followup_move_tokens(detail, body)
+    assert effects(clinic) == read_before
     move_key, other_key = uuid4().hex, uuid4().hex
 
     def move():
@@ -265,6 +290,35 @@ def test_confirmed_extension_move_and_claim_authority_races(
     if competitor == "restriction":
         fresh = move_body(clinic, target, destination, extension_event_id=event_id)
         denied(clinic, clinic.receptionist, target, fresh, 409)
+    elif not move_first:
+        read_before = effects(clinic)
+        status, refreshed = booking_request(
+            clinic, clinic.receptionist, method="GET", path=f"/v1/appointments/{target}"
+        )
+        assert status == 200, refreshed
+        control = refreshed["data"]["followup_control"]
+        if competitor == "release":
+            assert control["approved_deadline"] is None
+            assert control["current_extension"] is None
+            assert control["claim_revision"] == body["expected_claim_revision"] + 1
+            assert refreshed["revision"] == detail["revision"] + 1
+        else:
+            assert (
+                control["authorization_revision"]
+                == body["expected_authorization_revision"] + 1
+            )
+            assert control["current_extension"]["event_id"] != event_id
+            assert (
+                control["current_extension"]["extended_deadline"]
+                == (destination + timedelta(days=1)).isoformat()
+            )
+        assert effects(clinic) == read_before
+        if competitor == "extension":
+            stale_event = move_body(
+                clinic, target, destination, extension_event_id=event_id
+            )
+            assert_followup_move_tokens(refreshed, stale_event)
+            denied(clinic, clinic.receptionist, target, stale_event, 409)
 
 
 @pytest.mark.parametrize("complete_first", [True, False])

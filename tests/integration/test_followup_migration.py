@@ -3,6 +3,7 @@
 import runpy
 import shutil
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -13,10 +14,15 @@ import pytest
 from alembic.script import ScriptDirectory
 from carepulse.appointments.followups import qualify_followup
 from carepulse.appointments.persistence import persist_appointment
-from carepulse.appointments.queries import followup_qualification
+from carepulse.appointments.queries import (
+    appointment_detail,
+    confirmed_followup_control,
+    followup_qualification,
+)
 from carepulse.db import transaction
 from carepulse.identity.contracts import ContractError, normalize_typed_body
 from carepulse.identity.receipts import Receipt, insert_tenant_receipt
+from carepulse.identity.runtime_identity import bound_transaction
 from carepulse.identity.signing import (
     PROTOCOL_VERSION,
     CanonicalEnvelope,
@@ -25,6 +31,7 @@ from carepulse.identity.signing import (
 from carepulse.policies.versions import append_version
 from carepulse.visits.eligibility import extend_followup
 from carepulse.visits.eligibility_contracts import ExtendFollowup
+from runtime_identity_fixture import registered_test_request
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DBAPIError
 from test_appointment_persistence import _activate_clinic, _draft, _patient, _query
@@ -100,7 +107,7 @@ def _historical_extension(connection, tenant, doctor, source, record, key=None):
     return command, projection
 
 
-def _d08_snapshot(connection):
+def _d08_snapshot(connection, *, extra=()):
     return {
         relation: connection.execute(
             text(
@@ -121,6 +128,7 @@ def _d08_snapshot(connection):
             "idempotency_receipts",
             "sensitive_audit",
             "completion_attestations",
+            *extra,
         )
     }
 
@@ -143,6 +151,25 @@ def test_f01_retained_active_unattested_claim_conflicts_at_current_head(
             consumed = _claim(connection, tenant, consumed_source)
             _outcome(connection, tenant, doctor, consumed, status="Completed")
 
+        # Use the same genuine predecessor writer as the legacy extension test.
+        _upgrade(migration, PROVENANCE_BEFORE)
+        with transaction(runtime, tenant) as connection:
+            legacy_source = _source(connection, tenant, doctor)
+            connection.execute(
+                text("""
+                INSERT INTO public.clinical_audit(id,organization_id,doctor_staff_id,clinical_revision,correlation_id)
+                SELECT gen_random_uuid(),organization_id,actor_staff_id,revision,id::text
+                FROM public.clinical_revisions WHERE visit_id=:visit
+                """),
+                {"visit": legacy_source["visit"]},
+            )
+            legacy = _claim(connection, tenant, legacy_source)
+            _historical_extension(connection, tenant, doctor, legacy_source, legacy)
+            # The predecessor permitted a decision revision without matching audit.
+            # Keep positive completion so ancestry is the independent eligibility failure.
+            unverified_source = _source(connection, tenant, doctor)
+            unverified = _claim(connection, tenant, unverified_source)
+
         # Upgrade genuine predecessor rows, with the same separate gate bootstrap
         # as the disposable Foundation database (never restore retired runtime).
         with _retained_head_api(migration, role_engine, tenant, doctor) as clinic:
@@ -157,6 +184,10 @@ def test_f01_retained_active_unattested_claim_conflicts_at_current_head(
                 released,
                 consumed_source,
                 consumed,
+                (legacy_source["visit"], unverified_source["visit"]),
+            )
+            _assert_retained_move_evidence(
+                clinic, tenant, doctor, active, legacy, unverified
             )
     finally:
         runtime.dispose()
@@ -276,17 +307,17 @@ def _assert_retained_unattested_claims(
     released,
     consumed_source,
     consumed,
+    attested_visits,
 ):
     with migration.connect() as connection:
-        assert (
-            connection.scalar(
+        assert set(
+            connection.scalars(
                 text(
-                    "SELECT count(*) FROM public.completion_attestations WHERE organization_id=:tenant"
+                    "SELECT visit_id FROM public.completion_attestations WHERE organization_id=:tenant"
                 ),
                 {"tenant": tenant},
             )
-            == 0
-        )
+        ) == set(attested_visits)
         assert connection.execute(
             text("""
                     SELECT state FROM public.followup_claims
@@ -386,8 +417,6 @@ def _assert_retained_unattested_claims(
         )
         foreign_doctor = _activate_clinic(connection, foreign_tenant, operator)
         foreign_clinic = SimpleNamespace(owner=clinic.owner)
-        from dataclasses import replace
-
         foreign_clinic.owner = replace(
             clinic.owner, organization_id=str(foreign_tenant)
         )
@@ -417,6 +446,84 @@ def _assert_retained_unattested_claims(
             )
             for name in tracked
         }
+
+
+def _assert_retained_move_evidence(
+    clinic, tenant, doctor, unattested, legacy, unverified
+):
+    extra = (
+        "followup_source_state",
+        "followup_source_decision_events",
+        "followup_authorization_events",
+        "outbox_events",
+    )
+    with clinic.migration.connect() as connection:
+        before = _d08_snapshot(connection, extra=extra)
+        frozen, provenance, occurred, extended = connection.execute(
+            text("""
+                SELECT c.approved_deadline, s.provenance_state, ca.examination_occurred,
+                       e.extended_deadline
+                FROM public.followup_claims c
+                JOIN public.followup_source_state s ON (s.organization_id,s.visit_id)=(c.organization_id,c.source_visit_id)
+                JOIN public.completion_attestations ca ON (ca.organization_id,ca.visit_id)=(c.organization_id,c.source_visit_id)
+                JOIN public.followup_extensions e ON (e.organization_id,e.claim_id)=(c.organization_id,c.id)
+                WHERE c.organization_id=:tenant AND c.id=:claim
+            """),
+            {"tenant": tenant, "claim": legacy["claim"]},
+        ).one()
+        assert (provenance, occurred) == ("VERIFIED", True)
+        assert extended > frozen
+        assert connection.execute(
+            text("""
+                SELECT s.provenance_state, ca.examination_occurred
+                FROM public.followup_claims c
+                JOIN public.followup_source_state s ON (s.organization_id,s.visit_id)=(c.organization_id,c.source_visit_id)
+                JOIN public.completion_attestations ca ON (ca.organization_id,ca.visit_id)=(c.organization_id,c.source_visit_id)
+                WHERE c.organization_id=:tenant AND c.id=:claim
+            """),
+            {"tenant": tenant, "claim": unverified["claim"]},
+        ).one() == ("ANCESTRY_UNKNOWN", True)
+        assert (
+            connection.scalar(
+                text(
+                    "SELECT count(*) FROM public.followup_authorization_events WHERE claim_id=:claim"
+                ),
+                {"claim": legacy["claim"]},
+            )
+            == 0
+        )
+    for record, deadline in (
+        (unattested, None),
+        (legacy, frozen.isoformat()),
+        (unverified, None),
+    ):
+        identity = replace(
+            clinic.owner,
+            method="GET",
+            path=f"/v1/appointments/{record['id']}",
+            purpose="APPOINTMENT_BOOKING",
+            query="",
+            body_sha256=raw_body_sha256(b""),
+            timestamp=str(int(datetime.now(UTC).timestamp() * 1000)),
+            nonce=f"synthetic_{uuid4().hex}",
+            idempotency_key="",
+        )
+        with (
+            registered_test_request(clinic, identity, b""),
+            bound_transaction(clinic.runtime, identity) as connection,
+        ):
+            actor = _actor(tenant, doctor)
+            target = appointment_detail(connection, actor, record["id"])
+            control = confirmed_followup_control(
+                connection, actor, record["id"], target["revision"]
+            )
+            assert control["approved_deadline"] == deadline
+            assert control["current_extension"] is None
+            assert control["authorization_revision"] == 0
+            if record is unverified:
+                assert control["decision_kind"] == "ANCESTRY_UNKNOWN"
+    with clinic.migration.connect() as connection:
+        assert _d08_snapshot(connection, extra=extra) == before
 
 
 def test_v2_populated_immediate_predecessor_preserves_legacy_evidence_and_denies_unattested_actions(

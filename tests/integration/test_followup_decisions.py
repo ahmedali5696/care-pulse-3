@@ -412,6 +412,24 @@ def test_receptionist_extension_flag_tracks_doctor_deadline_and_effective_claim(
     )
     assert status == 409, refusal
     assert _effects(clinic, source["visit"], "visits.extend_followup") == before
+    # A live operational Manager receives the same permitted evidence, and the
+    # session invalidated by the grant cannot read the target anymore.
+    _owner_changes_manager(clinic, True, 0)
+    manager = _fresh_receptionist_session(clinic, 1)
+    read_before = (
+        booking_effects(clinic),
+        _effects(clinic, source["visit"], "visits.extend_followup"),
+    )
+    assert read(manager) == latest_control
+    status, refusal = booking_request(
+        clinic, clinic.receptionist, method="GET", path=path
+    )
+    assert status in (401, 403), refusal
+    assert set(refusal) == {"error"}
+    assert (
+        booking_effects(clinic),
+        _effects(clinic, source["visit"], "visits.extend_followup"),
+    ) == read_before
 
 
 def test_receptionist_extension_flag_includes_frozen_new_date_authorization(
@@ -2092,6 +2110,15 @@ def test_denied_extension_preserves_claim_and_has_no_new_authorization_evidence(
             confirmed["saved"],
             status="Cancelled" if case == "released" else "Completed",
         )
+        status_code, terminal_detail = booking_request(
+            clinic,
+            clinic.receptionist,
+            method="GET",
+            path=f"/v1/appointments/{confirmed['id']}",
+        )
+        assert status_code == 200, terminal_detail
+        assert terminal_detail["data"]["followup_control"]["approved_deadline"] is None
+        assert terminal_detail["data"]["followup_control"]["current_extension"] is None
     command = _extension(
         source,
         uuid4() if case == "wrong_target" else confirmed["id"],

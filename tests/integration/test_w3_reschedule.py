@@ -87,6 +87,19 @@ def move_request(clinic, actor, target, body, *, key=None):
     )
 
 
+def assert_followup_move_tokens(detail, body):
+    assert body["expected_appointment_revision"] == detail["revision"]
+    control = detail["data"]["followup_control"]
+    for field in (
+        "claim_revision",
+        "source_decision_revision",
+        "visit_revision",
+        "followup_revision",
+        "authorization_revision",
+    ):
+        assert body[f"expected_{field}"] == control[field]
+
+
 def denied(clinic, actor, target, body, expected, *, key=None):
     before = effects(clinic)
     status, reply = move_request(clinic, actor, target, body, key=key)
@@ -670,13 +683,14 @@ def test_confirmed_extension_preserves_frozen_claim_and_doctor_precedence(
     target = booked["data"]["id"]
     frozen = claim_record(clinic, target)
     destination = frozen["approved_deadline"] + timedelta(days=1)
+    extended_deadline = destination + timedelta(days=1)
     denied(
         clinic, clinic.receptionist, target, move_body(clinic, target, destination), 409
     )
     command = _extension(
         source,
         target,
-        deadline=destination,
+        deadline=extended_deadline,
         followup_revision=_policy_revision(clinic, "FOLLOWUP"),
     )
     status, extension = _signed_visit_request(
@@ -696,6 +710,9 @@ def test_confirmed_extension_preserves_frozen_claim_and_doctor_precedence(
         """),
             {"tenant": clinic.tenant, "target": target},
         )
+    # Archived patients retain same-ID appointment access and move eligibility.
+    with _archive(clinic, UUID(str(source["patient"]))) as (_, execute):
+        execute()
     read_before = effects(clinic)
     status, detail = booking_request(
         clinic, clinic.receptionist, method="GET", path=f"/v1/appointments/{target}"
@@ -705,24 +722,42 @@ def test_confirmed_extension_preserves_frozen_claim_and_doctor_precedence(
     assert control["approved_deadline"] == frozen["approved_deadline"].isoformat()
     assert control["current_extension"] == {
         "event_id": str(extension_id),
-        "extended_deadline": destination.isoformat(),
+        "extended_deadline": extended_deadline.isoformat(),
     }
+    assert set(control["current_extension"]) == {"event_id", "extended_deadline"}
+    assert command.reason not in json.dumps(detail)
+    status, owner_detail = booking_request(
+        clinic, clinic.owner, method="GET", path=f"/v1/appointments/{target}"
+    )
+    assert status == 200, owner_detail
+    assert owner_detail["revision"] == detail["revision"]
+    assert {
+        k: v
+        for k, v in owner_detail["data"]["followup_control"].items()
+        if k != "can_extend"
+    } == {k: v for k, v in control.items() if k != "can_extend"}
     body = move_body(
         clinic,
         target,
         destination,
         extension_event_id=control["current_extension"]["event_id"],
     )
-    assert body["expected_appointment_revision"] == detail["revision"]
-    for field in (
-        "claim_revision",
-        "source_decision_revision",
-        "visit_revision",
-        "followup_revision",
-        "authorization_revision",
-    ):
-        assert body[f"expected_{field}"] == control[field]
+    assert_followup_move_tokens(detail, body)
     assert effects(clinic) == read_before
+    denied(
+        clinic,
+        clinic.receptionist,
+        target,
+        {**body, "service_date": (extended_deadline + timedelta(days=1)).isoformat()},
+        409,
+    )
+    denied(
+        clinic,
+        clinic.receptionist,
+        target,
+        {**body, "extension_event_id": str(uuid4())},
+        409,
+    )
     before = effects(clinic)
     # Exercise the actual ordered SQL writer without HTTP error translation;
     # rollback must preserve the claim, evidence and all tentative effects.
@@ -754,18 +789,68 @@ def test_confirmed_extension_preserves_frozen_claim_and_doctor_precedence(
     assert status == 200, reply
     assert_move(clinic, clinic.receptionist, target, body, before, reply, key)
     assert claim_record(clinic, target) == frozen
+    denied(clinic, clinic.receptionist, target, body, 409)
+    # The event's appointment revision can precede the current target revision.
+    read_before = effects(clinic)
+    status, moved_detail = booking_request(
+        clinic, clinic.owner, method="GET", path=f"/v1/appointments/{target}"
+    )
+    assert status == 200, moved_detail
+    assert moved_detail["revision"] == detail["revision"] + 1
+    assert (
+        moved_detail["data"]["followup_control"]["current_extension"]
+        == control["current_extension"]
+    )
+    assert effects(clinic) == read_before
+    doctor_decision(
+        clinic,
+        source["visit"],
+        {
+            "kind": "DEADLINE",
+            "deadline_date": frozen["approved_deadline"].isoformat(),
+            "reason": "Synthetic later Doctor restriction",
+        },
+    )
+    read_before = effects(clinic)
+    status, restricted = booking_request(
+        clinic, clinic.receptionist, method="GET", path=f"/v1/appointments/{target}"
+    )
+    assert status == 200, restricted
+    restricted_control = restricted["data"]["followup_control"]
+    assert restricted_control["decision_kind"] == "DEADLINE"
+    assert restricted_control["decision_actor_role"] == "DOCTOR_OWNER"
+    assert (
+        restricted_control["decision_deadline_date"]
+        == frozen["approved_deadline"].isoformat()
+    )
+    assert restricted_control["current_extension"] == control["current_extension"]
+    restricted_body = move_body(
+        clinic, target, extended_deadline, extension_event_id=str(extension_id)
+    )
+    assert_followup_move_tokens(restricted, restricted_body)
+    assert effects(clinic) == read_before
+    denied(clinic, clinic.receptionist, target, restricted_body, 409)
     doctor_decision(
         clinic,
         source["visit"],
         {"kind": "OPTED_OUT", "reason": "Synthetic Doctor restriction"},
     )
-    denied(
-        clinic,
-        clinic.receptionist,
-        target,
-        move_body(clinic, target, destination, extension_event_id=str(extension_id)),
-        409,
-    )
+    for actor in (clinic.owner, clinic.receptionist):
+        read_before = effects(clinic)
+        status, opted_out = booking_request(
+            clinic, actor, method="GET", path=f"/v1/appointments/{target}"
+        )
+        assert status == 200, opted_out
+        opted_out_control = opted_out["data"]["followup_control"]
+        assert opted_out_control["decision_kind"] == "OPTED_OUT"
+        assert opted_out_control["approved_deadline"] == control["approved_deadline"]
+        assert opted_out_control["current_extension"] == control["current_extension"]
+        opted_out_body = move_body(
+            clinic, target, extended_deadline, extension_event_id=str(extension_id)
+        )
+        assert_followup_move_tokens(opted_out, opted_out_body)
+        assert effects(clinic) == read_before
+        denied(clinic, actor, target, opted_out_body, 409)
 
 
 def test_new_date_authority_is_not_a_confirmed_extension(intake_clinic):
