@@ -329,6 +329,15 @@ def test_claim_consumption_and_in_exam_move_in_both_orders(
     _, visit = _claimed_visit(clinic)
     projection = detail(clinic, visit)
     target = projection["appointment_id"]
+    read_before = effects(clinic)
+    status, target_detail = booking_request(
+        clinic, clinic.receptionist, method="GET", path=f"/v1/appointments/{target}"
+    )
+    assert status == 200, target_detail
+    assert target_detail["data"]["status"] == "In Examination"
+    assert target_detail["data"]["followup_control"]["approved_deadline"] is None
+    assert target_detail["data"]["followup_control"]["current_extension"] is None
+    assert effects(clinic) == read_before
     body = move_body(clinic, target, _today() + timedelta(days=1))
     move_key, complete_key = uuid4().hex, uuid4().hex
 

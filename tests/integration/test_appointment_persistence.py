@@ -400,7 +400,10 @@ def _admit_saved(
             )
         current = status
     if completion_writer and connection.scalar(
-        text("SELECT to_regprocedure('public.f01_org()') IS NOT NULL")
+        text("""
+            SELECT session_user = 'carepulse_migration'
+                OR to_regprocedure('public.f01_org()') IS NOT NULL
+        """)
     ):
         _seed_current_completion(
             connection, tenant, appointment, doctor, actor=actor, role=role

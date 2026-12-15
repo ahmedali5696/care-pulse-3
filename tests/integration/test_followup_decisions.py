@@ -37,6 +37,7 @@ from test_database import disposable_project as disposable_project  # noqa: PLC0
 from test_database import empty_database as empty_database  # noqa: PLC0414
 from test_followup_persistence import (
     _claim,
+    _followup_actor,
     _v2_source,
 )
 from test_followup_persistence import (
@@ -282,6 +283,13 @@ def test_signed_source_detail_controls_decision_with_active_claim(followup_clini
             {"tenant": clinic.other},
         )
         foreign_doctor = _activate_clinic(connection, clinic.other, operator)
+        foreign_actor = _followup_actor(
+            connection,
+            SimpleNamespace(
+                owner=replace(clinic.owner, organization_id=str(clinic.other))
+            ),
+            foreign_doctor,
+        )
     with transaction(clinic.migration, clinic.other) as connection:
         foreign = _v2_source(connection, clinic.other, foreign_doctor)
     for actor in (reception, doctor):
@@ -291,6 +299,22 @@ def test_signed_source_detail_controls_decision_with_active_claim(followup_clini
             )
             assert status == 404, result
             assert "data" not in result
+    target_path = f"/v1/appointments/{confirmed['id']}"
+    missing = booking_request(
+        clinic, foreign_actor, method="GET", path=f"/v1/appointments/{uuid4()}"
+    )
+    assert missing[0] == 404 and set(missing[1]) == {"error"}
+    status, hidden = booking_request(
+        clinic, foreign_actor, method="GET", path=target_path
+    )
+    assert status == 404 and set(hidden) == {"error"}
+    assert missing[1]["error"]["code"] == hidden["error"]["code"] == "NOT_FOUND"
+    assert missing[1]["error"]["message"] == hidden["error"]["message"]
+    status, refusal = booking_request(
+        clinic, replace(doctor, role="OPERATOR"), method="GET", path=target_path
+    )
+    assert status in (401, 403), refusal
+    assert set(refusal) == {"error"}
     assert booking_effects(clinic) == before
     with transaction(clinic.migration, clinic.tenant) as connection:
         assert _frozen_claim(connection, confirmed["claim"], clinic.tenant) == frozen
@@ -327,13 +351,34 @@ def test_receptionist_extension_flag_tracks_doctor_deadline_and_effective_claim(
     initial_control = read(clinic.receptionist)
     assert initial_control["approved_deadline"] == frozen_deadline.isoformat()
     assert initial_control["current_extension"] is None
+    endpoint = f"/v1/visits/{source['visit']}/extend-followup"
+    # A legitimate nonshortening authorization can equal the frozen deadline.
+    # It must not be advertised as useful evidence for an outside-deadline move.
+    equal = _extension(
+        source, confirmed["id"], source_revision=1, deadline=frozen_deadline
+    )
+    status, written = _signed_visit_request(
+        clinic,
+        clinic.receptionist,
+        path=endpoint,
+        method="POST",
+        body=equal.model_dump(mode="json", exclude_unset=True),
+        key=str(uuid4()),
+    )
+    assert status == 201, written
+    read_before = _effects(clinic, source["visit"], "visits.extend_followup")
+    equal_control = read(clinic.receptionist)
+    assert equal_control["authorization_revision"] == 1
+    assert equal_control["approved_deadline"] == frozen_deadline.isoformat()
+    assert equal_control["current_extension"] is None
+    assert _effects(clinic, source["visit"], "visits.extend_followup") == read_before
     command = _extension(
         source,
         confirmed["id"],
         source_revision=1,
+        authorization_revision=1,
         deadline=source["day"] + timedelta(days=9),
     )
-    endpoint = f"/v1/visits/{source['visit']}/extend-followup"
     body = command.model_dump(mode="json", exclude_unset=True)
     status, written = _signed_visit_request(
         clinic,
@@ -359,7 +404,7 @@ def test_receptionist_extension_flag_tracks_doctor_deadline_and_effective_claim(
         source,
         confirmed["id"],
         source_revision=1,
-        authorization_revision=1,
+        authorization_revision=2,
         deadline=deadline,
     )
     status, written = _signed_visit_request(
@@ -399,7 +444,7 @@ def test_receptionist_extension_flag_tracks_doctor_deadline_and_effective_claim(
         source,
         confirmed["id"],
         source_revision=1,
-        authorization_revision=2,
+        authorization_revision=3,
         deadline=deadline + timedelta(days=1),
     )
     status, refusal = _signed_visit_request(
@@ -424,6 +469,20 @@ def test_receptionist_extension_flag_tracks_doctor_deadline_and_effective_claim(
     status, refusal = booking_request(
         clinic, clinic.receptionist, method="GET", path=path
     )
+    assert status in (401, 403), refusal
+    assert set(refusal) == {"error"}
+    assert (
+        booking_effects(clinic),
+        _effects(clinic, source["visit"], "visits.extend_followup"),
+    ) == read_before
+    with clinic.migration.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE public.staff_accounts SET enabled=false, security_revision=security_revision+1 WHERE id=:staff"
+            ),
+            {"staff": UUID(manager.staff_id)},
+        )
+    status, refusal = booking_request(clinic, manager, method="GET", path=path)
     assert status in (401, 403), refusal
     assert set(refusal) == {"error"}
     assert (

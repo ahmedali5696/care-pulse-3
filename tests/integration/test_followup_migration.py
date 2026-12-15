@@ -14,29 +14,25 @@ import pytest
 from alembic.script import ScriptDirectory
 from carepulse.appointments.followups import qualify_followup
 from carepulse.appointments.persistence import persist_appointment
-from carepulse.appointments.queries import (
-    appointment_detail,
-    confirmed_followup_control,
-    followup_qualification,
-)
+from carepulse.appointments.queries import followup_qualification
 from carepulse.db import transaction
 from carepulse.identity.contracts import ContractError, normalize_typed_body
 from carepulse.identity.receipts import Receipt, insert_tenant_receipt
-from carepulse.identity.runtime_identity import bound_transaction
 from carepulse.identity.signing import (
     PROTOCOL_VERSION,
     CanonicalEnvelope,
     raw_body_sha256,
 )
+from carepulse.main import app
 from carepulse.policies.versions import append_version
 from carepulse.visits.eligibility import extend_followup
 from carepulse.visits.eligibility_contracts import ExtendFollowup
-from runtime_identity_fixture import registered_test_request
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DBAPIError
 from test_appointment_persistence import _activate_clinic, _draft, _patient, _query
 from test_appointment_persistence import appointment_api as appointment_api  # noqa: PLC0414
 from test_appointment_persistence import appointment_storage as appointment_storage  # noqa: PLC0414
+from test_booking import booking_request
 from test_database import _create_empty_database, _engine
 from test_database import admin as admin  # noqa: PLC0414
 from test_database import disposable_project as disposable_project  # noqa: PLC0414
@@ -57,6 +53,7 @@ from test_followup_persistence import (
     _v2_source,
 )
 from test_followup_races import _extend
+from test_request_boundary import boundary_data as boundary_data  # noqa: PLC0414
 from test_visit_migration import _prepare, _upgrade
 from test_visit_persistence import _receptionist, _seed
 
@@ -134,7 +131,7 @@ def _d08_snapshot(connection, *, extra=()):
 
 
 def test_f01_retained_active_unattested_claim_conflicts_at_current_head(
-    admin, empty_database, role_engine
+    admin, empty_database, role_engine, boundary_data, monkeypatch
 ):
     migration, runtime, tenant, doctor = _predecessor(admin, empty_database)
     try:
@@ -151,9 +148,9 @@ def test_f01_retained_active_unattested_claim_conflicts_at_current_head(
             consumed = _claim(connection, tenant, consumed_source)
             _outcome(connection, tenant, doctor, consumed, status="Completed")
 
-        # Use the same genuine predecessor writer as the legacy extension test.
+        # Seed under maintenance without reactivating the retired predecessor login.
         _upgrade(migration, PROVENANCE_BEFORE)
-        with transaction(runtime, tenant) as connection:
+        with transaction(migration, tenant) as connection:
             legacy_source = _source(connection, tenant, doctor)
             connection.execute(
                 text("""
@@ -186,9 +183,18 @@ def test_f01_retained_active_unattested_claim_conflicts_at_current_head(
                 consumed,
                 (legacy_source["visit"], unverified_source["visit"]),
             )
-            _assert_retained_move_evidence(
-                clinic, tenant, doctor, active, legacy, unverified
+            clinic.config = replace(
+                boundary_data.config, db_name=migration.url.database
             )
+            with monkeypatch.context() as isolated:
+                isolated.setattr(
+                    app.state, "service_config", clinic.config, raising=False
+                )
+                isolated.setattr(app.state, "db_engine", clinic.runtime, raising=False)
+                isolated.setattr(app.state, "gate_engine", clinic.gate, raising=False)
+                _assert_retained_move_evidence(
+                    clinic, tenant, active, legacy, unverified
+                )
     finally:
         runtime.dispose()
         migration.dispose()
@@ -448,9 +454,7 @@ def _assert_retained_unattested_claims(
         }
 
 
-def _assert_retained_move_evidence(
-    clinic, tenant, doctor, unattested, legacy, unverified
-):
+def _assert_retained_move_evidence(clinic, tenant, unattested, legacy, unverified):
     extra = (
         "followup_source_state",
         "followup_source_decision_events",
@@ -497,31 +501,18 @@ def _assert_retained_move_evidence(
         (legacy, frozen.isoformat()),
         (unverified, None),
     ):
-        identity = replace(
-            clinic.owner,
-            method="GET",
-            path=f"/v1/appointments/{record['id']}",
-            purpose="APPOINTMENT_BOOKING",
-            query="",
-            body_sha256=raw_body_sha256(b""),
-            timestamp=str(int(datetime.now(UTC).timestamp() * 1000)),
-            nonce=f"synthetic_{uuid4().hex}",
-            idempotency_key="",
+        status, reply = booking_request(
+            clinic, clinic.owner, method="GET", path=f"/v1/appointments/{record['id']}"
         )
-        with (
-            registered_test_request(clinic, identity, b""),
-            bound_transaction(clinic.runtime, identity) as connection,
-        ):
-            actor = _actor(tenant, doctor)
-            target = appointment_detail(connection, actor, record["id"])
-            control = confirmed_followup_control(
-                connection, actor, record["id"], target["revision"]
-            )
-            assert control["approved_deadline"] == deadline
-            assert control["current_extension"] is None
-            assert control["authorization_revision"] == 0
-            if record is unverified:
-                assert control["decision_kind"] == "ANCESTRY_UNKNOWN"
+        assert status == 200, reply
+        assert reply["data"]["id"] == str(record["id"])
+        assert reply["revision"] == reply["data"]["revision"]
+        control = reply["data"]["followup_control"]
+        assert control["approved_deadline"] == deadline
+        assert control["current_extension"] is None
+        assert control["authorization_revision"] == 0
+        if record is unverified:
+            assert control["decision_kind"] == "ANCESTRY_UNKNOWN"
     with clinic.migration.connect() as connection:
         assert _d08_snapshot(connection, extra=extra) == before
 

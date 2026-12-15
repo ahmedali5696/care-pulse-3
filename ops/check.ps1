@@ -2549,7 +2549,7 @@ if [ "${CP_NATIVE_EVIDENCE_TRANSFER:-false}" = true ] && [ "$foundation_lane" = 
     code=$?; test "$code" -eq 1
   fi
   printf '%s' "$CP_NATIVE_EVIDENCE_PUBLIC_KEY" > "$private/u04-native-evidence-pubkey.pem"
-  node ops/native-evidence-transfer.mjs pack --root "$private" --key "$private/u04-native-evidence-pubkey.pem" --out "$RUNNER_TEMP/u04-native-evidence-packet.json" --sha "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --expect-fingerprint 9f3857d5595fef74eb1a07979add537fbcc109be5663af4588b757b0efdd3699
+  node ops/native-evidence-transfer.mjs pack --root "$private" --key "$private/u04-native-evidence-pubkey.pem" --out "$RUNNER_TEMP/u04-native-evidence-packet.json" --sha "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --expect-fingerprint a01e1b46f2d6d6d71db36657c92a37a561d7911d8af17519c4eba7cf83e03eac
   rm -f "$private/u04-native-evidence-pubkey.pem"
 fi
 if [ "$foundation_lane" = ordinary-stack ]; then

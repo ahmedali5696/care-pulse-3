@@ -325,7 +325,18 @@ def test_collection_projection_rejects_incomplete_or_invalid_name_mapping(invali
 
 
 @pytest.mark.parametrize(
-    "changed", [None, "visit_revision", "followup_revision", "authorization_revision"]
+    "changed",
+    [
+        None,
+        "visit_revision",
+        "followup_revision",
+        "authorization_revision",
+        "source_decision_revision",
+        "source_appointment_revision",
+        "claim_revision",
+        "target_revision",
+        "outer_revision",
+    ],
 )
 def test_legacy_followup_evidence_requires_unchanged_read_snapshot(changed):
     actor = AuthorizedStaff(uuid4(), uuid4(), "RECEPTIONIST", False, 0, 0, 0, False)
@@ -364,15 +375,17 @@ def test_legacy_followup_evidence_requires_unchanged_read_snapshot(changed):
         "extension_deadline": date(2026, 11, 10),
     }
     rechecked = dict(claim)
-    if changed:
-        rechecked[changed] += 1
+    if changed and changed != "outer_revision":
+        rechecked[changed] = (rechecked[changed] or 0) + 1
     connection = Mock()
     connection.execute.return_value.mappings.return_value.one_or_none.side_effect = [
         claim,
         rechecked,
     ]
     connection.scalar.return_value = {"state": "VERIFIED"}
-    control = confirmed_followup_control(connection, actor, uuid4(), 0)
+    control = confirmed_followup_control(
+        connection, actor, uuid4(), int(changed == "outer_revision")
+    )
     assert control["approved_deadline"] == ("2026-11-08" if changed is None else None)
     assert control["current_extension"] == (
         {"event_id": str(claim["extension_id"]), "extended_deadline": "2026-11-10"}

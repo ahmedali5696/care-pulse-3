@@ -172,6 +172,20 @@ def test_browser_reschedule_bound_actor_and_receipt(invited_patients):
     }
     key = uuid4().hex
     before = _state(sessions.clinic)
+    detail_path = f"/api/appointments/{target}"
+    for cookie in (sessions.owner, sessions.receptionist):
+        status, detail = browser_request(cookie, detail_path)
+        assert status == 200, detail
+        assert detail["data"]["id"] == target
+        assert "followup_control" not in detail["data"]
+    _denied(browser_request(None, detail_path), 401, "UNAUTHENTICATED")
+    _denied(browser_request(sessions.other, detail_path), 404, "NOT_FOUND")
+    _denied(
+        browser_request(sessions.owner, f"/api/appointments/{uuid4()}"),
+        404,
+        "NOT_FOUND",
+    )
+    assert _state(sessions.clinic) == before
     _denied(
         browser_request(None, path, method="POST", body=body, key=key),
         401,
