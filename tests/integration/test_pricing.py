@@ -51,6 +51,8 @@ def pricing_request(
     query=None,
     origin=None,
     raw_body=None,
+    wire_query=None,
+    proof_query=None,
 ):
     payload = (
         raw_body
@@ -103,7 +105,14 @@ def pricing_request(
             .encode(),
         ),
     ]
-    headers.extend(db_proof_headers(envelope))
+    proof_envelope = (
+        envelope
+        if proof_query is None
+        else replace(
+            envelope, query=canonical_query(urlencode(proof_query, doseq=True))
+        )
+    )
+    headers.extend(db_proof_headers(proof_envelope))
     if origin is not None:
         headers.append((b"origin", origin.encode()))
     scope = {
@@ -114,7 +123,11 @@ def pricing_request(
         "method": method,
         "path": PATH,
         "raw_path": PATH.encode(),
-        "query_string": envelope.query.encode(),
+        "query_string": (
+            envelope.query
+            if wire_query is None
+            else canonical_query(urlencode(wire_query, doseq=True))
+        ).encode(),
         "root_path": "",
         "headers": headers,
         "client": ("synthetic", 1),
@@ -1871,9 +1884,36 @@ def test_signed_enable_rejects_retained_noncanonical_urgent_premium(patient_back
     )
     assert status == 422 and denied["error"]["code"] == "INVALID_INPUT", denied
     assert _pricing_evidence(clinic) == before
+    # Legacy numeric policy versions can be enabled and valid at the DB boundary
+    # without meeting the current canonical quote precision requirement.
+    with transaction(clinic.migration, clinic.tenant) as conn:
+        append_version(
+            conn,
+            str(clinic.tenant),
+            "PRICE",
+            '{"standard_new_exam_egp":"100.00",'
+            '"preferential_followup_egp":"30.00",'
+            '"urgent_base_egp":150.123,"urgent_enabled":true}',
+            2,
+        )
+    before_legacy_reads = _pricing_evidence(clinic)
+    ordinary_query = {
+        "service_type": "NEW_EXAMINATION",
+        "discount_type": "NONE",
+        "discount_value": "0",
+    }
+    for actor in (clinic.owner, clinic.receptionist):
+        status, denied = pricing_request(
+            clinic, actor, query={**ordinary_query, "classification": "URGENT"}
+        )
+        assert status == 409 and set(denied) == {"error"}, denied
+        status, ordinary = pricing_request(clinic, actor, query=ordinary_query)
+        assert status == 200, ordinary
+        assert ordinary["data"]["price_quote"]["net_egp"] == "100.00"
+    assert _pricing_evidence(clinic) == before_legacy_reads
     repaired = {
         **_patch(urgent_enabled=True, urgent_base_egp="150.00"),
-        "expected_price_revision": 2,
+        "expected_price_revision": 3,
     }
     status, result = pricing_request(
         clinic, clinic.owner, method="PATCH", body=repaired, key=str(uuid4())
@@ -2029,18 +2069,34 @@ def test_urgent_quote_for_authorized_staff_without_administration_disclosure(
         )[0]
         == 422
     )
-    # Omitted classification preserves the Routine quote shape.
+    # Omitted and explicit ROUTINE preserve the same existing quotation.
+    routine_query = {
+        "service_type": "NEW_EXAMINATION",
+        "discount_type": "NONE",
+        "discount_value": "0",
+    }
     status, result = pricing_request(
         clinic,
         clinic.receptionist,
-        query={
-            "service_type": "NEW_EXAMINATION",
-            "discount_type": "NONE",
-            "discount_value": "0",
-        },
+        query=routine_query,
     )
     assert status == 200, result
     assert "classification" not in result["data"]["price_quote"]
+    assert pricing_request(
+        clinic,
+        clinic.receptionist,
+        query={**routine_query, "classification": "ROUTINE"},
+    ) == (200, result)
+    # A different, otherwise valid quote query cannot reuse either signature.
+    altered = {**urgent_query, "discount_value": "11"}
+    for query, overrides in (
+        (urgent_query, {"wire_query": altered}),
+        (altered, {"proof_query": urgent_query}),
+    ):
+        status, denied = pricing_request(
+            clinic, clinic.receptionist, query=query, **overrides
+        )
+        assert status == 401 and set(denied) == {"error"}, denied
     for query in (
         {"classification": "URGENT"},
         {**urgent_query, "classification": "EMERGENCY"},
