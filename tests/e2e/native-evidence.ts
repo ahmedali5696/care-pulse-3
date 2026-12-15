@@ -43,18 +43,27 @@ export function captureHasVisibleInk(image: DecodedImage, bounds: Bounds): boole
   if (right <= left || bottom <= top) return false;
   // Ignore the surrounding control border; require contrast across the interior.
   if (right - left < 7 || bottom - top < 7) return false;
-  const first = ((top + 2) * image.width + left + 2) * 4;
-  let contrasting = 0, similar = 0;
+  // A glyph edge can make the first pixel an unrepresentative antialiased color.
+  // Use the most frequent interior RGB color without lowering either contrast requirement.
+  const colors = new Map<number, number>();
+  let reference = 0, highestCount = 0;
   for (let y = top + 2; y < bottom - 2; y++) {
     for (let x = left + 2; x < right - 2; x++) {
       const pixel = (y * image.width + x) * 4;
-      if (Math.abs(image.data[pixel] - image.data[first]) >= 24 ||
-          Math.abs(image.data[pixel + 1] - image.data[first + 1]) >= 24 ||
-          Math.abs(image.data[pixel + 2] - image.data[first + 2]) >= 24) {
-        contrasting++;
-      } else similar++;
-      if (contrasting >= 8 && similar >= 8) return true;
+      const color = (image.data[pixel] << 16) | (image.data[pixel + 1] << 8) | image.data[pixel + 2];
+      const count = (colors.get(color) ?? 0) + 1;
+      colors.set(color, count);
+      if (count > highestCount) { reference = color; highestCount = count; }
     }
+  }
+  let contrasting = 0, similar = 0;
+  for (const [color, count] of colors) {
+    if (Math.abs((color >>> 16) - (reference >>> 16)) >= 24 ||
+        Math.abs(((color >>> 8) & 255) - ((reference >>> 8) & 255)) >= 24 ||
+        Math.abs((color & 255) - (reference & 255)) >= 24) {
+      contrasting += count;
+    } else similar += count;
+    if (contrasting >= 8 && similar >= 8) return true;
   }
   return false;
 }
