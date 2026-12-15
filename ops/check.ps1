@@ -684,6 +684,8 @@ cleanup() {
       if [ "$foundation_browser" = false ] || [ "$code" -eq 0 ]; then code=1; fi
     elif [ "$setup_failed" = true ]; then
       echo "PASS $browser_label setup-failure scoped cleanup"
+    elif [ "$foundation_browser" = true ] && [ "$browser_story" = us4 ] && [ "$browser_status" -ne 0 ] && [ "$code" -ne 0 ]; then
+      echo 'PASS US4 failed-test scoped cleanup'
     elif [ -n "$focused_target" ] || [ "${CP_B04_SPIKE:-false}" = true ]; then
       echo 'PASS scoped PostgreSQL volume and synthetic secret cleanup'
     fi
@@ -1763,6 +1765,9 @@ with Path(sys.argv[1]).open(encoding='utf-8', errors='replace') as log:
             location = f'{filename}:{match[1]}:{match[2]}'
 if story == 'us4':
     print(f'US4 failure: phase={phase} await={stage} await_state={state} category={category} location={location}')
+    from ops.foundation_acceptance import us4_capture_failure_marker
+    with Path(sys.argv[1]).open(encoding='utf-8', errors='replace') as log:
+        print(us4_capture_failure_marker(log) or 'US4 capture failure detail unavailable')
 else:
     print(f'US2 failure: category={category} location={location}')
 PY

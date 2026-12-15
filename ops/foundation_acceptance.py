@@ -146,6 +146,156 @@ def us2_pagination_markers(lines: Iterable[str]) -> Iterator[str]:
             yield f"US2_PAGINATION {marker[1]} {marker[2]}={marker[3]}"
 
 
+_U04_APPOINTMENT_WITNESSES = frozenset(
+    [
+        "appointment-number",
+        "appointment-status",
+        "service-date",
+        "appointment-id",
+        "change-heading",
+    ]
+)
+_U04_INTAKE_WITNESSES = frozenset(
+    [
+        "presence",
+        "confirm-attendance",
+        "quote-context",
+        "patient-context",
+        "intake-mode",
+    ]
+)
+_U04_MOVE_WITNESSES = frozenset(
+    [
+        "frozen-deadline",
+        "extension-deadline",
+        "destination-date",
+        "selected-slot",
+        "move-reason",
+        "confirm-move",
+    ]
+)
+_U04_CAPTURE_WITNESSES = {
+    "u04-intake-ready": _U04_INTAKE_WITNESSES | {"net-quote", "net-value"},
+    "u04-intake": _U04_INTAKE_WITNESSES
+    | {"quote-heading", "request-quote", "selected-slot"},
+    "u04-urgent-quoted": _U04_INTAKE_WITNESSES
+    | {"net-quote", "net-value", "selected-slot"},
+    "u04-change-panel": _U04_APPOINTMENT_WITNESSES
+    | {"refresh-details", "cancel-heading", "move-heading", "replacement-heading"},
+    "u04-replacement-ready": frozenset(
+        [
+            "replacement-reason",
+            "typed-confirmation",
+            "presence",
+            "confirm-replacement",
+            "net-quote",
+        ]
+    ),
+    "u04-change-unknown": _U04_APPOINTMENT_WITNESSES
+    | {"unknown-notice", "disabled-cancel-reason", "disabled-cancel", "reconcile"},
+    "u04-cross-day-confirmed": _U04_APPOINTMENT_WITNESSES
+    | {"confirmation", "fresh-attendance", "close-change"},
+    "u04-followup-move-ready": _U04_MOVE_WITNESSES,
+    "u04-followup-reconfirmed": _U04_MOVE_WITNESSES,
+    "u04-followup-refresh": _U04_APPOINTMENT_WITNESSES
+    | {
+        "conflict-notice",
+        "refresh-details",
+        "reset-destination",
+        "reset-slot",
+        "reset-reason",
+        "disabled-confirm-move",
+    },
+}
+_U04_CAPTURE_WITNESS_STAGES = frozenset(
+    [
+        "witness-lookup",
+        "viewport",
+        "content-measure",
+        "content-viewport",
+        "content-style",
+        "ancestor-clip",
+        "occlusion",
+        "content-empty",
+        "bounds",
+        "ink-regions",
+        "ink",
+    ]
+)
+_U04_CAPTURE_VIEW_STAGES = _U04_CAPTURE_WITNESS_STAGES | frozenset(
+    [
+        "resize",
+        "fonts",
+        "witness-config",
+        "verify-before",
+        "required-fit",
+        "scroll",
+        "settle",
+        "verify-aligned",
+        "measured-view",
+        "safety",
+        "overflow",
+        "locale-direction",
+        "screenshot",
+        "png-signature",
+        "png-dimensions",
+        "verify-after",
+        "geometry-stability",
+        "decode",
+        "write-png",
+    ]
+)
+_U04_CAPTURE_NONVIEW_STAGES = frozenset(
+    [
+        "state-identity",
+        "locale",
+        "storage",
+        "original-viewport",
+        "manifest-write",
+        "manifest-read",
+        "manifest-count",
+        "manifest-hash",
+        "restore",
+    ]
+)
+
+
+def _valid_u04_capture_fields(marker: re.Match[str]) -> bool:
+    state, locale, view, stage, witness = marker.groups()
+    if state not in _U04_CAPTURE_WITNESSES:
+        return False
+    if locale == "en" and state == "u04-change-unknown":
+        return False
+    if locale == "none" and stage not in {"state-identity", "locale"}:
+        return False
+    if stage in _U04_CAPTURE_VIEW_STAGES:
+        if view == "none":
+            return False
+    elif stage not in _U04_CAPTURE_NONVIEW_STAGES or view != "none":
+        return False
+    if stage in _U04_CAPTURE_WITNESS_STAGES:
+        return witness in _U04_CAPTURE_WITNESSES[state]
+    return witness == "none"
+
+
+def us4_capture_failure_marker(lines: Iterable[str]) -> str | None:
+    """Project exactly one bounded marker; absent or ambiguous evidence stays unavailable."""
+    confirmed = None
+    for raw in lines:
+        line = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw).strip()
+        if "U04_CAPTURE_FAILURE" not in line:
+            continue
+        marker = re.fullmatch(
+            r"U04_CAPTURE_FAILURE state=([a-z0-9-]+) locale=(en|ar|none) "
+            r"view=([0-6]|none) stage=([a-z-]+) witness=([a-z-]+)",
+            line,
+        )
+        if confirmed is not None or not marker or not _valid_u04_capture_fields(marker):
+            return None
+        confirmed = marker[0]
+    return confirmed
+
+
 def _require(env: dict[str, str], key: str, pattern: str) -> str:
     value = env.get(key, "")
     if not re.fullmatch(pattern, value, flags=re.ASCII):

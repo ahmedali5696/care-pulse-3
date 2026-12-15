@@ -536,6 +536,51 @@ def test_us2_pagination_projection_only_emits_fixed_markers():
     ]
 
 
+def test_us4_capture_failure_projection_requires_one_contextual_marker():
+    marker = (
+        "U04_CAPTURE_FAILURE state=u04-cross-day-confirmed locale=en "
+        "view=4 stage=occlusion witness=fresh-attendance"
+    )
+    project = acceptance.us4_capture_failure_marker
+    assert project(["Error: private-value", f"\x1b[32m{marker}\x1b[0m"]) == marker
+    for valid in (
+        marker.replace("locale=en", "locale=ar"),
+        marker.replace(
+            "view=4 stage=occlusion witness=fresh-attendance",
+            "view=none stage=manifest-hash witness=none",
+        ),
+        marker.replace(
+            "locale=en view=4 stage=occlusion witness=fresh-attendance",
+            "locale=none view=none stage=locale witness=none",
+        ),
+        marker.replace("stage=occlusion", "stage=content-measure"),
+    ):
+        assert project([valid]) == valid
+    for invalid in (
+        marker.replace("u04-cross-day-confirmed", "u04-private-value"),
+        marker.replace("u04-cross-day-confirmed", "u04-change-unknown"),
+        marker.replace("locale=en", "locale=none"),
+        marker.replace("locale=en", "locale=fr"),
+        marker.replace("view=4", "view=7"),
+        marker.replace("view=4", "view=none"),
+        marker.replace("stage=occlusion", "stage=private-value"),
+        marker.replace("stage=occlusion", "stage=manifest-hash"),
+        marker.replace("stage=occlusion", "stage=decode"),
+        marker.replace("witness=fresh-attendance", "witness=none"),
+        marker.replace("witness=fresh-attendance", "witness=net-quote"),
+        marker.replace("witness=fresh-attendance", "witness=private-value"),
+        marker + " private-value",
+        "private-value " + marker,
+        "U04_CAPTURE_FAILURE malformed",
+    ):
+        assert project([invalid]) is None
+        assert project([marker, invalid]) is None
+        assert project([invalid, marker]) is None
+    assert project([marker, marker]) is None
+    assert project([marker, marker.replace("view=4", "view=5")]) is None
+    assert project(["Error: private-value"]) is None
+
+
 def test_pr_merge_context_is_included_and_checked(tmp_path, env):
     number = 27
     ref = f"refs/pull/{number}/merge"
