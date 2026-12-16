@@ -177,6 +177,7 @@ function AppointmentRow({ appointment, onSelectAppointment, locked }: {
       onNavigate={event => { if (recovery.isLocked()) event.preventDefault(); }}>{t("openPatient")}</Link>
     {onSelectAppointment && (appointment.status === "Booked" || appointment.status === "Waiting") &&
       <button type="button" className="button-secondary" disabled={locked || recovery.locked}
+        data-change-appointment-id={appointment.id}
         aria-label={t("changeNamed", { name: appointment.patient_name, number: appointment.number })}
         onClick={() => { if (!recovery.isLocked()) onSelectAppointment(appointment.id); }}>
         {t("changeAppointment")}</button>}

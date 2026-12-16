@@ -32,10 +32,12 @@ export default function AppointmentsPage() {
   const bookingHeading = useRef<HTMLHeadingElement>(null);
   const bookingButton = useRef<HTMLButtonElement>(null);
   const composition = useRef<HTMLDivElement>(null);
+  const changeFocusFrame = useRef(0);
 
   useEffect(() => {
     setFilters(previous => ({ ...previous, date: cairoToday() }));
     setMounted(true);
+    return () => cancelAnimationFrame(changeFocusFrame.current);
   }, []);
   useEffect(() => {
     if (!booking) return;
@@ -75,6 +77,21 @@ export default function AppointmentsPage() {
     choosePatient(null);
     requestAnimationFrame(() => { if (!signal.aborted && !recovery.isLocked()) bookingButton.current?.focus(); });
   }
+  function closeChange() {
+    const appointmentId = selectedAppointmentId;
+    if (!appointmentId || signal.aborted || recovery.isLocked()) return;
+    const previousFocus = document.activeElement;
+    setSelectedAppointmentId(null);
+    cancelAnimationFrame(changeFocusFrame.current);
+    changeFocusFrame.current = requestAnimationFrame(() => {
+      if (signal.aborted || recovery.isLocked()) return;
+      if (document.activeElement !== document.body && document.activeElement !== previousFocus) return;
+      const opener = composition.current?.querySelector<HTMLButtonElement>(
+        `button[data-change-appointment-id="${CSS.escape(appointmentId)}"]:enabled`);
+      opener?.focus();
+      if (!opener || document.activeElement !== opener) appointmentsHeading.current?.focus();
+    });
+  }
   return <div className={styles.page}>
     <header className={styles.heading}>
       <div><h1 ref={appointmentsHeading} tabIndex={-1}>{t("title")}</h1><p className={styles.intro}>{t("intro")}</p></div>
@@ -88,7 +105,11 @@ export default function AppointmentsPage() {
     {mounted && <div ref={composition} className={styles.composition}>
       <Calendar filters={filters} onFilters={changeFilters} generation={refresh.generation} refreshScope={refresh.scope}
         onRefresh={() => { if (!recovery.isLocked()) refreshFacts(signal); }}
-        onSelectAppointment={next => { if (!recovery.isLocked()) setSelectedAppointmentId(next); }}
+        onSelectAppointment={next => {
+          if (recovery.isLocked()) return;
+          cancelAnimationFrame(changeFocusFrame.current);
+          setSelectedAppointmentId(next);
+        }}
         patient={patient ? { id: patient.id, name: patient.name_parts.join(" ") } : null} locked={locked} />
       {booking && <section id="booking-panel" className={styles.panel} aria-labelledby="new-booking-title">
         <div className={styles.heading}><h2 id="new-booking-title" ref={bookingHeading} tabIndex={-1}>{t("newBooking")}</h2>
@@ -105,7 +126,7 @@ export default function AppointmentsPage() {
       </section>}
     </div>}
     {mounted && selectedAppointmentId && <IndividualChange appointmentId={selectedAppointmentId}
-      onClose={() => { if (!recovery.isLocked()) setSelectedAppointmentId(null); }}
+      onClose={closeChange}
       onRefreshFacts={refreshFacts} />}
   </div>;
 }

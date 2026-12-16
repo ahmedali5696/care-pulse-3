@@ -378,6 +378,7 @@
     "denied": "This action is unavailable to your current session.",
     "throttled": "Too many requests. Try again later.",
     "waitingConfirmed": "Checked in and waiting. No visit is recorded yet.",
+    "confirmedSummary": "Confirmed attendance",
     "confirmed": "Attendance recorded for {name}. Cairo date: {date}. Net service value: {net}.",
     "nextIntake": "Record another attendance",
     "position": "Queue position",

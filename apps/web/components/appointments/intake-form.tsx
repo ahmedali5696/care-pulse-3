@@ -163,7 +163,7 @@ function CheckinIntake({ patient, date, generation, refreshScope, onRefreshFacts
     setNotice(null);
   }
 
-  if (confirmed) return <section className={styles.section} aria-label={t("waitingConfirmed")}>
+  if (confirmed) return <section className={styles.section} aria-label={t("confirmedSummary")}>
     <h3 ref={heading} tabIndex={-1} className={styles.status}>{t("waitingConfirmed")}</h3>
     <dl className={styles.details}>
       <div><dt>{history("number")}</dt><dd className={styles.numeric}>{confirmed.booking_number}</dd></div>
@@ -319,7 +319,7 @@ function PricedIntake({ mode, patient, selection, onRefreshFacts, onNextIntake }
     setNotice(null);
   }
 
-  if (confirmed) return <section className={styles.section} aria-label={t("waitingConfirmed")}>
+  if (confirmed) return <section className={styles.section} aria-label={t("confirmedSummary")}>
     <h3 ref={heading} tabIndex={-1} className={styles.status}>{t("waitingConfirmed")}</h3>
     <p role="status">{t("confirmed", { name: patient?.name_parts.join(" ") ?? confirmed.patient_id,
       date: formatCalendarDay(confirmed.service_date, locale), net: formatEGP(confirmed.net_egp, locale) })}</p>

@@ -484,6 +484,9 @@ test("intake and individual changes confirm attendance replacement and reschedul
         expected_price_revision: priced, physical_presence_confirmed: true,
       });
       await expect(reception.getByRole("heading", { name: "Checked in and waiting. No visit is recorded yet.", exact: true })).toBeVisible();
+      await expect(reception.getByRole("region", { name: "Confirmed attendance", exact: true })
+        .getByRole("heading", { name: "Checked in and waiting. No visit is recorded yet.", exact: true })).toBeFocused();
+      await expect(reception.getByRole("region", { name: "Checked in and waiting. No visit is recorded yet.", exact: true })).toHaveCount(0);
       const recorded = (await response.json() as Envelope<Appointment>).data;
       const detail = await detailOf(reception, recorded.id);
       expect(detail).toMatchObject({ status: "Waiting", classification: "EMERGENCY", lane: "EMERGENCY", service_type: "NEW_EXAMINATION" });
@@ -512,6 +515,14 @@ test("intake and individual changes confirm attendance replacement and reschedul
       expect(body.expected_queue_day_revision).toBe(
         queueBefore.queue_day_id ? queueBefore.queue_day_revision : undefined);
       await expect(reception.getByRole("heading", { name: "Checked in and waiting. No visit is recorded yet.", exact: true })).toBeVisible();
+      await expect(reception.getByRole("region", { name: "Confirmed attendance", exact: true })
+        .getByRole("heading", { name: "Checked in and waiting. No visit is recorded yet.", exact: true })).toBeFocused();
+      await expect(reception.getByRole("region", { name: "Checked in and waiting. No visit is recorded yet.", exact: true })).toHaveCount(0);
+      await switchLocale(reception, "ar");
+      await expect(reception.getByRole("region", { name: "الحضور المؤكد", exact: true })
+        .getByRole("heading", { name: "تم تسجيل الوصول وهو في الانتظار. لم تُسجل زيارة بعد.", exact: true })).toBeVisible();
+      await expect(reception.getByRole("region", { name: "تم تسجيل الوصول وهو في الانتظار. لم تُسجل زيارة بعد.", exact: true })).toHaveCount(0);
+      await switchLocale(reception, "en");
       checkedInId = booked.id;
       expect(await detailOf(reception, booked.id)).toMatchObject({ status: "Waiting", service_date: today });
     }
@@ -858,12 +869,32 @@ test("intake and individual changes confirm attendance replacement and reschedul
         await reception.unroute(routePath);
       }
       await switchLocale(reception, "en");
+      const cancelledOpener = reception.getByRole("button", {
+        name: "Change appointment for " + cancelPatient.name_parts.join(" ") + ", number " + booked.number, exact: true,
+      });
+      const settledCalendar = reception.getByRole("region", { name: "Daily appointments", exact: true })
+        .filter({ has: reception.getByRole("status").filter({ hasText: /^Appointments on this page: [1-9][0-9]*$/ }) })
+        .filter({ has: reception.getByRole("listitem")
+          .filter({ has: reception.getByRole("link", { name: "Open patient record for " + cancelPatient.name_parts.join(" ") + ", record " + cancelPatient.id, exact: true }) })
+          .filter({ has: reception.getByText("Number " + booked.number + " · Cancelled", { exact: true }) }) })
+        .filter({ hasNot: cancelledOpener });
+      await expect(settledCalendar.getByLabel("Cairo service date", { exact: true })).toHaveValue(today);
+      await reception.getByRole("button", { name: "Close changes", exact: true }).press("Enter");
+      await expect(reception.getByRole("heading", { name: "Change appointment", exact: true })).toHaveCount(0);
+      await expect(reception.getByRole("heading", { name: "Appointments", exact: true })).toBeFocused();
     }
 
     console.log("US4_PHASE cross-day-reschedule");
     {
       const waiting = await detailOf(reception, checkedInId);
       await openChange(reception, today, checkinPatient, waiting.number);
+      const opener = reception.getByRole("button", {
+        name: "Change appointment for " + checkinPatient.name_parts.join(" ") + ", number " + waiting.number, exact: true,
+      });
+      await reception.getByRole("button", { name: "Close changes", exact: true }).press("Enter");
+      await expect(reception.getByRole("heading", { name: "Change appointment", exact: true })).toHaveCount(0);
+      await expect(opener).toBeFocused();
+      await opener.press("Enter");
       const form = moveForm(reception);
       await expect(form.getByText("A waiting routine appointment cannot be moved on the same day from here. Choose another Cairo date.", { exact: true })).toBeVisible();
       await expect(form.getByRole("button", { name: "Confirm move", exact: true })).toBeDisabled();
@@ -933,6 +964,10 @@ test("intake and individual changes confirm attendance replacement and reschedul
         await expect(reception.getByText("يجب تسجيل وصول المريض مرة أخرى في تاريخ الخدمة الجديد.", { exact: true })).toBeVisible();
       });
       await switchLocale(reception, "en");
+      await expect(settledCalendar.getByLabel("Cairo service date", { exact: true })).toHaveValue(today);
+      await reception.getByRole("button", { name: "Close changes", exact: true }).press("Enter");
+      await expect(reception.getByRole("heading", { name: "Change appointment", exact: true })).toHaveCount(0);
+      await expect(reception.getByRole("heading", { name: "Appointments", exact: true })).toBeFocused();
       const queueToday = (await request<Queue>(reception,
         "/api/queue?date=" + today + "&lane=MAIN")).data;
       expect(queueToday.entries.map(entry => entry.appointment_id)).not.toContain(waiting.id);
