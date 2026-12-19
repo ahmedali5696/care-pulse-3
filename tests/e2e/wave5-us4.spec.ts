@@ -757,25 +757,63 @@ test("intake and individual changes confirm attendance replacement and reschedul
       expect(stale.status()).toBe(409);
       expect(stale.request().postDataJSON()).toEqual(staleBody);
       expect(await detailOf(reception, booked.id)).toMatchObject({ status: "Booked", revision: booked.revision });
+      await expectConfirmedFacts(reception, booked);
+      await expect(form).toBeVisible();
       const afterStaleReplacement = (await request<{ items: Appointment[] }>(reception,
         "/api/appointments?patient_id=" + replacePatient.id + "&service_date=" + today + "&limit=25")).data;
       expect(afterStaleReplacement.items.map(item => item.id)).toEqual([booked.id]);
       await setUrgent(owner, "150.00");
       const replacementBody = await fillReplacement();
       expect(replacementBody).toMatchObject({ expected_base_egp: "150.00", expected_net_egp: "150.00" });
-      const response = await capturePost(reception, "/api/appointments/" + booked.id + "/replace-urgent", async () => {
+      const replacementPath = "/api/appointments/" + booked.id + "/replace-urgent";
+      let replacementPosts = 0;
+      await reception.route(origin + replacementPath, route => {
+        if (route.request().method() === "POST") replacementPosts += 1;
+        return route.continue();
+      });
+      const response = await capturePost(reception, replacementPath, async () => {
         await form.getByRole("button", { name: "Confirm urgent replacement", exact: true }).click();
       });
       expect([200, 201]).toContain(response.status());
       const body = response.request().postDataJSON();
       expect(body).toEqual(replacementBody);
       expect(await response.request().headerValue("Idempotency-Key") === await stale.request().headerValue("Idempotency-Key")).toBe(false);
-      const receipt = (await response.json() as Envelope<{ replacement_appointment_id: string }>).data;
-      await expect(reception.getByRole("heading", { name: new RegExp(receipt.replacement_appointment_id) })).toBeVisible();
-      expect(await detailOf(reception, booked.id)).toMatchObject({ status: "Cancelled" });
-      expect(await detailOf(reception, receipt.replacement_appointment_id)).toMatchObject({
-        status: "Waiting", classification: "URGENT", net_egp: "150.00",
+      const receipt = (await response.json() as Envelope<{ replacement_appointment_id: string; new_number: number }>).data;
+      const panel = reception.getByRole("region", { name: "Change appointment", exact: true });
+      const resultHeading = panel.getByRole("heading", {
+        name: new RegExp(receipt.replacement_appointment_id + ".*" + receipt.new_number),
       });
+      await expect(resultHeading).toBeFocused();
+      await expectConfirmedFacts(reception, { ...booked, status: "Cancelled" });
+      await expect(cancelForm(reception)).toHaveCount(0);
+      await expect(moveForm(reception)).toHaveCount(0);
+      await expect(replacementForm(reception)).toHaveCount(0);
+      const original = await detailOf(reception, booked.id);
+      const replacement = await detailOf(reception, receipt.replacement_appointment_id);
+      expect(original).toMatchObject({ status: "Cancelled", revision: booked.revision + 1,
+        service_date: booked.service_date, number: booked.number });
+      expect(replacement).toMatchObject({ status: "Waiting", classification: "URGENT", net_egp: "150.00",
+        patient_id: replacePatient.id, service_date: today, number: receipt.new_number });
+      const cancelledRow = reception.getByRole("listitem")
+        .filter({ hasText: replacePatient.id })
+        .filter({ has: reception.getByText("Number " + booked.number + " · Cancelled", { exact: true }) });
+      await expect(cancelledRow).toBeVisible();
+      await expect(reception.locator(`button[data-change-appointment-id="${booked.id}"]`)).toHaveCount(0);
+      await panel.getByRole("button", { name: "Close changes", exact: true }).press("Enter");
+      await expect(reception.getByRole("heading", { name: "Appointments", exact: true })).toBeFocused();
+      await reception.reload();
+      await expect(reception.getByText("Number " + booked.number + " · Cancelled", { exact: true })).toBeVisible();
+      const listed = (await request<{ items: Appointment[] }>(reception,
+        "/api/appointments?patient_id=" + replacePatient.id + "&service_date=" + today + "&limit=25")).data.items;
+      expect(listed.map(item => item.id).sort()).toEqual([booked.id, receipt.replacement_appointment_id].sort());
+      expect(listed.find(item => item.id === booked.id)?.status).toBe(original.status);
+      expect(listed.find(item => item.id === replacement.id)?.status).toBe(replacement.status);
+      expect(replacementPosts).toBe(1);
+      await reception.unroute(origin + replacementPath);
+      await openChange(reception, today, replacePatient, receipt.new_number);
+      await expectConfirmedFacts(reception, replacement);
+      await reception.getByRole("button", { name: "Close changes", exact: true }).click();
+      await expect(reception.locator(`button[data-change-appointment-id="${replacement.id}"]`)).toBeFocused();
     }
 
     console.log("US4_PHASE cancel");

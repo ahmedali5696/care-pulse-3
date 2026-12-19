@@ -28,6 +28,10 @@ type RescheduleReceipt = {
 type ConfirmedChange = {
   kind: "cancelled" | "moved";
   status: string; service_date: string; number: number;
+} | {
+  kind: "replaced";
+  status: string; service_date: string; number: number;
+  replacementId: string; replacementNumber: number;
 };
 
 function errorNotice(error: unknown): Notice {
@@ -42,6 +46,7 @@ function errorNotice(error: unknown): Notice {
 
 export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Props) {
   const t = useTranslations("individualChange");
+  const intake = useTranslations("intake");
   const history = useTranslations("patientHistory");
   const locale = useLocale();
   const { session, signal, request, recovery } = useProtectedSession();
@@ -321,7 +326,9 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
     {done ? <section className={styles.section}>
       <h3 ref={doneHeading} tabIndex={-1} className={styles.status}>
         {done.kind === "cancelled" ? t("cancelledConfirmed") :
-          t("rescheduledConfirmed", { date: formatCalendarDay(done.service_date, locale), status: displayedStatus, number: done.number })}
+          done.kind === "replaced" ?
+            intake("replacementConfirmed", { id: done.replacementId, number: done.replacementNumber }) :
+            t("rescheduledConfirmed", { date: formatCalendarDay(done.service_date, locale), status: displayedStatus, number: done.number })}
       </h3>
       {done.kind === "moved" && currentDetail.status === "Waiting" && currentDetail.service_date !== done.service_date &&
         <p>{t("newAttendanceRequired")}</p>}
@@ -400,7 +407,12 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
       {session.role === "RECEPTIONIST" && currentDetail.classification === "ROUTINE" && currentDetail.lane === "MAIN" &&
         (currentDetail.status === "Booked" || currentDetail.status === "Waiting") && !done && (
         <UrgentReplacement detail={detail} control={control} queueRevision={queueRevision}
-          onRefreshFacts={onRefreshFacts} onRejected={rejectChange} onDone={onClose} />
+          onRefreshFacts={onRefreshFacts} onRejected={rejectChange}
+          onReplaced={receipt => setDone({
+            kind: "replaced", status: receipt.status, service_date: currentDetail.service_date,
+            number: currentDetail.number, replacementId: receipt.replacement_appointment_id,
+            replacementNumber: receipt.new_number,
+          })} />
       )}
     </>}
   </section>;

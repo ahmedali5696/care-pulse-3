@@ -13,7 +13,8 @@ import styles from "./appointments.module.css";
 
 type Props = {
   detail: AppointmentDetail; control: CancellationControl | null; queueRevision: number | null;
-  onRefreshFacts: (scope: AbortSignal) => void; onRejected: (notice: Notice) => void; onDone: () => void;
+  onRefreshFacts: (scope: AbortSignal) => void; onRejected: (notice: Notice) => void;
+  onReplaced: (receipt: ReplacementReceipt) => void;
 };
 type ReplacementReceipt = {
   appointment_id: string; status: string; appointment_revision: number;
@@ -33,7 +34,7 @@ function errorNotice(error: unknown): Notice {
   return "unavailable";
 }
 
-export function UrgentReplacement({ detail, control, queueRevision, onRefreshFacts, onRejected, onDone }: Props) {
+export function UrgentReplacement({ detail, control, queueRevision, onRefreshFacts, onRejected, onReplaced }: Props) {
   const t = useTranslations("intake");
   const booking = useTranslations("booking");
   const change = useTranslations("individualChange");
@@ -48,10 +49,8 @@ export function UrgentReplacement({ detail, control, queueRevision, onRefreshFac
   const [confirmReplace, setConfirmReplace] = useState("");
   const [presence, setPresence] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [confirmed, setConfirmed] = useState<ReplacementReceipt | null>(null);
   const quoteRequest = useRef<AbortController | null>(null);
   const summary = useRef<HTMLParagraphElement | null>(null);
-  const headingRef = useRef<HTMLHeadingElement>(null);
   const command = useGuardedCommand<ReplacementReceipt>();
   const locked = command.pending || !!command.unknown || recovery.locked;
   const quoteKey = JSON.stringify({ discount, selection, id: detail.id, revision: detail.revision, queueRevision });
@@ -67,7 +66,6 @@ export function UrgentReplacement({ detail, control, queueRevision, onRefreshFac
     confirmReplace === "REPLACE" && presence && !locked && !quoteBusy;
 
   useEffect(() => { if (notice || command.unknown) summary.current?.focus(); }, [notice, command.unknown]);
-  useEffect(() => { if (confirmed) headingRef.current?.focus(); }, [confirmed]);
   useEffect(() => () => quoteRequest.current?.abort(), []);
   useEffect(() => { setPresence(false); setConfirmReplace(""); }, [quoteKey]);
 
@@ -141,6 +139,7 @@ export function UrgentReplacement({ detail, control, queueRevision, onRefreshFac
           "/api/appointments/" + receipt.replacement_appointment_id, { signal: verifySignal });
         verifySignal.throwIfAborted();
         if (created.id !== receipt.replacement_appointment_id || created.status !== "Waiting" ||
+            created.patient_id !== detail.patient_id || created.service_date !== detail.service_date ||
             created.classification !== "URGENT" || created.base_egp !== quote.base_egp ||
             created.net_egp !== quote.net_egp || created.number !== receipt.new_number) {
           throw new ApiError(503, "UNAVAILABLE");
@@ -148,25 +147,18 @@ export function UrgentReplacement({ detail, control, queueRevision, onRefreshFac
         const { data: original } = await read<ApiEnvelope<AppointmentDetail>>(
           "/api/appointments/" + detail.id, { signal: verifySignal });
         verifySignal.throwIfAborted();
-        if (original.id !== detail.id || original.status !== "Cancelled" || original.revision !== receipt.appointment_revision) throw new ApiError(503, "UNAVAILABLE");
+        if (original.id !== detail.id || original.status !== "Cancelled" || original.revision !== receipt.appointment_revision ||
+            original.service_date !== detail.service_date || original.number !== detail.number) throw new ApiError(503, "UNAVAILABLE");
         return { kind: "appointment", detail: created };
       },
       reconcile: async (reconcileSignal, read) => {
         await read<ApiEnvelope<AppointmentDetail>>("/api/appointments/" + detail.id, { signal: reconcileSignal });
       },
-      onConfirmed: receipt => { setConfirmed(receipt); onRefreshFacts(signal); },
+      onConfirmed: receipt => { onRefreshFacts(signal); onReplaced(receipt); },
       onDefinitiveError: error => onRejected(errorNotice(error)),
     });
     setNotice(null);
   }
-
-  if (confirmed) return <section className={styles.section} aria-label={t("replacementTitle")}>
-    <h3 ref={headingRef} tabIndex={-1} className={styles.status}>
-      {t("replacementConfirmed", { id: confirmed.replacement_appointment_id, number: confirmed.new_number })}</h3>
-    <button type="button" className="button-secondary" disabled={recovery.locked} onClick={() => {
-      if (!recovery.isLocked()) onDone();
-    }}>{change("closeChange")}</button>
-  </section>;
 
   return <form className={styles.section} onSubmit={submit} aria-busy={command.pending} aria-labelledby={uid + "-replacement"}>
     <h3 id={uid + "-replacement"}>{t("replacementTitle")}</h3>
