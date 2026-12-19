@@ -8,6 +8,13 @@ Before declaring an authorized scope complete, report relevant open Issues and d
 
 Do not implement deferred work, modify approved decisions, or close Issues without verified evidence and appropriate authorization.
 
+## Approved Execution Plan
+
+- Execute only the authorized portion of the approved plan. Verify required dependencies before starting dependent work. Dependency readiness alone grants no execution authority.
+- Map each applicable acceptance criterion to its required verification and record the result with an evidence reference before claiming acceptance. Leave criteria with missing or inadequate evidence open.
+- Track completed and blocked work in the applicable workflow's existing task and evidence artifacts. Follow its native progress, checklist, and approval rules.
+- If a material conflict affects authorized scope, required dependencies, or acceptance criteria or evidence, stop the affected work. Report the conflict and its impact, and resume only after the appropriate authority resolves it.
+
 ## Mandatory Code Quality & Testing
 
 - MUST load and follow `clean-code-guard` and
