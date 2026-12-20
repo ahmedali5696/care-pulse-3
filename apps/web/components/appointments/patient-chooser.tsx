@@ -43,7 +43,11 @@ export function PatientChooser({ patient, locked, onPatient }: Props) {
   }, [query, patient, changed, signal, request]);
   useEffect(() => {
     if (patient) { hadSelectedPatient.current = true; selectedHeading.current?.focus(); return; }
-    if (hadSelectedPatient.current) { hadSelectedPatient.current = false; nameField.current?.focus(); }
+    if (!hadSelectedPatient.current) return;
+    hadSelectedPatient.current = false;
+    // Only claim focus when clearing the patient left it unowned; a caller may
+    // have already focused its own panel (e.g. the new-booking heading).
+    if (document.activeElement === document.body) nameField.current?.focus();
   }, [patient]);
 
   function search(event: FormEvent<HTMLFormElement>) {
