@@ -50,3 +50,16 @@ In repositories indexed by CodeGraph (a `.codegraph/` directory exists at the re
 
 If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is the user's decision.
 <!-- CODEGRAPH_END -->
+
+## Local synthetic test accounts (PO-authorized, 2026-12-20)
+
+The PO explicitly authorized recording these experimental accounts here to ease the local
+development cycle, accepting the risk for this synthetic-only environment. They belong to the
+disposable local clinic profile and must never be used with real patient data.
+
+- Owner: `first-owner@example.invalid` / `12345678`
+- Ordinary Receptionist: `u04-native-receptionist@example.invalid` / `12345678`
+
+Scope limit: this is a deliberate, narrow exception for these two synthetic accounts only. Remove
+this section before any production, shared, or public deployment, and do not reuse these passwords
+for any other account.
