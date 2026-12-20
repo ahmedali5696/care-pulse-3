@@ -267,6 +267,16 @@ async function selectPatient(page: Page, record: Patient) {
   await expect(heading).toBeVisible();
 }
 
+async function continueIntake(page: Page, action: "Record another attendance" | "Book another appointment") {
+  const continuation = page.getByRole("button", { name: action, exact: true });
+  await continuation.focus();
+  await expect(continuation).toBeFocused();
+  await continuation.press("Enter");
+  await expect(page.getByRole("button", { name: action, exact: true })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Selected patient", exact: true })).toHaveCount(0);
+  await expect(page.getByLabel("Search by name", { exact: true })).toBeFocused();
+}
+
 async function chooseFollowupSource(page: Page, sourceId: string, date: string) {
   await page.getByRole("combobox", { name: "Service type", exact: true }).selectOption("FOLLOW_UP");
   const [response] = await Promise.all([
@@ -490,6 +500,11 @@ test("intake and individual changes confirm attendance replacement and reschedul
       const recorded = (await response.json() as Envelope<Appointment>).data;
       const detail = await detailOf(reception, recorded.id);
       expect(detail).toMatchObject({ status: "Waiting", classification: "EMERGENCY", lane: "EMERGENCY", service_type: "NEW_EXAMINATION" });
+      await continueIntake(reception, "Record another attendance");
+      await selectPatient(reception, patientB);
+      await expect(reception.getByRole("region", { name: "Confirmed attendance", exact: true })).toHaveCount(0);
+      await expect(reception.getByLabel(presenceLabel, { exact: true })).not.toBeChecked();
+      await expect(reception.getByRole("button", { name: "Confirm attendance", exact: true })).toBeDisabled();
     }
 
     console.log("US4_PHASE prebooked-checkin");
@@ -525,6 +540,7 @@ test("intake and individual changes confirm attendance replacement and reschedul
       await switchLocale(reception, "en");
       checkedInId = booked.id;
       expect(await detailOf(reception, booked.id)).toMatchObject({ status: "Waiting", service_date: today });
+      await continueIntake(reception, "Record another attendance");
     }
 
     console.log("US4_PHASE routine-followup-intake");
@@ -556,6 +572,7 @@ test("intake and individual changes confirm attendance replacement and reschedul
       expect(detail.followup_control?.approved_deadline).toBe(dayAfter(completionB, 7));
       expect(detail.followup_control?.current_extension).toBeNull();
       routineFollowupId = detail.id;
+      await continueIntake(reception, "Book another appointment");
     }
 
     console.log("US4_PHASE routine-fallback-intake");
@@ -582,6 +599,7 @@ test("intake and individual changes confirm attendance replacement and reschedul
       expect(body.fallback_acknowledgment).toEqual({ service_type: "NEW_EXAMINATION", discount_reaffirmed: true });
       const detail = await detailOf(reception, (await response.json() as Envelope<Appointment>).data.id);
       expect(detail).toMatchObject({ status: "Waiting", service_type: "NEW_EXAMINATION", net_egp: "100.00", service_date: day8 });
+      await continueIntake(reception, "Book another appointment");
     }
 
     console.log("US4_PHASE urgent-intake");
@@ -628,6 +646,7 @@ test("intake and individual changes confirm attendance replacement and reschedul
       expect(await detailOf(reception, urgentId)).toMatchObject({
         status: "Waiting", classification: "URGENT", lane: "MAIN", net_egp: "150.00", is_free: false,
       });
+      await continueIntake(reception, "Record another attendance");
     }
 
     console.log("US4_PHASE stale-urgent-quote");
@@ -717,7 +736,7 @@ test("intake and individual changes confirm attendance replacement and reschedul
           ...(slots.capacity_revision !== undefined ? { expected_capacity_revision: slots.capacity_revision } : {}),
         };
       };
-      const staleBody = await fillReplacement();
+      let staleBody = await fillReplacement();
       await expect(form.getByRole("button", { name: "Confirm urgent replacement", exact: true })).toBeEnabled();
       const replacementConfirmation = form.getByLabel("Type REPLACE to confirm replacing this appointment with a paid urgent attendance.", { exact: true });
       await captureReviewState(reception, "u04-replacement-ready", [
@@ -749,6 +768,36 @@ test("intake and individual changes confirm attendance replacement and reschedul
         await expect(arabicReplacement.getByRole("button", { name: "تأكيد الاستبدال العاجل", exact: true })).toBeEnabled();
       });
       await switchLocale(reception, "en");
+      await expect(form.getByRole("button", { name: "Confirm urgent replacement", exact: true })).toBeEnabled();
+      const detailPath = origin + "/api/appointments/" + booked.id;
+      let releaseDetail!: () => void;
+      const detailGate = new Promise<void>(resolve => { releaseDetail = resolve; });
+      await reception.route(detailPath, async route => {
+        if (route.request().method() !== "GET") return route.continue();
+        await detailGate;
+        await route.continue();
+      });
+      try {
+        const detailAnswered = reception.waitForResponse(reply => reply.url() === detailPath && reply.request().method() === "GET");
+        const slotsRefreshed = reception.waitForResponse(reply => new URL(reply.url()).pathname === "/api/slots");
+        await reception.getByRole("button", { name: "Refresh details", exact: true }).click();
+        await expect(form.getByRole("button", { name: "Confirm urgent replacement", exact: true })).toBeDisabled();
+        releaseDetail();
+        await detailAnswered;
+        await slotsRefreshed;
+      } finally {
+        releaseDetail();
+        await reception.unroute(detailPath);
+      }
+      // The authoritative refresh invalidates the quote and all confirmations.
+      await expect(form.getByRole("button", { name: "Confirm urgent replacement", exact: true })).toBeDisabled();
+      await expect(form.getByLabel(presenceLabel, { exact: true })).not.toBeChecked();
+      await expect(form.getByLabel("Type REPLACE to confirm replacing this appointment with a paid urgent attendance.", { exact: true })).toHaveValue("");
+      await expect(form.getByText("Net service value", { exact: true })).toHaveCount(0);
+      // The prior slot is cleared and availability must be chosen again from
+      // the refreshed schedule/capacity evidence.
+      await expect(form.getByRole("radio", { name: "Open day · no fixed time" })).not.toBeChecked();
+      staleBody = await fillReplacement();
       await expect(form.getByRole("button", { name: "Confirm urgent replacement", exact: true })).toBeEnabled();
       await setUrgent(owner, "170.00");
       const stale = await capturePost(reception, "/api/appointments/" + booked.id + "/replace-urgent", async () => {
@@ -1053,8 +1102,40 @@ test("intake and individual changes confirm attendance replacement and reschedul
       const approved = freshControl!.approved_deadline!;
       await openChange(reception, bookedF.service_date, patientD, bookedF.number);
       const form = moveForm(reception);
+      const dateControl = form.getByLabel("New Cairo service date", { exact: true });
+      const detailPath = origin + "/api/appointments/" + bookedF.id;
+      const heldDetails: Array<() => void> = [];
+      await reception.route(detailPath, async route => {
+        if (route.request().method() !== "GET") return route.continue();
+        await new Promise<void>(resolve => heldDetails.push(resolve));
+        await route.continue().catch(() => undefined);
+      });
+      try {
+        await dateControl.focus();
+        await dateControl.press("ArrowUp");
+        await expect.poll(() => heldDetails.length).toBe(1);
+        const supersededFailed = reception.waitForEvent("requestfailed", request => request.url() === detailPath);
+        await dateControl.press("ArrowUp");
+        await expect.poll(() => heldDetails.length).toBe(2);
+        await expect(dateControl).toBeFocused();
+        await expect(form.getByRole("button", { name: "Confirm move", exact: true })).toBeDisabled();
+        await expect(cancelForm(reception).getByRole("button", { name: "Confirm cancellation", exact: true })).toBeDisabled();
+        await supersededFailed;
+        // Release the newer response first: the superseded one must not win.
+        const newestAnswered = reception.waitForResponse(reply => reply.url() === detailPath && reply.request().method() === "GET");
+        heldDetails[1]!();
+        await newestAnswered;
+        await expect(reception.getByText("Loading appointment details…", { exact: true })).toHaveCount(0);
+        heldDetails[0]!();
+        await expect(dateControl).toBeFocused();
+      } finally {
+        heldDetails.forEach(release => release());
+        await reception.unroute(detailPath);
+      }
       // A real, unextended claim cannot move beyond its frozen deadline, but can still be cancelled.
-      await form.getByLabel("New Cairo service date", { exact: true }).fill(dayAfter(approved, 2));
+      await dateControl.fill(dayAfter(approved, 2));
+      await expect(dateControl).toBeFocused();
+      await expect(dateControl).toHaveValue(dayAfter(approved, 2));
       await openSlotIn(form);
       await form.getByLabel("Reason", { exact: true }).fill("Synthetic U-04 outside deadline");
       await expect(form.getByText("Current follow-up evidence is unavailable. Refresh the details before moving this appointment.", { exact: true })).toBeVisible();

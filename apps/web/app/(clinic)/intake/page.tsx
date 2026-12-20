@@ -78,7 +78,8 @@ export default function IntakePage() {
           selection={selection} locked={locked}
           onSelect={next => { if (!recovery.isLocked()) setSelection(next); }}
           onRefresh={() => { if (!recovery.isLocked()) refreshFacts(signal); }} />}
-        <IntakeForm mode={mode} patient={patient} selection={selection} date={date}
+        <IntakeForm key={mode + ":" + (patient?.id ?? "none")} mode={mode} patient={patient}
+          selection={selection} date={date}
           generation={refresh.generation} refreshScope={refresh.scope}
           onRefreshFacts={refreshFacts} onNextIntake={() => choosePatient(null)} />
       </section>

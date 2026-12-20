@@ -13,6 +13,7 @@ import styles from "./appointments.module.css";
 
 type Props = {
   detail: AppointmentDetail; control: CancellationControl | null; queueRevision: number | null;
+  factsBusy: boolean;
   onRefreshFacts: (scope: AbortSignal) => void; onRejected: (notice: Notice) => void;
   onReplaced: (receipt: ReplacementReceipt) => void;
 };
@@ -34,7 +35,7 @@ function errorNotice(error: unknown): Notice {
   return "unavailable";
 }
 
-export function UrgentReplacement({ detail, control, queueRevision, onRefreshFacts, onRejected, onReplaced }: Props) {
+export function UrgentReplacement({ detail, control, queueRevision, factsBusy, onRefreshFacts, onRejected, onReplaced }: Props) {
   const t = useTranslations("intake");
   const booking = useTranslations("booking");
   const change = useTranslations("individualChange");
@@ -52,7 +53,7 @@ export function UrgentReplacement({ detail, control, queueRevision, onRefreshFac
   const quoteRequest = useRef<AbortController | null>(null);
   const summary = useRef<HTMLParagraphElement | null>(null);
   const command = useGuardedCommand<ReplacementReceipt>();
-  const locked = command.pending || !!command.unknown || recovery.locked;
+  const locked = command.pending || !!command.unknown || recovery.locked || factsBusy;
   const quoteKey = JSON.stringify({ discount, selection, id: detail.id, revision: detail.revision, queueRevision });
   const latestQuoteKey = useRef(quoteKey);
   latestQuoteKey.current = quoteKey;
@@ -68,6 +69,16 @@ export function UrgentReplacement({ detail, control, queueRevision, onRefreshFac
   useEffect(() => { if (notice || command.unknown) summary.current?.focus(); }, [notice, command.unknown]);
   useEffect(() => () => quoteRequest.current?.abort(), []);
   useEffect(() => { setPresence(false); setConfirmReplace(""); }, [quoteKey]);
+  useEffect(() => {
+    if (!factsBusy) return;
+    // Refreshed or rejected facts invalidate the quote and every confirmation
+    // bound to it; staff must request and confirm again.
+    quoteRequest.current?.abort();
+    quoteRequest.current = null;
+    setQuoteBusy(false);
+    setQuoted(null); setSelection(null); setPresence(false); setConfirmReplace("");
+    setGeneration(previous => previous + 1);
+  }, [factsBusy]);
 
   function refreshSelection() {
     if (recovery.isLocked()) return;

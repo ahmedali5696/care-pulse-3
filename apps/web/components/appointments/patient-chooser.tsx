@@ -22,6 +22,7 @@ export function PatientChooser({ patient, locked, onPatient }: Props) {
   const [priorCursors, setPriorCursors] = useState<(string | undefined)[]>([]);
   const selectedHeading = useRef<HTMLHeadingElement>(null);
   const nameField = useRef<HTMLInputElement>(null);
+  const hadSelectedPatient = useRef(false);
   const changed = !!query && (name !== query.name || phone !== query.phone);
   const current = !changed && listing?.query === query ? listing : null;
   useEffect(() => {
@@ -40,7 +41,10 @@ export function PatientChooser({ patient, locked, onPatient }: Props) {
     void load();
     return () => controller.abort();
   }, [query, patient, changed, signal, request]);
-  useEffect(() => { if (patient) selectedHeading.current?.focus(); }, [patient]);
+  useEffect(() => {
+    if (patient) { hadSelectedPatient.current = true; selectedHeading.current?.focus(); return; }
+    if (hadSelectedPatient.current) { hadSelectedPatient.current = false; nameField.current?.focus(); }
+  }, [patient]);
 
   function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -69,7 +73,6 @@ export function PatientChooser({ patient, locked, onPatient }: Props) {
       <button type="button" className="button-secondary" disabled={locked} onClick={() => {
         if (recovery.isLocked()) return;
         onPatient(null);
-        requestAnimationFrame(() => nameField.current?.focus());
       }}>{t("changePatient")}</button>
     </> : <>
       <form className={styles.fields} method="post" onSubmit={search}>

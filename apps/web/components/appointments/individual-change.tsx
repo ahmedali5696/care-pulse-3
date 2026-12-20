@@ -57,6 +57,7 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
   const [factsError, setFactsError] = useState<Notice | null>(null);
   const [rejection, setRejection] = useState<Notice | null>(null);
   const [factsKey, setFactsKey] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
   const [destinationDate, setDestinationDate] = useState<string | null>(null);
   const [selection, setSelection] = useState<SlotSelection | null>(null);
   const [priceRevision, setPriceRevision] = useState<number | null>(null);
@@ -71,6 +72,9 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
   const appointmentScope = useRef<string | null>(null);
   const locked = recovery.locked || cancelCommand.pending || moveCommand.pending ||
     !!cancelCommand.unknown || !!moveCommand.unknown;
+  // A facts refresh keeps the panel mounted for the date control, but every
+  // mutation must wait for the authoritative evidence it would submit.
+  const mutationLocked = locked || refreshing;
   const reasonReady = (value: string) =>
     !!value.trim() && ![...value].some(character => character.charCodeAt(0) < 32);
   const cancelReasonReady = reasonReady(cancelReason);
@@ -85,12 +89,16 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
     // destination; only crossing to another appointment resets it.
     const scopeChanged = appointmentScope.current !== appointmentId;
     appointmentScope.current = appointmentId;
-    setDetail(null); setControl(null); setQueueRevision(null);
+    // Same-appointment refresh keeps the last detail rendered so the date
+    // control is not unmounted mid-edit; fresh facts replace it below.
+    if (scopeChanged) setDetail(null);
+    setControl(null); setQueueRevision(null);
     setFactsError(null);
     if (scopeChanged) { setDestinationDate(null); setRejection(null); }
     setSelection(null); setPriceRevision(null);
     setPresence(false); setDone(null); setCancelReason(""); setMoveReason("");
-    if (!appointmentId || signal.aborted) return;
+    setRefreshing(true);
+    if (!appointmentId || signal.aborted) { setRefreshing(false); return; }
     const controller = new AbortController();
     const requestSignal = AbortSignal.any([controller.signal, signal, AbortSignal.timeout(15_000)]);
     void (async () => {
@@ -126,7 +134,9 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
           setQueueRevision(null);
         }
       } catch (error) {
-        if (!controller.signal.aborted && !signal.aborted) setFactsError(errorNotice(error));
+        if (!controller.signal.aborted && !signal.aborted) { setDetail(null); setFactsError(errorNotice(error)); }
+      } finally {
+        if (!controller.signal.aborted && !signal.aborted) setRefreshing(false);
       }
     })();
     return () => controller.abort();
@@ -154,7 +164,7 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
 
   function reloadFacts() {
     if (recovery.isLocked()) return;
-    setDetail(null); setQueueRevision(null); setFactsError(null);
+    setRefreshing(true); setQueueRevision(null); setFactsError(null);
     setFactsKey(previous => previous + 1);
   }
 
@@ -206,8 +216,8 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
   const moveEligible = movable && !routineWaitingSameDay && !urgentCrossDay && urgentEligibleToday &&
     !!selection && selection.serviceDate === destination && moveReasonReady &&
     (!isFollowup || (!!moveControl && !optedOut && !doctorDeadlineBlocks && extensionReady)) &&
-    (currentDetail.classification !== "URGENT" || (presence && priceRevision !== null)) && queueReady && !locked;
-  const cancelEligible = cancellable && cancelReasonReady && !locked &&
+    (currentDetail.classification !== "URGENT" || (presence && priceRevision !== null)) && queueReady && !mutationLocked;
+  const cancelEligible = cancellable && cancelReasonReady && !mutationLocked &&
     (!isFollowup || !!control) && queueReady;
 
   function submitCancel(event: FormEvent<HTMLFormElement>) {
@@ -317,6 +327,7 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
         if (!recovery.isLocked()) onClose();
       }}>{t("closeChange")}</button>}
     </div>
+    {refreshing && <p role="status" className={styles.muted}>{t("loading")}</p>}
     <dl className={styles.details}>
       <div><dt>{history("number")}</dt><dd className={styles.numeric}>{displayedFacts.number}</dd></div>
       <div><dt>{history("appointmentId")}</dt><dd><bdi dir="ltr">{currentDetail.id}</bdi></dd></div>
@@ -338,7 +349,7 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
     </section> : <>
       {moveNotice && <p ref={summary} tabIndex={-1} role="alert" className={styles.error}>{moveNotice}</p>}
       <div className={styles.actions}>
-        <button type="button" className="button-secondary" disabled={locked} onClick={reloadFacts}>{t("refreshDetail")}</button>
+        <button type="button" className="button-secondary" disabled={mutationLocked} onClick={reloadFacts}>{t("refreshDetail")}</button>
       </div>
       {!cancellable && <p className={styles.muted}>{t("notEligible")}</p>}
       {cancellable && <form className={styles.section} onSubmit={submitCancel} aria-busy={cancelCommand.pending}>
@@ -407,7 +418,7 @@ export function IndividualChange({ appointmentId, onClose, onRefreshFacts }: Pro
       {session.role === "RECEPTIONIST" && currentDetail.classification === "ROUTINE" && currentDetail.lane === "MAIN" &&
         (currentDetail.status === "Booked" || currentDetail.status === "Waiting") && !done && (
         <UrgentReplacement detail={detail} control={control} queueRevision={queueRevision}
-          onRefreshFacts={onRefreshFacts} onRejected={rejectChange}
+          factsBusy={refreshing} onRefreshFacts={onRefreshFacts} onRejected={rejectChange}
           onReplaced={receipt => setDone({
             kind: "replaced", status: receipt.status, service_date: currentDetail.service_date,
             number: currentDetail.number, replacementId: receipt.replacement_appointment_id,
