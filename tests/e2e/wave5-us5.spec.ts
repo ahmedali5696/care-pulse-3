@@ -441,13 +441,30 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await owner.getByRole("button", { name: "Queue controls" }).click();
     doctor = owner.getByRole("region", { name: "Doctor queue controls" });
     await expect(doctor).toBeVisible();
+    const pauseResponses: { status: number; body: string }[] = [];
+    owner.on("response", async response => {
+      if (!response.url().includes("/api/queue/pause")) return;
+      pauseResponses.push({ status: response.status(), body: (await response.text()).slice(0, 200) });
+    });
+    const laneBefore = await queueOf(owner, today, "MAIN");
     await doctor.getByRole("button", { name: "Pause admission" }).click();
-    await expect(doctor.getByRole("button", { name: "Resume admission" })).toBeVisible({ timeout: 15000 });
+    try {
+      await expect(doctor.getByRole("button", { name: "Resume admission" })).toBeVisible();
+    } catch (error) {
+      const laneAfter = await queueOf(owner, today, "MAIN");
+      console.log("US5_PAUSE_FAILURE", JSON.stringify({
+        before: [laneBefore.paused, laneBefore.control_revision],
+        after: [laneAfter.paused, laneAfter.control_revision],
+        responses: pauseResponses, panel: (await doctor.innerText()).slice(0, 300),
+        alerts: await owner.locator("[role=alert]").allInnerTexts(),
+      }));
+      throw error;
+    }
     await reception.getByRole("button", { name: "Refresh queues" }).click();
     await expect(reception.getByText(/Admission is paused by the Doctor/)).toBeVisible();
     await expect(laneRegion(reception, "MAIN").getByRole("button", { name: "Admit" }).first()).toBeDisabled();
     await doctor.getByRole("button", { name: "Resume admission" }).click();
-    await expect(doctor.getByRole("button", { name: "Pause admission" })).toBeVisible({ timeout: 15000 });
+    await expect(doctor.getByRole("button", { name: "Pause admission" })).toBeVisible();
     await reception.getByRole("button", { name: "Refresh queues" }).click();
     await expect(laneRegion(reception, "MAIN").getByRole("button", { name: "Admit" }).first()).toBeEnabled();
 

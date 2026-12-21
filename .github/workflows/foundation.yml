@@ -93,6 +93,7 @@ on:
           - compat-us3
           - wave5-us2
           - wave5-us4
+          - wave5-us5
 
 # Cancel superseded PR/push checks and duplicate manual runs of the same SHA/mode.
 # Keep manual runs for different commits and spike modes independent.
