@@ -1773,8 +1773,6 @@ if story == 'us4':
         print(us4_capture_failure_marker(log) or 'US4 capture failure detail unavailable')
 elif story == 'us5':
     print(f'US5 failure: category={category} location={location}')
-    tail = Path(sys.argv[1]).read_text(encoding='utf-8', errors='replace').splitlines()[-60:]
-    print('\n'.join(re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', line).rstrip() for line in tail))
 else:
     print(f'US2 failure: category={category} location={location}')
 PY

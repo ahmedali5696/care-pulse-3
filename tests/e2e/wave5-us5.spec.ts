@@ -446,6 +446,7 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
       await route.continue();
     });
     await owner.getByRole("button", { name: "Refresh queues" }).click();
+    await expect.poll(() => heldRequests).toBe(2);
     await expect(owner.getByRole("button", { name: "Queue controls" })).toBeDisabled();
     releaseRefresh();
     await expect(owner.getByRole("button", { name: "Queue controls" })).toBeEnabled();
