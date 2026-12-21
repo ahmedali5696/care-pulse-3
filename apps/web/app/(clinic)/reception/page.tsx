@@ -28,6 +28,8 @@ export default function ReceptionPage() {
   const receiptHeading = useRef<HTMLHeadingElement>(null);
   const opener = useRef<HTMLElement | null>(null);
   const loadSequence = useRef(0);
+  const dateRef = useRef("");
+  const pendingAnnouncement = useRef<"confirmed" | "conflict" | null>(null);
   const [date, setDate] = useState("");
   const [lanes, setLanes] = useState<Lanes>({ MAIN: null, EMERGENCY: null });
   const [phase, setPhase] = useState<"idle" | "loading" | "ready" | "error" | "denied">("idle");
@@ -41,7 +43,7 @@ export default function ReceptionPage() {
   const [announcement, setAnnouncement] = useState<Announcement | null>(null);
   const owner = session.role === "DOCTOR_OWNER";
 
-  useEffect(() => { setDate(cairoToday()); }, []);
+  useEffect(() => { const today = cairoToday(); dateRef.current = today; setDate(today); }, []);
 
   const load = useCallback(async (day: string, scope: AbortSignal) => {
     const sequence = ++loadSequence.current;
@@ -52,13 +54,21 @@ export default function ReceptionPage() {
         fetchLaneSnapshot(request, day, "EMERGENCY", scope),
       ]);
       scope.throwIfAborted();
-      if (sequence !== loadSequence.current) return;
+      if (sequence !== loadSequence.current || day !== dateRef.current) return;
       if (!sameControls(main, emergency)) throw new ApiError(409, "STALE_REVISION");
       setLanes({ MAIN: main, EMERGENCY: emergency });
       setPhase("ready");
+      const pending = pendingAnnouncement.current;
+      pendingAnnouncement.current = null;
+      if (pending) setAnnouncement({ role: pending === "confirmed" ? "status" : "alert",
+        key: pending === "confirmed" ? "changeSaved" : "conflict" });
     } catch (error) {
-      if (scope.aborted || sequence !== loadSequence.current) return;
+      if (scope.aborted || sequence !== loadSequence.current || day !== dateRef.current) return;
       setPhase(error instanceof ApiError && [401, 403, 404].includes(error.status) ? "denied" : "error");
+      const pending = pendingAnnouncement.current;
+      pendingAnnouncement.current = null;
+      if (pending) setAnnouncement({ role: "alert",
+        key: pending === "confirmed" ? "changeSavedUnavailable" : "conflictUnavailable" });
     }
   }, [request]);
 
@@ -90,21 +100,20 @@ export default function ReceptionPage() {
   }, [admitted, request, signal]);
 
   function refresh(result?: "confirmed" | "conflict") {
+    pendingAnnouncement.current = result ?? null;
     setPhase("loading");
     setSelected(null);
     setDoctorTarget(null);
     setPlacing(false);
+    setAnnouncement(null);
     setGeneration(previous => previous + 1);
-    setAnnouncement(result
-      ? { role: result === "confirmed" ? "status" : "alert", key: result === "confirmed" ? "changeSaved" : "conflict" }
-      : null);
   }
 
   function restoreFocus() {
     requestAnimationFrame(() => {
       if (recovery.isLocked()) return;
       const target = opener.current;
-      if (target?.isConnected) target.focus();
+      if (target?.isConnected && !target.matches(":disabled")) target.focus();
       else heading.current?.focus();
     });
   }
@@ -146,9 +155,13 @@ export default function ReceptionPage() {
 
   function changeDate(value: string) {
     if (recovery.isLocked()) return;
-    setPhase("loading");
+    dateRef.current = value;
+    loadSequence.current += 1;
+    pendingAnnouncement.current = null;
     setDate(value); setSelected(null); setDoctorTarget(null); setPlacing(false);
     setAdmitted(null); setVisit(null); setVisitPhase("idle"); setAnnouncement(null);
+    if (!value) { setLanes({ MAIN: null, EMERGENCY: null }); setPhase("idle"); return; }
+    setPhase("loading");
   }
 
   const main = lanes.MAIN;
@@ -176,6 +189,7 @@ export default function ReceptionPage() {
     {announcement && <p role={announcement.role} className={announcement.role === "alert" ? styles.error : styles.status}>
       {t(announcement.key)}
     </p>}
+    {!date && <p className={styles.muted}>{t("chooseDate")}</p>}
     {phase === "loading" && <p role="status">{t("loading")}</p>}
     {phase === "error" && <p role="alert" className={styles.error}>{t("errorRefresh")}</p>}
     {phase === "denied" && <p role="alert" className={styles.error}>{t("denied")}</p>}
@@ -193,7 +207,7 @@ export default function ReceptionPage() {
           onPlace={openPlacement} />)}
       </div>
     </>}
-    {placing && main && <PlacementPanel stale={phase !== "ready"} date={main.service_date} onClose={closePanel} onDone={refresh} />}
+    {placing && main && <PlacementPanel stale={phase !== "ready"} date={main.service_date} onClose={closePanel} onDone={result => { refresh(result); restoreFocus(); }} />}
     {selected && (() => {
       const lane = lanes[selected.lane.lane] ?? selected.lane;
       const entry = lane.entries.find(
@@ -229,7 +243,7 @@ export default function ReceptionPage() {
       <p role="status" className={visitPhase === "unavailable" ? styles.error : styles.muted}>
         {visitPhase === "loading" ? t("loadingVisit")
           : visitPhase === "unavailable" ? t("visitUnavailable")
-          : visit ? `${t("visitStatus")}: ${visit.status} · ${t("visitRevision")}: ${visit.visit_revision}` : ""}
+          : visit ? `${t("visitStatus")}: ${t.has("values." + visit.status) ? t("values." + visit.status) : visit.status} · ${t("visitRevision")}: ${visit.visit_revision}` : ""}
       </p>
     </section>}
   </div>;

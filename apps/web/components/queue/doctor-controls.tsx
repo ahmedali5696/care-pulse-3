@@ -10,6 +10,7 @@ import {
   readRevoke, sameControls, type ControlProjection, type Discovery, type IssuedConfirmation,
   type QueueEntry, type QueueLane, type RevokeProjection,
 } from "./queue-model";
+import { reconcileControl, type ControlReconciliation } from "./control-reconciliation";
 import styles from "./queue.module.css";
 import { RetryUnknown } from "./lanes";
 
@@ -30,6 +31,7 @@ export function DoctorControlsPanel({ lane, entry, stale, onClose, onRefresh }: 
   const [revokeReason, setRevokeReason] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
   const [issued, setIssued] = useState<IssuedConfirmation | null>(null);
+  const [pauseReconciliation, setPauseReconciliation] = useState<ControlReconciliation | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const issuedStatus = useRef<HTMLParagraphElement>(null);
   const revokeHeading = useRef<HTMLHeadingElement>(null);
@@ -92,18 +94,23 @@ export function DoctorControlsPanel({ lane, entry, stale, onClose, onRefresh }: 
 
   function togglePause() {
     if (stale || recovery.isLocked() || busy) return;
+    const requested = { paused: !lane.paused, control_revision: lane.control_revision };
+    setPauseReconciliation(null);
     void pauseCommand.send(
       queueCommand("/api/queue/pause", {
-        paused: !lane.paused, expected_control_revision: lane.control_revision,
+        paused: requested.paused, expected_control_revision: requested.control_revision,
       }),
       {
         validate: readControl,
         verify: async (receipt, scope, protectedRequest) => {
           const main = await readMatchedLanes(scope, protectedRequest);
-          if (main.paused !== receipt.paused || main.control_revision !== receipt.control_revision) {
-            throw new ApiError(409, "STALE_REVISION");
-          }
-          return { kind: "queue", date: lane.service_date, lane: lane.lane, queueDayRevision: main.queue_day_revision };
+          const reconciled = reconcileControl(requested, receipt, main);
+          if (!reconciled) throw new ApiError(409, "STALE_REVISION");
+          setPauseReconciliation(reconciled);
+          return {
+            kind: "queue", date: lane.service_date, lane: lane.lane, queueDayRevision: main.queue_day_revision,
+            committed: reconciled.committed, current: reconciled.current,
+          };
         },
         reconcile: async (scope, protectedRequest) => { await readMatchedLanes(scope, protectedRequest); },
         onConfirmed: () => onRefresh(),
@@ -176,7 +183,7 @@ export function DoctorControlsPanel({ lane, entry, stale, onClose, onRefresh }: 
       {entry && <div className={styles.control}><dt>{t("patient")}</dt><dd dir="auto">{entry.patient_name}</dd></div>}
       <div className={styles.control}><dt>{t("admissionState")}</dt><dd>{lane.paused ? t("paused") : t("open")}</dd></div>
       <div className={styles.control}><dt>{t("controlRevision")}</dt><dd className={styles.numeric}>{lane.control_revision}</dd></div>
-      <div className={styles.control}><dt>{t("capacity")}</dt><dd className={styles.numeric}>{lane.active_in_examination_count} / {lane.examination_capacity}</dd></div>
+      <div className={styles.control}><dt>{t("capacity")}</dt><dd>{t("capacityValue", { active: lane.active_in_examination_count, capacity: lane.examination_capacity })}</dd></div>
     </dl>
     <div className={styles.actions}>
       <button type="button" className="button-secondary" disabled={recovery.locked || busy || stale} onClick={togglePause}>
@@ -186,6 +193,11 @@ export function DoctorControlsPanel({ lane, entry, stale, onClose, onRefresh }: 
         {t("issueApproval")}
       </button>}
     </div>
+    {pauseReconciliation && <p role="status" className={styles.status}>
+      {t("recoveryCommitted")}: {pauseReconciliation.committed.paused ? t("paused") : t("open")} · {t("controlRevision")} <bdi dir="ltr" className={styles.numeric}>{pauseReconciliation.committed.control_revision}</bdi>
+      {pauseReconciliation.current.control_revision !== pauseReconciliation.committed.control_revision &&
+        <> · {t("recoveryCurrentState")}: {pauseReconciliation.current.paused ? t("paused") : t("open")} · {t("controlRevision")} <bdi dir="ltr" className={styles.numeric}>{pauseReconciliation.current.control_revision}</bdi></>}
+    </p>}
     {pauseCommand.unknown && <RetryUnknown
       onRetry={() => pauseCommand.unknown && pauseCommand.reconcile(pauseCommand.unknown)} />}
     {issueCommand.unknown && <RetryUnknown

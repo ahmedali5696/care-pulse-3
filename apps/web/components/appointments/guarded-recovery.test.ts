@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { createGuardedRecovery, type GuardedReadback } from "./guarded-recovery.ts";
 import type { AppointmentDetail } from "./booking-model";
 import type { bindProtectedRequest } from "../../lib/api";
+import { reconcileControl } from "../queue/control-reconciliation.ts";
 
 test("detached recovery preserves exact command, rejects mismatched readback and retains the validated receipt", async () => {
   const appointment: AppointmentDetail = {
@@ -69,4 +70,23 @@ test("detached recovery preserves exact command, rejects mismatched readback and
   assert.deepEqual(await alreadyConfirmed.recover(request, attempt.signal), { kind: "appointment", detail: appointment });
   assert.equal(posts, 1);
   assert.equal(reads, 5);
+});
+
+test("control recovery keeps the committed transition and reports a newer authorized state", () => {
+  const paused = { paused: true, control_revision: 5 };
+  const resumed = { paused: false, control_revision: 6 };
+  assert.deepEqual(reconcileControl({ paused: true, control_revision: 4 }, paused, paused),
+    { committed: paused, current: paused });
+  // A real intervening authorized resume after the Pause receipt.
+  assert.deepEqual(reconcileControl({ paused: true, control_revision: 4 }, paused, resumed),
+    { committed: paused, current: resumed });
+  // The opposite transition after a newer intervening Pause.
+  const newerPause = { paused: true, control_revision: 7 };
+  assert.deepEqual(reconcileControl({ paused: false, control_revision: 5 }, resumed, newerPause),
+    { committed: resumed, current: newerPause });
+  // A receipt that does not prove the requested transition keeps the obligation open.
+  assert.equal(reconcileControl({ paused: false, control_revision: 4 }, paused, paused), null);
+  // Older or inconsistent readback is never accepted as reconciled.
+  assert.equal(reconcileControl({ paused: true, control_revision: 5 }, paused, { paused: true, control_revision: 4 }), null);
+  assert.equal(reconcileControl({ paused: true, control_revision: 4 }, paused, { paused: false, control_revision: 5 }), null);
 });

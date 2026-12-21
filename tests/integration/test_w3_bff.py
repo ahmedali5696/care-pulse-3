@@ -382,6 +382,56 @@ def test_independent_browser_sessions_issue_and_retrieve_exact_confirmation(
         ),
     ):
         _denied(browser_request(cookie, candidate), 404, "NOT_FOUND")
+    discovery_path = (
+        f"{path}/revocable?appointment_id={target['id']}&date={day}"
+        "&lane=MAIN&limit=10&offset=0"
+    )
+    discovery_effects = (
+        _domain_state(sessions.clinic),
+        _confirmation_effects(sessions.clinic),
+    )
+    status, discovered = browser_request(owner, discovery_path)
+    assert status == 200, discovered
+    assert discovered["revision"] == issued["revision"]
+    assert discovered["data"] == {
+        "appointment_id": target["id"],
+        "date": day,
+        "lane": "MAIN",
+        "control_revision": issued["data"]["control_revision"],
+        "limit": 10,
+        "offset": 0,
+        "total": 1,
+        "items": [
+            {
+                "id": issued["data"]["id"],
+                "issued_at": issued["data"]["issued_at"],
+                "expires_at": issued["data"]["expires_at"],
+            }
+        ],
+    }
+    _denied(browser_request(receptionist, discovery_path), 403, "FORBIDDEN")
+    for cookie, candidate in (
+        (foreign, discovery_path),
+        (owner, discovery_path.replace(target["id"], other["id"])),
+        (owner, discovery_path.replace("lane=MAIN", "lane=EMERGENCY")),
+        (
+            owner,
+            discovery_path.replace(day, (SERVICE_DAY + timedelta(days=1)).isoformat()),
+        ),
+    ):
+        _denied(browser_request(cookie, candidate), 404, "NOT_FOUND")
+    for candidate in (
+        discovery_path.replace(f"appointment_id={target['id']}&", ""),
+        discovery_path + "&limit=10",
+        discovery_path.replace("lane=MAIN", "lane=main"),
+        discovery_path.replace("limit=10", "limit=101"),
+        discovery_path.replace("offset=0", "offset=2147483648"),
+    ):
+        _denied(browser_request(owner, candidate), 422, "INVALID_INPUT")
+    assert (
+        _domain_state(sessions.clinic),
+        _confirmation_effects(sessions.clinic),
+    ) == discovery_effects
     _denied(
         browser_request(
             receptionist,
@@ -443,6 +493,7 @@ def test_independent_browser_sessions_issue_and_retrieve_exact_confirmation(
     ) == (200, admitted)
     assert _domain_state(sessions.clinic) == final
     _denied(browser_request(receptionist, usable_path), 404, "NOT_FOUND")
+    _denied(browser_request(owner, discovery_path), 404, "NOT_FOUND")
     assert browser_request(receptionist, "/api/auth/logout", method="POST")[0] == 200
     _denied(browser_request(receptionist, usable_path), 401, "UNAUTHENTICATED")
 

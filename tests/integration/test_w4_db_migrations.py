@@ -256,6 +256,7 @@ def _verify_head_install(connect_as):
             assert _version(connection) == [HEAD]
             _assert_current_indexes(connection)
             _assert_f7_catalog(connection)
+            _assert_u05_catalog(connection)
             assert not any(_retained_rows(connection).values())
             snapshot = _snapshot(connection)
         _upgrade(migration, HEAD)
@@ -594,6 +595,9 @@ def _assert_worker_successors(migration, scripts, before, retained):
         assert _snapshot(connection) == preflight
         assert _retained_rows(connection) == retained
     _assert_f7_successor(migration, scripts, preflight, retained)
+    with migration.connect() as connection:
+        f7 = _snapshot(connection)
+    _assert_u05_successor(migration, scripts, f7, retained)
 
 
 def _f7_security_catalog(connection):
@@ -715,6 +719,156 @@ def _assert_f7_successor(migration, scripts, before, retained):
         assert _retained_rows(connection) == retained
         assert _f7_security_catalog(connection) == security
         _assert_f7_catalog(connection)
+
+
+def _assert_u05_catalog(connection):
+    assert connection.execute(
+        text("""
+        SELECT r.rolname, r.rolsuper, r.rolbypassrls, p.prosecdef,
+               p.proconfig, pg_get_function_result(p.oid)
+        FROM pg_proc p JOIN pg_roles r ON r.oid=p.proowner
+        WHERE p.oid='public.f01_b14_revocable()'::regprocedure
+    """)
+    ).one() == (
+        "carepulse_migration",
+        False,
+        False,
+        True,
+        ["search_path=pg_catalog, pg_temp", "TimeZone=UTC"],
+        "jsonb",
+    )
+    assert connection.execute(
+        text("""
+        SELECT r.rolname, acl.privilege_type, acl.is_grantable
+        FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) acl
+        LEFT JOIN pg_roles r ON r.oid=acl.grantee
+        WHERE p.oid='public.f01_b14_revocable()'::regprocedure
+        ORDER BY r.rolname
+    """)
+    ).all() == [("carepulse_api", "EXECUTE", False)]
+    assert connection.scalars(
+        text("""
+        SELECT r.rolname FROM pg_roles r
+        WHERE NOT r.rolsuper AND has_function_privilege(
+            r.oid, 'public.f01_b14_revocable()', 'EXECUTE'
+        ) ORDER BY r.rolname
+    """)
+    ).all() == ["carepulse_api", "carepulse_migration"]
+    wrapper = "public.f01_register_proof(bytea,text,bytea,bytea)"
+    assert connection.execute(
+        text("""
+        SELECT r.rolname, p.prosecdef, p.proconfig
+        FROM pg_proc p JOIN pg_roles r ON r.oid=p.proowner
+        WHERE p.oid=:signature::regprocedure
+    """),
+        {"signature": wrapper},
+    ).one() == (
+        "carepulse_identity_owner",
+        True,
+        ["search_path=pg_catalog, pg_temp"],
+    )
+    assert connection.execute(
+        text("""
+        SELECT r.rolname, acl.privilege_type, acl.is_grantable
+        FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) acl
+        LEFT JOIN pg_roles r ON r.oid=acl.grantee
+        WHERE p.oid=:signature::regprocedure ORDER BY r.rolname
+    """),
+        {"signature": wrapper},
+    ).all() == [("carepulse_gate", "EXECUTE", False)]
+    assert connection.scalars(
+        text("""
+        SELECT r.rolname FROM pg_roles r
+        WHERE NOT r.rolsuper AND has_function_privilege(r.oid, :signature, 'EXECUTE')
+        ORDER BY r.rolname
+    """),
+        {"signature": wrapper},
+    ).all() == ["carepulse_gate", "carepulse_identity_owner"]
+    predecessor = "public.f01_register_proof_before_u05(bytea,text,bytea,bytea)"
+    assert connection.scalars(
+        text("""
+        SELECT r.rolname FROM pg_roles r
+        WHERE NOT r.rolsuper AND has_function_privilege(r.oid, :signature, 'EXECUTE')
+        ORDER BY r.rolname
+    """),
+        {"signature": predecessor},
+    ).all() == ["carepulse_identity_owner"]
+    route = connection.scalar(
+        text(
+            "SELECT pg_get_functiondef('f01_private.route_purpose(text,text)'::regprocedure)"
+        )
+    )
+    assert (
+        "WHEN p_method='GET' AND p_path='/v1/queue/admission-confirmations/revocable' "
+        "THEN 'QUEUE_CONFIRMATION_DISCOVERY'" in " ".join(route.split())
+    )
+    authority = connection.scalar(
+        text("SELECT pg_get_functiondef('public.f01_b14_authority()'::regprocedure)")
+    )
+    assert (
+        "OR (r.purpose = 'QUEUE_CONFIRMATION_DISCOVERY' AND r.role = 'DOCTOR_OWNER')"
+        in " ".join(authority.split())
+    )
+
+
+def _assert_u05_snapshot(before, after):
+    assert after[1:4] == before[1:4]
+    assert after[5] == before[5]
+    assert after[6] == before[6]
+    assert after[8:] == before[8:]
+    old = {row[0]: row[1:] for row in before[4]}
+    new = {row[0]: row[1:] for row in after[4]}
+    assert old.keys() <= new.keys()
+    assert new.keys() - old.keys() == {
+        "f01_b14_revocable()",
+        "f01_register_proof_before_u05(bytea,text,bytea,bytea)",
+    }
+    assert [name for name in old if old[name] != new[name]] == [
+        "f01_b14_authority()",
+        "f01_register_proof(bytea,text,bytea,bytea)",
+    ]
+    old_private = {row[0]: row[1:] for row in before[7]}
+    new_private = {row[0]: row[1:] for row in after[7]}
+    assert old_private.keys() == new_private.keys()
+    assert [name for name in old_private if old_private[name] != new_private[name]] == [
+        "route_purpose"
+    ]
+    assert old_private["route_purpose"][:2] == new_private["route_purpose"][:2]
+
+
+def _assert_u05_successor(migration, scripts, before, retained):
+    target = scripts / "versions" / f"{HEAD}.py"
+    original = target.read_text(encoding="utf-8")
+    marker = "\ndef downgrade() -> None:"
+    assert original.count(marker) == 1
+    target.write_text(
+        original.replace(marker, '\n    op.execute("SELECT 1 / 0")\n' + marker),
+        encoding="utf-8",
+    )
+    with pytest.raises(DBAPIError) as rejected:
+        _upgrade(migration, HEAD, scripts)
+    assert rejected.value.orig.sqlstate == "22012"
+    with migration.connect() as connection:
+        assert _version(connection) == [F7_HEAD]
+        assert _snapshot(connection) == before
+        assert _retained_rows(connection) == retained
+        assert (
+            connection.scalar(
+                text("SELECT to_regprocedure('public.f01_b14_revocable()')")
+            )
+            is None
+        )
+    _upgrade(migration, HEAD)
+    with migration.connect() as connection:
+        assert _version(connection) == [HEAD]
+        assert _retained_rows(connection) == retained
+        _assert_u05_catalog(connection)
+        upgraded = _snapshot(connection)
+        _assert_u05_snapshot(before, upgraded)
+    _upgrade(migration, HEAD)
+    with migration.connect() as connection:
+        assert _snapshot(connection) == upgraded
+        assert _retained_rows(connection) == retained
 
 
 def _assert_metrics_catalog(before, after):

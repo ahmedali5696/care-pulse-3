@@ -305,37 +305,93 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     expect(firstEmergency.lane).toBe("EMERGENCY");
     expect(secondEmergency.lane).toBe("EMERGENCY");
 
+    console.log("US5_PHASE date-clearing");
+    const dateField = reception.getByLabel("Service date");
+    await dateField.fill("");
+    await expect(reception.getByText("Choose a Cairo service date to load its dated lanes.")).toBeVisible();
+    await expect(reception.getByRole("button", { name: "Refresh queues" })).toBeDisabled();
+    await expect(laneRegion(reception, "MAIN")).toHaveCount(0);
+    await dateField.fill(today);
+    await expect(laneRegion(reception, "MAIN").getByRole("listitem").first()).toBeVisible();
+
     console.log("US5_PHASE marker-matrix");
-    const markerPairs: [string, string][] = [
-      ["GET", "/api/queue?date=" + today + "&lane=MAIN"],
-      ["POST", "/api/queue/placement"],
-      ["POST", "/api/queue/admit"],
-      ["POST", "/api/queue/pause"],
-      ["POST", "/api/queue/admission-confirmations"],
-      ["GET", "/api/queue/admission-confirmations/usable?appointment_id=" + urgentAppointment.id + "&date=" + today + "&lane=MAIN"],
-      ["POST", "/api/queue/admission-confirmations/" + urgentAppointment.id + "/revoke"],
-      ["GET", "/api/queue/admission-confirmations/revocable?appointment_id=" + urgentAppointment.id + "&date=" + today + "&lane=MAIN"],
-    ];
-    for (const [method, path] of markerPairs) {
-      expect(await reception.evaluate(async ({ method, path }) => (await fetch(path, {
-        method, headers: { "X-Requested-With": "XMLHttpRequest" }, credentials: "same-origin", cache: "no-store",
-      })).status, { method, path })).toBe(401);
-    }
-    const queuePath = "/api/queue?date=" + today + "&lane=MAIN";
-    expect(await reception.evaluate(async (path) => (await fetch(path, {
-      headers: { "X-CarePulse-Expected-Session": "0".repeat(64) }, cache: "no-store",
-    })).status, queuePath)).toBe(401);
-    expect(await reception.evaluate(async (path) => {
-      const headers = new Headers();
-      headers.append("X-CarePulse-Expected-Session", "0".repeat(64));
-      headers.append("X-CarePulse-Expected-Session", "1".repeat(64));
-      return (await fetch(path, { headers, cache: "no-store" })).status;
-    }, queuePath)).toBe(401);
     const marker = (await request<Session>(reception, "/api/session")).data.session_marker;
+    const otherMarker = (await request<Session>(owner, "/api/session")).data.session_marker;
+    expect(otherMarker).not.toBe(marker);
+    const mainQueue = await queueOf(reception, today, "MAIN");
+    const markerHead = mainQueue.entries[0];
+    const routineEntries = mainQueue.entries.filter(entry => entry.classification === "ROUTINE");
+    const markerTarget = mainQueue.entries.find(entry => entry.appointment_id === urgentAppointment.id)!;
+    const markerPairs: { method: "GET" | "POST"; path: string; body?: object }[] = [
+      { method: "GET", path: "/api/queue?date=" + today + "&lane=MAIN" },
+      { method: "POST", path: "/api/queue/placement", body: { date: today,
+        entries: routineEntries.map(entry => ({ queue_entry_id: entry.queue_entry_id,
+          routine_rank: entry.routine_rank, expected_queue_entry_revision: entry.queue_entry_revision })) } },
+      { method: "POST", path: "/api/queue/admit", body: {
+        appointment_id: markerTarget.appointment_id, patient_id: markerTarget.patient_id,
+        date: today, lane: "MAIN", expected_appointment_revision: markerTarget.appointment_revision,
+        expected_queue_day_revision: mainQueue.queue_day_revision,
+        expected_control_revision: mainQueue.control_revision,
+        expected_capacity_revision: mainQueue.capacity_policy_version,
+        expected_admission_revision: mainQueue.admission_policy_version,
+        expected_queue_entry_revision: markerTarget.queue_entry_revision,
+        expected_head_appointment_id: markerHead.appointment_id, physical_presence_confirmed: true } },
+      { method: "POST", path: "/api/queue/pause", body: {
+        paused: true, expected_control_revision: mainQueue.control_revision } },
+      { method: "POST", path: "/api/queue/admission-confirmations", body: {
+        appointment_id: markerTarget.appointment_id, patient_id: markerTarget.patient_id,
+        date: today, lane: "MAIN", expected_appointment_revision: markerTarget.appointment_revision,
+        expected_queue_day_revision: mainQueue.queue_day_revision,
+        expected_control_revision: mainQueue.control_revision,
+        expected_capacity_revision: mainQueue.capacity_policy_version,
+        expected_admission_revision: mainQueue.admission_policy_version } },
+      { method: "GET", path: "/api/queue/admission-confirmations/usable?appointment_id=" + markerTarget.appointment_id + "&date=" + today + "&lane=MAIN" },
+      { method: "POST", path: "/api/queue/admission-confirmations/" + markerTarget.appointment_id + "/revoke", body: {
+        expected_control_revision: mainQueue.control_revision, revoke_reason: "Synthetic marker matrix" } },
+      { method: "GET", path: "/api/queue/admission-confirmations/revocable?appointment_id=" + markerTarget.appointment_id + "&date=" + today + "&lane=MAIN&limit=10&offset=0" },
+    ];
+    const variants: { name: string; values: string[] | null }[] = [
+      { name: "missing", values: null },
+      { name: "malformed", values: ["not-a-marker"] },
+      { name: "forged", values: ["0".repeat(64)] },
+      { name: "other-session", values: [otherMarker] },
+      { name: "duplicate", values: [marker, marker] },
+      { name: "combined", values: [marker + ", " + "0".repeat(64)] },
+    ];
+    const markerState = () => JSON.parse(privateFixture(["marker-state", session.organization_id]));
+    const beforeDenials = markerState();
+    for (const [index, pair] of markerPairs.entries()) {
+      for (const variant of variants) {
+        const reply = await reception.evaluate(async ({ method, path, body, values }) => {
+          const headers = new Headers({ "X-Requested-With": "XMLHttpRequest" });
+          for (const value of values ?? []) headers.append("X-CarePulse-Expected-Session", value);
+          if (body) headers.set("Content-Type", "application/json");
+          const response = await fetch(path, { method, headers, credentials: "same-origin",
+            cache: "no-store", ...(body ? { body } : {}) });
+          return { status: response.status, cache: response.headers.get("cache-control"),
+            echoed: response.headers.get("x-carepulse-expected-session"),
+            text: await response.text() };
+        }, { method: pair.method, path: pair.path,
+          body: pair.body ? JSON.stringify(pair.body) : null, values: variant.values });
+        const label = `pair ${index} ${pair.method} ${variant.name}`;
+        expect(reply.status, label).toBe(401);
+        expect(reply.cache, label).toBe("no-store");
+        expect(reply.echoed, label).toBeNull();
+        for (const value of variant.values ?? []) expect(reply.text, label).not.toContain(value);
+        expect(JSON.parse(reply.text).error.code, label).toBe("UNAUTHENTICATED");
+      }
+    }
+    const afterDenials = markerState();
+    expect(afterDenials).toEqual(beforeDenials);
+    // Control: one legitimate marker request must actually reach F-01, proving
+    // the watermark can observe forwarding rather than being silently inert.
     expect(await reception.evaluate(async ({ path, marker }) => (await fetch(path, {
       headers: { "X-Requested-With": "XMLHttpRequest", "X-CarePulse-Expected-Session": marker },
       cache: "no-store",
-    })).status, { path: queuePath, marker })).toBe(200);
+    })).status, { path: markerPairs[0].path, marker })).toBe(200);
+    const afterPositive = markerState();
+    expect(afterPositive.watermark).toBeGreaterThan(afterDenials.watermark);
+    expect(afterPositive.effects).toEqual(afterDenials.effects);
 
     console.log("US5_PHASE placement");
     const cursorBefore = await cursorOf(reception);
@@ -480,6 +536,40 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await reception.getByRole("button", { name: "Refresh queues" }).click();
     await expect(laneRegion(reception, "MAIN").getByRole("button", { name: "Admit" }).first()).toBeEnabled();
 
+    // R02: a validated Pause receipt, a held verification that fails, then a real
+    // intervening authorized Resume. Recovery must reconcile both facts and must
+    // not repeat the original POST.
+    let holdVerifies = true;
+    let heldVerifies = 0;
+    let releaseVerify!: () => void;
+    const verifyGate = new Promise<void>(resolve => { releaseVerify = resolve; });
+    let pausePosts = 0;
+    await owner.route(/\/api\/queue\?/, async route => {
+      if (holdVerifies) { heldVerifies += 1; await verifyGate; await route.fulfill({ status: 503, body: "{}" }); return; }
+      await route.continue();
+    });
+    await owner.route("**/api/queue/pause", async route => {
+      if (route.request().method() === "POST") pausePosts += 1;
+      await route.continue();
+    });
+    await doctor.getByRole("button", { name: "Pause admission" }).click();
+    await expect.poll(() => heldVerifies).toBe(2);
+    holdVerifies = false;
+    const heldControl = await controlOf();
+    expect(heldControl.paused).toBe(true);
+    await request(owner, "/api/queue/pause", "POST", {
+      paused: false, expected_control_revision: heldControl.revision });
+    releaseVerify();
+    await expect(doctor.getByRole("button", { name: "Retry the uncertain change" })).toBeVisible();
+    expect(pausePosts).toBe(1);
+    await doctor.getByRole("button", { name: "Retry the uncertain change" }).click();
+    await expect(doctor.getByText(/Requested change committed/)).toBeVisible();
+    await expect(doctor.getByText(/Current state after a newer authorized change/)).toBeVisible();
+    expect(pausePosts).toBe(1);
+    await owner.unroute(/\/api\/queue\?/);
+    await owner.unroute("**/api/queue/pause");
+    await expect.poll(async () => (await controlOf()).paused).toBe(false);
+
     console.log("US5_PHASE placement-after-admission");
     await reception.getByRole("button", { name: "Manual Routine placement" }).click();
     placement = reception.getByRole("region", { name: "Manual Routine placement" });
@@ -516,6 +606,16 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await reception.goBack();
     await expect(reception).toHaveURL(/\/patients$/);
     await expect(reception.getByRole("heading", { name: "Unresolved clinic request" })).toBeVisible();
+    // R02: owned exits stay blocked while the original request is unresolved.
+    const recoveryRegion = reception.getByRole("region", { name: "Unresolved clinic request" });
+    await reception.getByRole("link", { name: "Reception", exact: true }).click();
+    await expect(reception).toHaveURL(/\/patients$/);
+    await expect(recoveryRegion).toBeFocused();
+    await reception.getByRole("link", { name: "CarePulse", exact: true }).click();
+    await expect(reception).toHaveURL(/\/patients$/);
+    await reception.goForward();
+    await expect(reception).toHaveURL(/\/reception$/);
+    await expect(recoveryRegion).toBeVisible();
     await reception.unroute("**/api/queue/placement");
     await reception.getByRole("button", { name: "Check original request" }).click();
     await expect(reception.getByRole("button", { name: "Review complete — continue" })).toBeVisible();

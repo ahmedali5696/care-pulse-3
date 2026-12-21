@@ -14,8 +14,10 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from test_booking import booking_clinic as booking_clinic  # noqa: PLC0414
 from test_patients import patient_backend as patient_backend  # noqa: PLC0414
+from test_pricing import _fresh_receptionist_session, _owner_changes_manager
 from test_request_boundary import boundary_data as boundary_data  # noqa: PLC0414
-from test_w3_admission import waiting_case
+from test_w3_admission_confirmations import _issue, _prepare
+from test_w3_admission_controls import _effects
 
 PATH = "/v1/queue/admission-confirmations/revocable"
 PURPOSE = "QUEUE_CONFIRMATION_DISCOVERY"
@@ -32,9 +34,24 @@ def discovery_query(
     return canonical_query("&".join(f"{name}={value}" for name, value in pairs))
 
 
+def _identity(clinic, query):
+    return replace(
+        clinic.owner,
+        method="GET",
+        path=PATH,
+        purpose=PURPOSE,
+        query=query,
+        body_sha256=sha256(b"").hexdigest(),
+        timestamp=str(int(datetime.now(UTC).timestamp() * 1000)),
+        nonce=f"synthetic_{uuid4().hex}",
+        idempotency_key="",
+    )
+
+
 def test_database_discovery_requires_exact_signed_authorization(booking_clinic):
     clinic = booking_clinic
-    waiting = waiting_case(clinic)
+    waiting = _prepare(clinic)
+    issued = _issue(clinic, waiting)
     appointment = waiting["appointment_id"]
     day, lane = waiting["service_date"], waiting["lane"]
     query = discovery_query(appointment, day, lane)
@@ -55,6 +72,7 @@ def test_database_discovery_requires_exact_signed_authorization(booking_clinic):
         )
 
     # A valid signed PRIMARY Doctor context returns the exact bounded projection.
+    effects = _effects(clinic)
     with signed_test_transaction(
         clinic,
         clinic.owner,
@@ -69,13 +87,20 @@ def test_database_discovery_requires_exact_signed_authorization(booking_clinic):
     assert envelope["revision"] >= 0
     assert projection["appointment_id"] == appointment
     assert (projection["date"], projection["lane"]) == (day, lane)
-    assert type(projection["control_revision"]) is int
+    assert projection["control_revision"] == issued["control_revision"]
     assert (projection["limit"], projection["offset"], projection["total"]) == (
         50,
         0,
-        0,
+        1,
     )
-    assert projection["items"] == []
+    assert projection["items"] == [
+        {
+            "id": issued["id"],
+            "issued_at": issued["issued_at"],
+            "expires_at": issued["expires_at"],
+        }
+    ]
+    assert _effects(clinic) == effects
 
     # The F-01 activation boundary denies an out-of-contract pagination bound.
     with (
@@ -115,7 +140,8 @@ def test_database_discovery_requires_exact_signed_authorization(booking_clinic):
             connection.scalar(text("SELECT public.f01_b14_revocable()"))
         assert denied.value.orig.sqlstate == "42501"
 
-    # Both Receptionist variants are denied even with a correctly signed query.
+    # The ordinary Receptionist is denied even with a correctly signed query.
+    effects = _effects(clinic)
     with signed_test_transaction(
         clinic,
         clinic.receptionist,
@@ -127,56 +153,60 @@ def test_database_discovery_requires_exact_signed_authorization(booking_clinic):
         with pytest.raises(DBAPIError) as denied, connection.begin_nested():
             connection.scalar(text("SELECT public.f01_b14_revocable()"))
         assert denied.value.orig.sqlstate == "42501"
+    assert _effects(clinic) == effects
 
-    # A signed target from another lane is not an existence oracle.
-    other = waiting_case(clinic, lane="EMERGENCY")
-    mismatched = discovery_query(appointment, other["service_date"], other["lane"])
+    # A genuinely live delegated Manager is still a Receptionist for this read.
+    _owner_changes_manager(clinic, True, 0)
+    manager = _fresh_receptionist_session(clinic, 1)
     with signed_test_transaction(
         clinic,
-        clinic.owner,
+        manager,
         method="GET",
         path=PATH,
         purpose=PURPOSE,
-        query=mismatched,
+        query=query,
     ) as (connection, _):
         with pytest.raises(DBAPIError) as denied, connection.begin_nested():
             connection.scalar(text("SELECT public.f01_b14_revocable()"))
-        assert denied.value.orig.sqlstate == "P0002"
+        assert denied.value.orig.sqlstate == "42501"
+
+    # A signed target that does not resolve in this tenant/lane is not an oracle.
+    for candidate in (
+        discovery_query(appointment, day, "EMERGENCY"),
+        discovery_query(str(uuid4()), day, lane),
+    ):
+        with signed_test_transaction(
+            clinic,
+            clinic.owner,
+            method="GET",
+            path=PATH,
+            purpose=PURPOSE,
+            query=candidate,
+        ) as (connection, _):
+            with pytest.raises(DBAPIError) as denied, connection.begin_nested():
+                connection.scalar(text("SELECT public.f01_b14_revocable()"))
+            assert denied.value.orig.sqlstate == "P0002"
 
 
 def test_database_discovery_denies_non_primary_without_fabricated_context(
     booking_clinic,
 ):
     clinic = booking_clinic
-    waiting = waiting_case(clinic)
+    waiting = _prepare(clinic)
     query = discovery_query(
         waiting["appointment_id"], waiting["service_date"], waiting["lane"]
     )
-    identity = replace(
-        clinic.owner,
-        method="GET",
-        path=PATH,
-        purpose=PURPOSE,
-        query=query,
-        body_sha256=sha256(b"").hexdigest(),
-        timestamp=str(int(datetime.now(UTC).timestamp() * 1000)),
-        nonce=f"synthetic_{uuid4().hex}",
-        idempotency_key="",
-    )
-    denied = False
-    with registered_test_request(clinic, identity, b""):
-        try:
-            with bound_transaction(
-                clinic.runtime, identity, stage="RECEIPT_RECOVERY"
-            ) as connection:
-                with (
-                    pytest.raises(DBAPIError) as read_denied,
-                    connection.begin_nested(),
-                ):
-                    connection.scalar(text("SELECT public.f01_b14_revocable()"))
-                assert read_denied.value.orig.sqlstate == "42501"
-                denied = True
-        except ContractError as error:
-            assert error.status_code == 403
-            denied = True
-    assert denied
+    for stage in ("RECEIPT_RECOVERY", "INVITATION_PREPARE"):
+        identity = _identity(clinic, query)
+        with registered_test_request(clinic, identity, b""):
+            # The registered PRIMARY proof cannot be re-bound at another stage;
+            # the denial is the real binding/activation SQLSTATE, not a read-level
+            # function denial.
+            with (
+                pytest.raises(ContractError) as denied,
+                bound_transaction(clinic.runtime, identity, stage=stage),
+            ):
+                pass
+            assert denied.value.status_code == 403
+            assert isinstance(denied.value.__cause__, DBAPIError)
+            assert denied.value.__cause__.orig.sqlstate == "42501"

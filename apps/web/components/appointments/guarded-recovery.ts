@@ -8,6 +8,8 @@ export type GuardedEvidence =
   | {
       kind: "queue"; date: string; lane: "MAIN" | "EMERGENCY";
       queueDayRevision: number; visitId?: string;
+      committed?: { paused: boolean; control_revision: number };
+      current?: { paused: boolean; control_revision: number };
     };
 export type GuardedReadback<T> = {
   validate: (data: T) => T;

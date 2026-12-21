@@ -3,12 +3,15 @@
 from uuid import uuid4
 
 import pytest
+from carepulse.identity.authorization import AuthorizedStaff
 from carepulse.identity.contracts import ContractError
+from carepulse.identity.runtime_identity import RegisteredRequest, current_request
 from carepulse.identity.signing import CanonicalEnvelope, canonical_query
 from carepulse.queue.admission_contracts import RevocableConfirmationQuery
 from carepulse.queue.admission_control import (
     _discovery_projection,
     _matches_discovery_query,
+    get_revocable_confirmation,
 )
 from pydantic import ValidationError
 
@@ -138,3 +141,22 @@ def test_projection_is_strict() -> None:
         _discovery_projection(
             {"projection": _projection()["projection"], "revision": True}
         )
+
+
+def _actor(role: str, manager: bool = False) -> AuthorizedStaff:
+    return AuthorizedStaff(uuid4(), uuid4(), role, False, 0, 0, 0, manager)
+
+
+def test_live_roles_split_into_403_denial_and_404_target_mismatch() -> None:
+    query = _query()
+    token = current_request.set(RegisteredRequest(None, 1, _identity(query)))
+    try:
+        for manager in (False, True):
+            with pytest.raises(ContractError) as denied:
+                get_revocable_confirmation(None, _actor("RECEPTIONIST", manager), query)
+            assert denied.value.status_code == 403
+        with pytest.raises(ContractError) as denied:
+            get_revocable_confirmation(None, _actor("DOCTOR_OWNER"), _query(offset=1))
+        assert denied.value.status_code == 404
+    finally:
+        current_request.reset(token)

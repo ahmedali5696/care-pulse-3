@@ -187,6 +187,11 @@ function Evidence({ evidence }: { evidence: RecoveryEvidence }) {
     <div><dt>{queue("recoveryLane")}</dt><dd>{queue(evidence.lane === "MAIN" ? "mainLane" : "emergencyLane")}</dd></div>
     <div><dt>{queue("recoveryRevision")}</dt><dd>{evidence.queueDayRevision}</dd></div>
     {evidence.visitId && <div><dt>{queue("recoveryVisit")}</dt><dd><bdi dir="ltr">{evidence.visitId}</bdi></dd></div>}
+    {evidence.committed && <div><dt>{queue("recoveryCommitted")}</dt>
+      <dd>{queue(evidence.committed.paused ? "paused" : "open")} · {queue("controlRevision")} {evidence.committed.control_revision}</dd></div>}
+    {evidence.committed && evidence.current && evidence.current.control_revision !== evidence.committed.control_revision &&
+      <div><dt>{queue("recoveryCurrentState")}</dt>
+        <dd>{queue(evidence.current.paused ? "paused" : "open")} · {queue("controlRevision")} {evidence.current.control_revision}</dd></div>}
   </dl>;
   if (evidence.kind === "booking") return <ServiceSnapshot receipt={evidence.receipt} />;
   if (evidence.kind === "appointment") return <dl>

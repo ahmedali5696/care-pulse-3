@@ -1,6 +1,8 @@
 "use client";
 
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
+import { cairoToday } from "../appointments/calendar";
+import { formatCairoDate } from "../../lib/format";
 import type { QueueEntry, QueueLane } from "./queue-model";
 import styles from "./queue.module.css";
 
@@ -19,14 +21,18 @@ export function LaneSection({
   lane, locked, canAdmit, canPlace, canDoctor, onAdmit, onDoctor, onPlace,
 }: LaneSectionProps) {
   const t = useTranslations("queue");
+  const locale = useLocale();
   const label = (value: string) =>
     t.has(`values.${value}`) ? t(`values.${value}`) : value;
+  const dated = formatCairoDate(lane.service_date, locale);
+  const carryOver = lane.entries.length > 0 && lane.service_date < cairoToday();
   return <section className={styles.lane} aria-labelledby={`lane-${lane.lane}`}>
     <header className={styles.laneHeader}>
       <h2 id={`lane-${lane.lane}`}>
         {t(lane.lane === "MAIN" ? "mainLane" : "emergencyLane")}
       </h2>
-      <p>{t("waitingCount", { count: lane.total_waiting })} · {t("queueRevision")} <span className={styles.numeric}>{lane.queue_day_revision}</span></p>
+      <p>{t("date")} <bdi>{dated}</bdi> · {t("waitingCount", { count: lane.total_waiting })} · {t("queueRevision")} <span className={styles.numeric}>{lane.queue_day_revision}</span></p>
+      {carryOver && <p className={styles.badge}>{t("carryOver", { date: dated })}</p>}
       {lane.lane === "MAIN" && canPlace &&
         <button type="button" className="button-secondary" disabled={locked}
           onClick={event => onPlace(event.currentTarget)}>{t("place")}</button>}
@@ -40,15 +46,19 @@ export function LaneSection({
             <strong dir="auto">{entry.patient_name}</strong>
             {entry.patient_archived && <span className={styles.badge}>{t("archived")}</span>}
             {entry.position === 1 && <span className={styles.badgeHead}>{t("head")}</span>}
+            <span>{t("status")} {label(entry.status)}</span>
             <span>{t("bookingNumber")} <span className={styles.numeric}>{entry.booking_number}</span></span>
             {entry.routine_rank !== null &&
               <span>{t("routineRank")} <span className={styles.numeric}>{entry.routine_rank}</span></span>}
             <span>{label(entry.classification)} · {label(entry.service_type)}</span>
+            <span>{t("originalDate")} <bdi>{formatCairoDate(entry.service_date, locale)}</bdi></span>
           </div>
           <div className={styles.actions}>
             <button type="button" className="button-primary" disabled={locked || !canAdmit}
+              aria-label={t("admitNamed", { name: entry.patient_name, lane: t(lane.lane === "MAIN" ? "mainLane" : "emergencyLane"), number: entry.booking_number })}
               onClick={event => onAdmit(entry, event.currentTarget)}>{t("admit")}</button>
             {canDoctor && <button type="button" className="button-secondary" disabled={locked}
+              aria-label={t("doctorNamed", { name: entry.patient_name, number: entry.booking_number })}
               onClick={event => onDoctor(entry, event.currentTarget)}>{t("doctorControls")}</button>}
           </div>
         </li>)}
@@ -66,7 +76,7 @@ export function ControlsSummary({ lane }: { lane: QueueLane }) {
     <div className={styles.control}><dt>{t("admissionMode")}</dt>
       <dd>{label(lane.admission_mode)}</dd></div>
     <div className={styles.control}><dt>{t("capacity")}</dt>
-      <dd><span className={styles.numeric}>{lane.active_in_examination_count} / {lane.examination_capacity}</span></dd></div>
+      <dd>{t("capacityValue", { active: lane.active_in_examination_count, capacity: lane.examination_capacity })}</dd></div>
     <div className={styles.control}><dt>{t("controlRevision")}</dt>
       <dd className={styles.numeric}>{lane.control_revision}</dd></div>
     <div className={styles.control}><dt>{t("routineCursor")}</dt>

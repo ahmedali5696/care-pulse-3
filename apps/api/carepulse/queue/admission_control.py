@@ -324,7 +324,9 @@ def get_revocable_confirmation(
     query: RevocableConfirmationQuery,
 ) -> Projection:
     identity = _signed_identity("QUEUE_CONFIRMATION_DISCOVERY")
-    if actor.role != "DOCTOR_OWNER" or not _matches_discovery_query(identity, query):
+    if actor.role != "DOCTOR_OWNER":
+        raise ContractError(403)
+    if not _matches_discovery_query(identity, query):
         raise ContractError(404)
     envelope = _call(connection, "SELECT public.f01_b14_revocable()")
     if envelope is None:
