@@ -523,7 +523,7 @@
     "originalDate": "Original Cairo date",
     "carryOver": "Carry-over Waiting from {date}",
     "capacityValue": "{active} in examination of {capacity}",
-    "admitNamed": "Admit {name} in {lane} lane, booking #{number}",
+    "admitNamed": "Admit {name} in {lane}, booking #{number}",
     "doctorNamed": "Doctor controls for {name}, booking #{number}",
     "archived": "Archived patient",
     "admit": "Admit",
