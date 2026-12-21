@@ -1273,7 +1273,7 @@ if [ "$foundation_db_lane" = true ] || { [ "$foundation_lane" = standard ] && [ 
       -v "$CP_MIGRATION_SECRET_FILE:/run/secrets/migration_password:ro" \
       -v "$CP_OPERATOR_SECRET_FILE:/run/secrets/operator_password:ro" \
       "${worker_fixture_args[@]}" \
-      test python -u -m pytest -q -s -ra --tb=short -p no:cacheprovider "--junitxml=/tmp/foundation-results/$suite.xml" "tests/integration/test_$suite.py" | tee "$private/$suite.log"
+      test python -u -m pytest -v -s -ra --tb=short -p no:cacheprovider "--junitxml=/tmp/foundation-results/$suite.xml" "tests/integration/test_$suite.py" | tee "$private/$suite.log"
     suite_status=("${PIPESTATUS[@]}")
     set -e
     if [ "${suite_status[0]}" -ne 0 ] || [ "${suite_status[1]}" -ne 0 ]; then
