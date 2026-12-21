@@ -193,32 +193,38 @@ def observe_us3_patient_state(connection, args):
     )
 
 
-def marker_state(connection, args):
+def marker_state(args):
     # Read-only watermark at the BFF boundary: denied marker requests must add no
     # private request row and no domain, receipt, audit or outbox effect.
-    connection.execute("SET TRANSACTION READ ONLY")
-    authority = connection.execute(
-        """SELECT count(*) FROM public.staff_accounts s
-           WHERE s.organization_id = %s AND s.verified_email IN
-             ('wave5-us5-owner@example.invalid','wave5-us5-receptionist@example.invalid')""",
-        (args.organization,),
-    ).fetchone()
-    if authority != (2,):
-        raise ValueError("Unverified synthetic U-05 fixture")
-    requests = connection.execute(
-        "SELECT coalesce(max(id),0), count(*) FROM f01_private.requests WHERE organization_id=%s",
-        (args.organization,),
-    ).fetchone()
-    effects = connection.execute(
-        """SELECT (SELECT count(*) FROM public.queue_days WHERE organization_id=%s),
-                  (SELECT count(*) FROM public.queue_entries WHERE organization_id=%s),
-                  (SELECT count(*) FROM public.doctor_admission_confirmations WHERE organization_id=%s),
-                  (SELECT count(*) FROM public.visits WHERE organization_id=%s),
-                  (SELECT count(*) FROM public.idempotency_receipts WHERE organization_id=%s),
-                  (SELECT count(*) FROM public.sensitive_audit WHERE organization_id=%s),
-                  (SELECT count(*) FROM public.outbox_events WHERE organization_id=%s)""",
-        (args.organization,) * 7,
-    ).fetchone()
+    with psycopg.connect(
+        host="db",
+        dbname="carepulse",
+        user="carepulse_bootstrap",
+        password=Path("/run/secrets/postgres_password").read_text().strip(),
+    ) as connection:
+        connection.execute("SET TRANSACTION READ ONLY")
+        authority = connection.execute(
+            """SELECT count(*) FROM public.staff_accounts s
+               WHERE s.organization_id = %s AND s.verified_email IN
+                 ('wave5-us5-owner@example.invalid','wave5-us5-receptionist@example.invalid')""",
+            (args.organization,),
+        ).fetchone()
+        if authority != (2,):
+            raise ValueError("Unverified synthetic U-05 fixture")
+        requests = connection.execute(
+            "SELECT coalesce(max(id),0), count(*) FROM f01_private.requests WHERE organization_id=%s",
+            (args.organization,),
+        ).fetchone()
+        effects = connection.execute(
+            """SELECT (SELECT count(*) FROM public.queue_days WHERE organization_id=%s),
+                      (SELECT count(*) FROM public.queue_entries WHERE organization_id=%s),
+                      (SELECT count(*) FROM public.doctor_admission_confirmations WHERE organization_id=%s),
+                      (SELECT count(*) FROM public.visits WHERE organization_id=%s),
+                      (SELECT count(*) FROM public.idempotency_receipts WHERE organization_id=%s),
+                      (SELECT count(*) FROM public.sensitive_audit WHERE organization_id=%s),
+                      (SELECT count(*) FROM public.outbox_events WHERE organization_id=%s)""",
+            (args.organization,) * 7,
+        ).fetchone()
     return json.dumps(
         {"watermark": requests[0], "requests": requests[1], "effects": list(effects)}
     )
@@ -247,6 +253,9 @@ def main():
     marker.add_argument("organization", type=UUID)
     args = parser.parse_args()
     verify_disposable_project()
+    if args.command == "marker-state":
+        print(marker_state(args))
+        return
     with psycopg.connect(
         host="db",
         dbname="carepulse",
@@ -266,8 +275,6 @@ def main():
             output = observe_us3_patient_state(connection, args)
         elif args.command == "enable-walk-in":
             output = enable_walk_in(connection, args)
-        elif args.command == "marker-state":
-            output = marker_state(connection, args)
         else:
             output = expired_invite(connection, args)
     print(output)
