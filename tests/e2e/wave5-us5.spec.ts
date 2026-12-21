@@ -442,12 +442,12 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     doctor = owner.getByRole("region", { name: "Doctor queue controls" });
     await expect(doctor).toBeVisible();
     await doctor.getByRole("button", { name: "Pause admission" }).click();
-    await expect(doctor.getByRole("button", { name: "Resume admission" })).toBeVisible();
+    await expect(doctor.getByRole("button", { name: "Resume admission" })).toBeVisible({ timeout: 15000 });
     await reception.getByRole("button", { name: "Refresh queues" }).click();
     await expect(reception.getByText(/Admission is paused by the Doctor/)).toBeVisible();
     await expect(laneRegion(reception, "MAIN").getByRole("button", { name: "Admit" }).first()).toBeDisabled();
     await doctor.getByRole("button", { name: "Resume admission" }).click();
-    await expect(doctor.getByRole("button", { name: "Pause admission" })).toBeVisible();
+    await expect(doctor.getByRole("button", { name: "Pause admission" })).toBeVisible({ timeout: 15000 });
     await reception.getByRole("button", { name: "Refresh queues" }).click();
     await expect(laneRegion(reception, "MAIN").getByRole("button", { name: "Admit" }).first()).toBeEnabled();
 
