@@ -969,7 +969,11 @@ def browser_request(
     route = path.split("?", 1)[0]
     detail = r"[0-9a-fA-F-]{36}"
     required = (
-        method == "GET"
+        (
+            route.startswith("/api/queue")
+            and not (method == "PATCH" and route == "/api/queue/capacity")
+        )
+        or method == "GET"
         and (
             route
             in (

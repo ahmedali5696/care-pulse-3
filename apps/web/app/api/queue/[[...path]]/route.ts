@@ -7,6 +7,13 @@ export const runtime = "nodejs";
 type RouteContext = { params: Promise<{ path?: string[] }> };
 
 const UUID = /^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$/;
+// Capacity configuration keeps its existing contract; the U-05 pairs are
+// bound to the expected-session precondition.
+const MARKER_PURPOSES = new Set([
+  "QUEUE_READ", "QUEUE_PLACEMENT", "QUEUE_ADMIT", "QUEUE_PAUSE",
+  "QUEUE_CONFIRMATION_ISSUE", "QUEUE_CONFIRMATION_USABLE",
+  "QUEUE_CONFIRMATION_REVOKE", "QUEUE_CONFIRMATION_DISCOVERY",
+]);
 
 function queuePurpose(segments: string[], method: string): string | null {
   if (segments.length === 0 && method === "GET") return "QUEUE_READ";
@@ -28,7 +35,7 @@ async function delegate(request: Request, context: RouteContext): Promise<Respon
   if (!purpose) return failure(403);
   return forwardPrivate(request, {
     path: ["/v1/queue", ...segments].join("/"), purpose, method: request.method,
-    requiresSessionMarker: true,
+    requiresSessionMarker: MARKER_PURPOSES.has(purpose),
   });
 }
 

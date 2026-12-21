@@ -80,7 +80,8 @@ async function request<T>(page: Page, path: string, method: "GET" | "POST" | "PA
   const reply = await page.evaluate(async ({ path, method, body, key }) => {
     const headers: Record<string, string> = { "X-Requested-With": "XMLHttpRequest" };
     const route = new URL(path, location.origin).pathname;
-    if ((route === "/api/patients" && ["GET", "POST"].includes(method)) ||
+    if ((route === "/api/queue" || route.startsWith("/api/queue/")) ||
+        (route === "/api/patients" && ["GET", "POST"].includes(method)) ||
         (/^\/api\/patients\/[^/]+$/.test(route) && ["GET", "PATCH"].includes(method)) ||
         (/^\/api\/patients\/[^/]+\/(archive|unarchive)$/.test(route) && method === "POST") ||
         (route === "/api/appointments" && ["GET", "POST"].includes(method)) ||
