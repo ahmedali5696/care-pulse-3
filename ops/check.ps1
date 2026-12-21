@@ -368,7 +368,7 @@ print('PASS approved signed Owner, Receptionist and recovery routes')
                 if (-not (Test-Path -LiteralPath $suite -PathType Leaf)) { throw "Missing required B-03 verification: $suite" }
             }
             if ($Check -eq 'browser-diagnostic' -and
-                ($env:CP_BROWSER_DIAGNOSTIC -cnotin @('wave5-us2', 'wave5-us4') -or
+                ($env:CP_BROWSER_DIAGNOSTIC -cnotin @('wave5-us2', 'wave5-us4', 'wave5-us5') -or
                 -not (Test-Path -LiteralPath "tests/e2e/$($env:CP_BROWSER_DIAGNOSTIC).spec.ts" -PathType Leaf))) {
                 throw 'Missing or invalid required Wave 5 browser verification'
             }

@@ -122,6 +122,13 @@ async function pricing(page: Page, standard: string, initialize = false) {
   });
 }
 
+async function setUrgent(owner: Page, base: string) {
+  const current = await request<{ price_revision: number }>(owner, "/api/settings/pricing");
+  await request(owner, "/api/settings/pricing", "PATCH", {
+    urgent_base_egp: base, urgent_enabled: true, expected_price_revision: current.revision, reason,
+  });
+}
+
 async function scheduleOpen(owner: Page) {
   const current = await request(owner, "/api/settings/schedule");
   const weekdays = [1, 2, 3, 4, 5, 6, 7];
@@ -257,6 +264,7 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     console.log("US5_PHASE fixture-setup");
     await pricing(owner, "100.00", true);
     await scheduleOpen(owner);
+    await setUrgent(owner, "150.00");
     const today = cairoToday();
     const alpha = await patient(owner, "Alpha");
     const bravo = await patient(owner, "Bravo");

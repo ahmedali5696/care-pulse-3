@@ -106,10 +106,12 @@ DIAGNOSTICS = {
     "compat-us3",
     "wave5-us2",
     "wave5-us4",
+    "wave5-us5",
 }
 BROWSER_DIAGNOSTICS = {
     "verify-us2-diagnostic": "wave5-us2",
     "verify-us4-diagnostic": "wave5-us4",
+    "verify-us5-diagnostic": "wave5-us5",
 }
 US2_PAGINATION_LABELS = {
     "abort-handler-count",
