@@ -378,18 +378,19 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await expect(admission.getByText("Usable Doctor approval")).toBeVisible();
     await confirmAdmission(reception, admission);
     await expect(receipt).toBeVisible();
-    const cursorAfterRoutine = await cursorOf(reception);
-    expect(Number(cursorAfterRoutine)).toBeGreaterThan(Number(cursorBefore));
+    await expect.poll(async () => Number(await cursorOf(reception)))
+      .toBeGreaterThan(Number(cursorBefore));
 
     console.log("US5_PHASE pause-resume");
     await owner.getByRole("button", { name: "Refresh queues" }).click();
     doctor = await openDoctor(owner, nameOf(alpha), "MAIN");
     await doctor.getByRole("button", { name: "Pause admission" }).click();
+    await expect(doctor.getByRole("button", { name: "Resume admission" })).toBeVisible();
     await reception.getByRole("button", { name: "Refresh queues" }).click();
     await expect(reception.getByText(/Admission is paused by the Doctor/)).toBeVisible();
     await expect(laneRegion(reception, "MAIN").getByRole("button", { name: "Admit" }).first()).toBeDisabled();
-    doctor = await openDoctor(owner, nameOf(alpha), "MAIN");
     await doctor.getByRole("button", { name: "Resume admission" }).click();
+    await expect(doctor.getByRole("button", { name: "Pause admission" })).toBeVisible();
     await reception.getByRole("button", { name: "Refresh queues" }).click();
     await expect(laneRegion(reception, "MAIN").getByRole("button", { name: "Admit" }).first()).toBeEnabled();
   } finally {

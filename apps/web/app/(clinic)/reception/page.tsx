@@ -192,8 +192,8 @@ export default function ReceptionPage() {
       const lane = lanes[doctorTarget.lane.lane] ?? doctorTarget.lane;
       const entry = lane.entries.find(
         candidate => candidate.queue_entry_id === doctorTarget.entry.queue_entry_id) ?? doctorTarget.entry;
-      return <DoctorControlsPanel lane={lane} entry={entry}
-        onClose={closePanel} onRefresh={() => refresh()} />;
+      return <DoctorControlsPanel lane={lane} entry={entry} onClose={closePanel}
+        onRefresh={() => setGeneration(previous => previous + 1)} />;
     })()}
     {admitted && <section className={styles.receipt} aria-labelledby="admitted-title">
       <h2 id="admitted-title">{t("admittedTitle")}</h2>
