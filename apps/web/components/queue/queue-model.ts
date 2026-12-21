@@ -189,7 +189,7 @@ export function readRevoke(value: unknown): RevokeProjection {
 
 export function readVisit(value: unknown, visitId: string): VisitSummary {
   if (!record(value) || value.visit_id !== visitId || !uuid(value.appointment_id) ||
-    !uuid(value.patient_id) || !text(value.status) || !integer(value.visit_revision, 1) ||
+    !uuid(value.patient_id) || !text(value.status) || !revision(value.visit_revision) ||
     !instant(value.admitted_at)) throw unavailable();
   return {
     visit_id: value.visit_id, appointment_id: value.appointment_id,

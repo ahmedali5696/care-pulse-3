@@ -356,10 +356,6 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
       .toEqual([bravoBooked.id, alphaBooked.id, foxtrotBooked.id]);
 
     console.log("US5_PHASE admission-and-visit");
-    reception.on("response", async response => {
-      if (!response.url().includes("/api/visits/")) return;
-      console.log("US5_VISIT_RESPONSE", response.status(), (await response.text()).slice(0, 300));
-    });
     let admission = await openAdmission(reception, nameOf(charlie), "MAIN");
     let admitted = await confirmAdmission(reception, admission);
     const receipt = reception.getByRole("region", { name: "Admission confirmed" });
