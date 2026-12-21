@@ -53,7 +53,11 @@ def test_database_discovery_requires_exact_signed_authorization(booking_clinic):
     assert projection["appointment_id"] == appointment
     assert (projection["date"], projection["lane"]) == (day, lane)
     assert type(projection["control_revision"]) is int
-    assert (projection["limit"], projection["offset"], projection["total"]) == (50, 0, 0)
+    assert (projection["limit"], projection["offset"], projection["total"]) == (
+        50,
+        0,
+        0,
+    )
     assert projection["items"] == []
 
     # No registered proof: the API login gets no projection.
@@ -64,9 +68,7 @@ def test_database_discovery_requires_exact_signed_authorization(booking_clinic):
         assert denied.value.orig.sqlstate == "42501"
 
     # A different signed purpose cannot reach the discovery read.
-    usable = canonical_query(
-        f"appointment_id={appointment}&date={day}&lane={lane}"
-    )
+    usable = canonical_query(f"appointment_id={appointment}&date={day}&lane={lane}")
     with signed_test_transaction(
         clinic,
         clinic.owner,
@@ -94,9 +96,7 @@ def test_database_discovery_requires_exact_signed_authorization(booking_clinic):
 
     # A signed target from another lane is not an existence oracle.
     other = waiting_case(clinic, lane="EMERGENCY")
-    mismatched = discovery_query(
-        appointment, other["service_date"], other["lane"]
-    )
+    mismatched = discovery_query(appointment, other["service_date"], other["lane"])
     with signed_test_transaction(
         clinic,
         clinic.owner,
@@ -135,7 +135,10 @@ def test_database_discovery_denies_non_primary_without_fabricated_context(
             with bound_transaction(
                 clinic.runtime, identity, stage="RECEIPT_RECOVERY"
             ) as connection:
-                with pytest.raises(DBAPIError) as read_denied, connection.begin_nested():
+                with (
+                    pytest.raises(DBAPIError) as read_denied,
+                    connection.begin_nested(),
+                ):
                     connection.scalar(text("SELECT public.f01_b14_revocable()"))
                 assert read_denied.value.orig.sqlstate == "42501"
                 denied = True

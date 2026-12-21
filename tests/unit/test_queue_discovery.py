@@ -114,10 +114,28 @@ def test_projection_is_strict() -> None:
         {"offset": 2147483648},
         {"total": -1},
         {"items": {}},
-        {"items": [{"id": str(uuid4()), "issued_at": "2026-12-21T10:00:00", "expires_at": "2026-12-21T10:30:00+00:00"}]},
-        {"items": [{"id": "not-a-uuid", "issued_at": "2026-12-21T10:00:00+00:00", "expires_at": "2026-12-21T10:30:00+00:00"}]},
+        {
+            "items": [
+                {
+                    "id": str(uuid4()),
+                    "issued_at": "2026-12-21T10:00:00",
+                    "expires_at": "2026-12-21T10:30:00+00:00",
+                }
+            ]
+        },
+        {
+            "items": [
+                {
+                    "id": "not-a-uuid",
+                    "issued_at": "2026-12-21T10:00:00+00:00",
+                    "expires_at": "2026-12-21T10:30:00+00:00",
+                }
+            ]
+        },
     ):
         with pytest.raises(ContractError):
             _discovery_projection(_projection(**change))
     with pytest.raises(ContractError):
-        _discovery_projection({"projection": _projection()["projection"], "revision": True})
+        _discovery_projection(
+            {"projection": _projection()["projection"], "revision": True}
+        )
