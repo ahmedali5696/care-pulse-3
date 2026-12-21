@@ -962,7 +962,7 @@ def browser_request(
         EXPECTED_SESSION,
         _mutation_headers,
         _request,
-        discover_session_marker,
+        session_projection,
     )
 
     headers = _mutation_headers()
@@ -993,9 +993,14 @@ def browser_request(
         and re.fullmatch(rf"/api/patients/{detail}", route)
     )
     if cookie and required:
-        headers[EXPECTED_SESSION] = (
-            marker if marker is not None else discover_session_marker(cookie)
-        )
+        if marker is not None:
+            headers[EXPECTED_SESSION] = marker
+        else:
+            # A logged-out cookie has no live marker; leave the header absent so
+            # the existing post-logout 401 assertions remain meaningful.
+            status, _, body = _request("/api/session", cookie=cookie)
+            if status == 200:
+                headers[EXPECTED_SESSION] = session_projection(body)[1]
     if key:
         headers["Idempotency-Key"] = key
     status, _, raw = _request(
