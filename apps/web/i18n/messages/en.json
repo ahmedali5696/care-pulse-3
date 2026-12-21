@@ -504,6 +504,7 @@
     "denied": "This queue is not available for your current access.",
     "conflict": "The queue changed. The current facts were refreshed; review them before trying again.",
     "changeSaved": "The change was confirmed and the queue was refreshed.",
+    "close": "Close",
     "pausedNote": "Admission is paused by the Doctor. Existing issues and revocation may still be available to the Doctor.",
     "admissionUnavailable": "Admission is not available for your role or the current mode. The server still enforces every guard.",
     "mainLane": "MAIN lane",
