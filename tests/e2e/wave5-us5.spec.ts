@@ -395,12 +395,6 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await doctor.getByRole("button", { name: "Issue additional-case approval" }).click();
     await expect(doctor.getByRole("radio").first()).toBeVisible();
     await doctor.getByRole("button", { name: "Close" }).click();
-
-    console.log("US5_PHASE fill-capacity");
-    await reception.getByRole("button", { name: "Refresh queues" }).click();
-    const secondCase = (await queueOf(reception, today, "EMERGENCY")).entries[0];
-    admission = await openAdmission(reception, secondCase.patient_name, "EMERGENCY");
-    await confirmAdmission(reception, admission);
     await reception.getByRole("button", { name: "Refresh queues" }).click();
 
     console.log("US5_PHASE extra-case-admission");

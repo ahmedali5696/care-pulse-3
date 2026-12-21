@@ -29,7 +29,8 @@ export function AdmissionPanel({ lane, entry, head, onClose, onAdmitted, onConfl
 
   const oldDay = entry.service_date < cairoToday();
   const nonHead = head?.appointment_id !== entry.appointment_id;
-  const extra = lane.active_in_examination_count >= lane.examination_capacity;
+  // B-14 requires a Doctor approval for every additional case while one is In Examination.
+  const extra = lane.active_in_examination_count > 0;
 
   useEffect(() => { heading.current?.focus(); }, []);
   useEffect(() => {
