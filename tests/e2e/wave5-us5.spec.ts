@@ -268,7 +268,7 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await checkIn(owner, alphaBooked, "MAIN");
     const bravoBooked = await apiBook(owner, bravo, today);
     await checkIn(owner, bravoBooked, "MAIN");
-    const urgentAppointment = await urgent(owner, charlie);
+    const urgentAppointment = await urgent(reception, charlie);
     const firstEmergency = await emergency(owner, delta);
     const secondEmergency = await emergency(owner, echo);
 
