@@ -4,7 +4,8 @@ The narrow database functions rederive the typed command from its verified
 proof, take ordered locks and commit all domain and evidence writes together.
 """
 
-from datetime import date as DateValue, datetime
+from datetime import date as DateValue
+from datetime import datetime
 from typing import Any
 from urllib.parse import parse_qsl
 from uuid import UUID

@@ -3,8 +3,6 @@
 from uuid import uuid4
 
 import pytest
-from pydantic import ValidationError
-
 from carepulse.identity.contracts import ContractError
 from carepulse.identity.signing import CanonicalEnvelope, canonical_query
 from carepulse.queue.admission_contracts import RevocableConfirmationQuery
@@ -12,6 +10,7 @@ from carepulse.queue.admission_control import (
     _discovery_projection,
     _matches_discovery_query,
 )
+from pydantic import ValidationError
 
 DATE = "2026-12-21"
 
