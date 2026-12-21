@@ -17,9 +17,9 @@ from test_f01_runtime_identity import _assert_f7_malformed_context
 from test_followups_races import followup_clinic as followup_clinic  # noqa: PLC0414
 from test_patients import patient_backend as patient_backend  # noqa: PLC0414
 from test_request_boundary import boundary_data as boundary_data  # noqa: PLC0414
-from test_w3_admission import admit_body, admit_request
+from test_w3_admission import admit_body, admit_request, waiting_case
 from test_w3_admission_confirmations import _issue
-from test_w3_admission_controls import _capacity_body, _success, seed_waiting
+from test_w3_admission_controls import _capacity_body, _success
 from test_w3_checkin import queue_request
 from test_w3_visit_races import _claimed_visit
 from test_w3_visits import visit_request
@@ -601,7 +601,9 @@ def _assert_worker_successors(migration, scripts, before, retained, clinic):
     _assert_f7_successor(migration, scripts, preflight, retained)
     # A genuine signed admission receipt created at 0087 must replay at 0088.
     _success(clinic, clinic.owner, "capacity", body=_capacity_body(clinic, 10))
-    waiting = seed_waiting(clinic)
+    # Admission only accepts today's or an earlier case; a future queue date is
+    # rejected by the presence guard.
+    waiting = waiting_case(clinic)
     status, lane_reply = queue_request(
         clinic,
         clinic.owner,
@@ -806,7 +808,10 @@ def _assert_u05_catalog(connection):
         WHERE p.oid=to_regprocedure(:signature) ORDER BY r.rolname
     """),
         {"signature": wrapper},
-    ).all() == [("carepulse_gate", "EXECUTE", False)]
+    ).all() == [
+        ("carepulse_gate", "EXECUTE", False),
+        ("carepulse_identity_owner", "EXECUTE", False),
+    ]
     assert connection.scalars(
         text("""
         SELECT r.rolname FROM pg_roles r
