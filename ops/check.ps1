@@ -1249,6 +1249,7 @@ if [ "$foundation_db_lane" = true ] || { [ "$foundation_lane" = standard ] && [ 
       w3_cutoff_races) worker_fixture_args=(-v "$CP_WORKER_DB_PASSWORD_SOURCE_FILE:/run/secrets/worker_db_password:ro") ;;
       w3_migration) worker_fixture_args=(-v "$CP_DB_PASSWORD_FILE:/run/secrets/postgres_password:ro") ;;
     esac
+    set +e
     docker compose --profile test run --rm --no-deps "${identity_fixture_args[@]}" \
       -e CP_CI_PROJECT="$CP_CI_PROJECT" -e CP_COMPOSE_CONFIG_PATH=/tmp/foundation-compose.json \
       -v "$private/foundation-results:/tmp/foundation-results:rw" \
@@ -1258,7 +1259,20 @@ if [ "$foundation_db_lane" = true ] || { [ "$foundation_lane" = standard ] && [ 
       -v "$CP_MIGRATION_SECRET_FILE:/run/secrets/migration_password:ro" \
       -v "$CP_OPERATOR_SECRET_FILE:/run/secrets/operator_password:ro" \
       "${worker_fixture_args[@]}" \
-      test python -m pytest -q -s -ra --tb=short -p no:cacheprovider "--junitxml=/tmp/foundation-results/$suite.xml" "tests/integration/test_$suite.py" | tee "$private/$suite.log"
+      test python -u -m pytest -q -s -ra --tb=short -p no:cacheprovider "--junitxml=/tmp/foundation-results/$suite.xml" "tests/integration/test_$suite.py" | tee "$private/$suite.log"
+    suite_status=("${PIPESTATUS[@]}")
+    set -e
+    if [ "${suite_status[0]}" -ne 0 ] || [ "${suite_status[1]}" -ne 0 ]; then
+      echo "FAIL Wave 3 suite terminated: $suite (compose=${suite_status[0]} tee=${suite_status[1]})"
+      docker compose ps -a || true
+      docker compose logs --no-color --tail=80 test 2>&1 || true
+      docker events --since 40m --until "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --filter type=container --filter event=die --filter event=oom \
+        --format '{{.Time}} {{.Actor.Attributes.name}} {{.Action}} exit={{.Actor.Attributes.exitCode}} oom={{.Actor.Attributes.oomKilled}}' || true
+      df -h / /var/lib/docker 2>/dev/null || df -h / || true
+      free -m || true
+      dmesg 2>/dev/null | tail -40 || true
+      exit 1
+    fi
     if grep -Eq '[0-9]+ skipped|no tests ran' "$private/$suite.log"; then
       echo "FAIL mandatory Wave 3 evidence skipped: $suite"; exit 1
     fi
