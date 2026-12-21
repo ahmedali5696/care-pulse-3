@@ -14,8 +14,8 @@ import { RetryUnknown } from "./lanes";
 
 type Collected = { revision: number; routine: QueueEntry[] };
 
-export function PlacementPanel({ date, onClose, onDone }: {
-  date: string; onClose: () => void; onDone: (result: "confirmed" | "conflict") => void;
+export function PlacementPanel({ date, stale, onClose, onDone }: {
+  date: string; stale: boolean; onClose: () => void; onDone: (result: "confirmed" | "conflict") => void;
 }) {
   const t = useTranslations("queue");
   const { request, signal, recovery } = useProtectedSession();
@@ -73,7 +73,7 @@ export function PlacementPanel({ date, onClose, onDone }: {
   }
 
   function save() {
-    if (!collected || recovery.isLocked() || guarded.pending) return;
+    if (!collected || stale || recovery.isLocked() || guarded.pending) return;
     const command = queueCommand("/api/queue/placement", {
       date,
       entries: rows.map(entry => ({
@@ -130,7 +130,7 @@ export function PlacementPanel({ date, onClose, onDone }: {
       </label>
       <div className={styles.actions}>
         <button type="button" className="button-primary"
-          disabled={recovery.locked || guarded.pending || !changed || !reason.trim()}
+          disabled={recovery.locked || guarded.pending || stale || !changed || !reason.trim()}
           onClick={save}>{guarded.pending ? t("saving") : t("savePlacement")}</button>
       </div>
       {!changed && <p className={styles.muted}>{t("placeUnchanged")}</p>}

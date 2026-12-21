@@ -27,6 +27,7 @@ export default function ReceptionPage() {
   const heading = useRef<HTMLHeadingElement>(null);
   const receiptHeading = useRef<HTMLHeadingElement>(null);
   const opener = useRef<HTMLElement | null>(null);
+  const loadSequence = useRef(0);
   const [date, setDate] = useState("");
   const [lanes, setLanes] = useState<Lanes>({ MAIN: null, EMERGENCY: null });
   const [phase, setPhase] = useState<"idle" | "loading" | "ready" | "error" | "denied">("idle");
@@ -43,6 +44,7 @@ export default function ReceptionPage() {
   useEffect(() => { setDate(cairoToday()); }, []);
 
   const load = useCallback(async (day: string, scope: AbortSignal) => {
+    const sequence = ++loadSequence.current;
     setPhase("loading");
     try {
       const [main, emergency] = await Promise.all([
@@ -50,11 +52,12 @@ export default function ReceptionPage() {
         fetchLaneSnapshot(request, day, "EMERGENCY", scope),
       ]);
       scope.throwIfAborted();
+      if (sequence !== loadSequence.current) return;
       if (!sameControls(main, emergency)) throw new ApiError(409, "STALE_REVISION");
       setLanes({ MAIN: main, EMERGENCY: emergency });
       setPhase("ready");
     } catch (error) {
-      if (scope.aborted) return;
+      if (scope.aborted || sequence !== loadSequence.current) return;
       setPhase(error instanceof ApiError && [401, 403, 404].includes(error.status) ? "denied" : "error");
     }
   }, [request]);
@@ -87,6 +90,7 @@ export default function ReceptionPage() {
   }, [admitted, request, signal]);
 
   function refresh(result?: "confirmed" | "conflict") {
+    setPhase("loading");
     setSelected(null);
     setDoctorTarget(null);
     setPlacing(false);
@@ -112,7 +116,7 @@ export default function ReceptionPage() {
   }
 
   function openFrom(entry: QueueEntry, lane: QueueLane, button: HTMLElement, panel: "admit" | "doctor") {
-    if (recovery.isLocked()) return;
+    if (recovery.isLocked() || phase !== "ready") return;
     opener.current = button;
     if (panel === "admit") { setSelected({ lane, entry }); setDoctorTarget(null); }
     else { setDoctorTarget({ lane, entry }); setSelected(null); }
@@ -120,13 +124,13 @@ export default function ReceptionPage() {
   }
 
   function openPlacement(button: HTMLElement) {
-    if (recovery.isLocked() || !lanes.MAIN) return;
+    if (recovery.isLocked() || phase !== "ready" || !lanes.MAIN) return;
     opener.current = button;
     setSelected(null); setDoctorTarget(null); setPlacing(true);
   }
 
   function openDoctorControls(button: HTMLElement) {
-    if (recovery.isLocked() || !lanes.MAIN) return;
+    if (recovery.isLocked() || phase !== "ready" || !lanes.MAIN) return;
     opener.current = button;
     setSelected(null); setPlacing(false);
     setDoctorTarget({ lane: lanes.MAIN, entry: null });
@@ -142,6 +146,7 @@ export default function ReceptionPage() {
 
   function changeDate(value: string) {
     if (recovery.isLocked()) return;
+    setPhase("loading");
     setDate(value); setSelected(null); setDoctorTarget(null); setPlacing(false);
     setAdmitted(null); setVisit(null); setVisitPhase("idle"); setAnnouncement(null);
   }
@@ -165,7 +170,7 @@ export default function ReceptionPage() {
       </label>
       <button type="button" className="button-secondary" disabled={recovery.locked || !date || phase === "loading"}
         onClick={() => refresh()}>{t("refresh")}</button>
-      {owner && main && <button type="button" className="button-secondary" disabled={recovery.locked}
+      {owner && main && <button type="button" className="button-secondary" disabled={recovery.locked || phase !== "ready"}
         onClick={event => openDoctorControls(event.currentTarget)}>{t("doctorControlsLane")}</button>}
     </div>
     {announcement && <p role={announcement.role} className={announcement.role === "alert" ? styles.error : styles.status}>
@@ -188,13 +193,13 @@ export default function ReceptionPage() {
           onPlace={openPlacement} />)}
       </div>
     </>}
-    {placing && main && <PlacementPanel date={main.service_date} onClose={closePanel} onDone={refresh} />}
+    {placing && main && <PlacementPanel stale={phase !== "ready"} date={main.service_date} onClose={closePanel} onDone={refresh} />}
     {selected && (() => {
       const lane = lanes[selected.lane.lane] ?? selected.lane;
       const entry = lane.entries.find(
         candidate => candidate.queue_entry_id === selected.entry.queue_entry_id);
       if (!entry) return null;
-      return <AdmissionPanel key={`admit:${entry.queue_entry_id}:${lane.queue_day_revision}:${entry.appointment_revision}`}
+      return <AdmissionPanel key={`admit:${entry.queue_entry_id}`} stale={phase !== "ready"}
         lane={lane} entry={entry} head={laneHead(lane)}
         onClose={closePanel} onAdmitted={showAdmitted}
         onConflict={() => refresh("conflict")} />;
@@ -206,7 +211,7 @@ export default function ReceptionPage() {
         ? lane.entries.find(candidate => candidate.queue_entry_id === target.queue_entry_id) ?? null
         : null;
       if (target && !entry) return null;
-      return <DoctorControlsPanel key={`doctor:${entry?.queue_entry_id ?? "lane"}:${lane.queue_day_revision}:${lane.control_revision}`}
+      return <DoctorControlsPanel key={`doctor:${entry?.queue_entry_id ?? "lane"}`} stale={phase !== "ready"}
         lane={lane} entry={entry} onClose={closePanel}
         onRefresh={() => setGeneration(previous => previous + 1)} />;
     })()}

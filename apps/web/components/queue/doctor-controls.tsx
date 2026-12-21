@@ -2,12 +2,12 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { type ApiEnvelope } from "../../lib/api";
+import { ApiError, type ApiEnvelope } from "../../lib/api";
 import { useGuardedCommand } from "../appointments/guarded-command";
 import { useProtectedSession } from "../clinic-shell";
 import {
-  fetchLane, queueCommand, readControl, readDiscovery, readIssuedConfirmation,
-  readRevoke, type ControlProjection, type Discovery, type IssuedConfirmation,
+  fetchLane, fetchLaneSnapshot, queueCommand, readControl, readDiscovery, readIssuedConfirmation,
+  readRevoke, sameControls, type ControlProjection, type Discovery, type IssuedConfirmation,
   type QueueEntry, type QueueLane, type RevokeProjection,
 } from "./queue-model";
 import styles from "./queue.module.css";
@@ -15,8 +15,8 @@ import { RetryUnknown } from "./lanes";
 
 const PAGE = 10;
 
-export function DoctorControlsPanel({ lane, entry, onClose, onRefresh }: {
-  lane: QueueLane; entry: QueueEntry | null; onClose: () => void; onRefresh: () => void;
+export function DoctorControlsPanel({ lane, entry, stale, onClose, onRefresh }: {
+  lane: QueueLane; entry: QueueEntry | null; stale: boolean; onClose: () => void; onRefresh: () => void;
 }) {
   const t = useTranslations("queue");
   const { request, signal, recovery } = useProtectedSession();
@@ -78,19 +78,34 @@ export function DoctorControlsPanel({ lane, entry, onClose, onRefresh }: {
       .then(fresh => ({ kind: "queue" as const, date: lane.service_date, lane: lane.lane, queueDayRevision: fresh.queue_day_revision }));
   }
 
+  // Both lanes must agree before a lane-level control state is trusted.
+  async function readMatchedLanes(
+    scope: AbortSignal, protectedRequest: ReturnType<typeof useProtectedSession>["request"],
+  ) {
+    const [main, emergency] = await Promise.all([
+      fetchLaneSnapshot(protectedRequest, lane.service_date, "MAIN", scope),
+      fetchLaneSnapshot(protectedRequest, lane.service_date, "EMERGENCY", scope),
+    ]);
+    if (!sameControls(main, emergency)) throw new ApiError(409, "STALE_REVISION");
+    return main;
+  }
+
   function togglePause() {
-    if (recovery.isLocked() || busy) return;
+    if (stale || recovery.isLocked() || busy) return;
     void pauseCommand.send(
       queueCommand("/api/queue/pause", {
         paused: !lane.paused, expected_control_revision: lane.control_revision,
       }),
       {
         validate: readControl,
-        verify: (receipt, scope, protectedRequest) => {
-          if (receipt.control_revision < lane.control_revision) throw new Error("Stale control");
-          return verifyLane(scope, protectedRequest);
+        verify: async (receipt, scope, protectedRequest) => {
+          const main = await readMatchedLanes(scope, protectedRequest);
+          if (main.paused !== receipt.paused || main.control_revision !== receipt.control_revision) {
+            throw new ApiError(409, "STALE_REVISION");
+          }
+          return { kind: "queue", date: lane.service_date, lane: lane.lane, queueDayRevision: main.queue_day_revision };
         },
-        reconcile: async (scope, protectedRequest) => { await fetchLane(protectedRequest, lane.service_date, lane.lane, 0, scope); },
+        reconcile: async (scope, protectedRequest) => { await readMatchedLanes(scope, protectedRequest); },
         onConfirmed: () => onRefresh(),
         onConflict: () => onRefresh(),
         onDefinitiveError: () => onRefresh(),
@@ -98,7 +113,7 @@ export function DoctorControlsPanel({ lane, entry, onClose, onRefresh }: {
   }
 
   function issue() {
-    if (!entry || recovery.isLocked() || busy) return;
+    if (!entry || stale || recovery.isLocked() || busy) return;
     void issueCommand.send(
       queueCommand("/api/queue/admission-confirmations", {
         appointment_id: entry.appointment_id, patient_id: entry.patient_id,
@@ -128,7 +143,7 @@ export function DoctorControlsPanel({ lane, entry, onClose, onRefresh }: {
   }
 
   function revoke() {
-    if (!selectedItem || !discovery || recovery.isLocked() || busy || !revokeReason.trim()) return;
+    if (!selectedItem || !discovery || stale || recovery.isLocked() || busy || !revokeReason.trim()) return;
     void revokeCommand.send(
       queueCommand(`/api/queue/admission-confirmations/${selectedItem.id}/revoke`, {
         expected_control_revision: discovery.control_revision,
@@ -164,10 +179,10 @@ export function DoctorControlsPanel({ lane, entry, onClose, onRefresh }: {
       <div className={styles.control}><dt>{t("capacity")}</dt><dd className={styles.numeric}>{lane.active_in_examination_count} / {lane.examination_capacity}</dd></div>
     </dl>
     <div className={styles.actions}>
-      <button type="button" className="button-secondary" disabled={recovery.locked || busy} onClick={togglePause}>
+      <button type="button" className="button-secondary" disabled={recovery.locked || busy || stale} onClick={togglePause}>
         {lane.paused ? t("resume") : t("pause")}
       </button>
-      {entry && <button type="button" className="button-secondary" disabled={recovery.locked || busy} onClick={issue}>
+      {entry && <button type="button" className="button-secondary" disabled={recovery.locked || busy || stale} onClick={issue}>
         {t("issueApproval")}
       </button>}
     </div>
@@ -206,7 +221,7 @@ export function DoctorControlsPanel({ lane, entry, onClose, onRefresh }: {
       </label>}
       <div className={styles.actions}>
         <button type="button" className="button-primary"
-          disabled={recovery.locked || busy || !selectedItem || !revokeReason.trim()}
+          disabled={recovery.locked || busy || stale || !selectedItem || !revokeReason.trim()}
           onClick={revoke}>{t("revoke")}</button>
       </div>
       {revokeCommand.unknown && <RetryUnknown

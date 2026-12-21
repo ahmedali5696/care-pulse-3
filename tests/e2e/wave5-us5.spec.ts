@@ -437,43 +437,45 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
       .toBeGreaterThan(Number(cursorBefore));
 
     console.log("US5_PHASE pause-resume");
+    // Hold the genuine Refresh responses: no queue control may act on a loading snapshot.
+    let releaseRefresh!: () => void;
+    const refreshGate = new Promise<void>(resolve => { releaseRefresh = resolve; });
+    let heldRequests = 0;
+    await owner.route(/\/api\/queue\?/, async route => {
+      if (heldRequests < 2) { heldRequests += 1; await refreshGate; }
+      await route.continue();
+    });
     await owner.getByRole("button", { name: "Refresh queues" }).click();
+    await expect(owner.getByRole("button", { name: "Queue controls" })).toBeDisabled();
+    releaseRefresh();
+    await expect(owner.getByRole("button", { name: "Queue controls" })).toBeEnabled();
+    await owner.unroute(/\/api\/queue\?/);
+
+    const controlOf = async () => {
+      const lane = await queueOf(owner, today, "MAIN");
+      return { paused: lane.paused, revision: lane.control_revision };
+    };
     await owner.getByRole("button", { name: "Queue controls" }).click();
     doctor = owner.getByRole("region", { name: "Doctor queue controls" });
     await expect(doctor).toBeVisible();
-    const pauseResponses: { status: number; body: string }[] = [];
-    owner.on("response", response => {
-      if (!response.url().includes("/api/queue/pause")) return;
-      const record = { status: response.status(), body: "" };
-      pauseResponses.push(record);
-      void response.text().then(body => { record.body = body.slice(0, 200); }).catch(() => { record.body = "unavailable"; });
-    });
+    const shownRevision = async () => Number((await doctor.locator("dt", { hasText: "Doctor control revision" })
+      .locator("xpath=following-sibling::dd").first().innerText()).trim());
+    expect((await controlOf()).revision).toBe(await shownRevision());
+
     await doctor.getByRole("button", { name: "Pause admission" }).click();
-    try {
-      await expect(doctor.getByRole("button", { name: "Resume admission" })).toBeVisible();
-    } catch (error) {
-      const snapshot = async () => {
-        const mainAfter = await queueOf(owner, today, "MAIN");
-        const emergencyAfter = await queueOf(owner, today, "EMERGENCY");
-        return {
-          main: [mainAfter.paused, mainAfter.control_revision],
-          emergency: [emergencyAfter.paused, emergencyAfter.control_revision],
-          panel: (await doctor.innerText()).slice(0, 300),
-          alerts: await owner.locator("[role=alert]").allInnerTexts(),
-          status: await owner.getByRole("status").allInnerTexts(),
-        };
-      };
-      const first = await snapshot();
-      await owner.waitForTimeout(10000);
-      const second = await snapshot();
-      console.log("US5_PAUSE_FAILURE", JSON.stringify({ responses: pauseResponses, first, second }));
-      throw error;
-    }
+    await expect(doctor.getByRole("button", { name: "Resume admission" })).toBeVisible();
+    const pausedState = await controlOf();
+    expect(pausedState.paused).toBe(true);
+    expect(pausedState.revision).toBe(await shownRevision());
     await reception.getByRole("button", { name: "Refresh queues" }).click();
     await expect(reception.getByText(/Admission is paused by the Doctor/)).toBeVisible();
     await expect(laneRegion(reception, "MAIN").getByRole("button", { name: "Admit" }).first()).toBeDisabled();
+
     await doctor.getByRole("button", { name: "Resume admission" }).click();
     await expect(doctor.getByRole("button", { name: "Pause admission" })).toBeVisible();
+    const resumedState = await controlOf();
+    expect(resumedState.paused).toBe(false);
+    expect(resumedState.revision).toBe(await shownRevision());
     await reception.getByRole("button", { name: "Refresh queues" }).click();
     await expect(laneRegion(reception, "MAIN").getByRole("button", { name: "Admit" }).first()).toBeEnabled();
 

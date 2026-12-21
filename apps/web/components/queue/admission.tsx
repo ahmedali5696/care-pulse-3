@@ -13,8 +13,8 @@ import {
 import styles from "./queue.module.css";
 import { RetryUnknown } from "./lanes";
 
-export function AdmissionPanel({ lane, entry, head, onClose, onAdmitted, onConflict }: {
-  lane: QueueLane; entry: QueueEntry; head: QueueEntry | null;
+export function AdmissionPanel({ lane, entry, head, stale, onClose, onAdmitted, onConflict }: {
+  lane: QueueLane; entry: QueueEntry; head: QueueEntry | null; stale: boolean;
   onClose: () => void; onAdmitted: (receipt: AdmitProjection) => void;
   onConflict: () => void;
 }) {
@@ -35,7 +35,7 @@ export function AdmissionPanel({ lane, entry, head, onClose, onAdmitted, onConfl
 
   useEffect(() => { heading.current?.focus(); }, []);
   useEffect(() => {
-    if (!extra) { setConfirmationPhase("idle"); return; }
+    if (stale || !extra) { setConfirmationPhase("idle"); return; }
     const controller = new AbortController();
     const scope = AbortSignal.any([signal, controller.signal]);
     setConfirmationPhase("loading");
@@ -54,7 +54,7 @@ export function AdmissionPanel({ lane, entry, head, onClose, onAdmitted, onConfl
       }
     })();
     return () => controller.abort();
-  }, [extra, entry.appointment_id, entry.appointment_revision, lane.service_date, lane.lane,
+  }, [extra, stale, entry.appointment_id, entry.appointment_revision, lane.service_date, lane.lane,
     lane.queue_day_revision, lane.control_revision, lane.capacity_policy_version,
     lane.admission_policy_version, request, signal]);
 
@@ -67,7 +67,7 @@ export function AdmissionPanel({ lane, entry, head, onClose, onAdmitted, onConfl
     confirmation.admission_revision === lane.admission_policy_version ? confirmation : null;
 
   function submit() {
-    if (!head || recovery.isLocked() || guarded.pending) return;
+    if (!head || stale || recovery.isLocked() || guarded.pending) return;
     const body = {
       appointment_id: entry.appointment_id,
       patient_id: entry.patient_id,
@@ -140,7 +140,7 @@ export function AdmissionPanel({ lane, entry, head, onClose, onAdmitted, onConfl
       onRetry={() => guarded.unknown && guarded.reconcile(guarded.unknown)} />}
     <div className={styles.actions}>
       <button type="button" className="button-primary"
-        disabled={recovery.locked || guarded.pending || blocked}
+        disabled={recovery.locked || guarded.pending || blocked || stale}
         onClick={submit}>{guarded.pending ? t("admitting") : t("admitSubmit")}</button>
     </div>
   </section>;
