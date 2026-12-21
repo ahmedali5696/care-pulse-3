@@ -379,10 +379,6 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     // B-14 issues an approval only with at least one In Examination and room below capacity.
     await setCapacity(owner, today, 2);
     console.log("US5_PHASE doctor-approval-revoke");
-    owner.on("response", async response => {
-      if (!response.url().includes("/admission-confirmations")) return;
-      console.log("US5_CONFIRMATION_RESPONSE", response.request().method(), response.status(), (await response.text()).slice(0, 300));
-    });
     await owner.goto("/reception");
     await expect(owner.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
     let doctor = await openDoctor(owner, nameOf(bravo), "MAIN");

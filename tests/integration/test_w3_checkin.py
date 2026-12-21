@@ -837,14 +837,12 @@ def test_representative_production_queue_query_plan(booking_clinic):
         }
 
     def observe(label):
-        print(f"W3_PLAN {label} analyze-start", flush=True)
         with clinic.migration.begin() as conn:
             conn.execute(
                 text(
                     "ANALYZE public.queue_days, public.queue_entries, public.appointments, public.patients"
                 )
             )
-        print(f"W3_PLAN {label} analyze-done", flush=True)
         statements = {}
 
         def capture(_conn, _cursor, sql, params, _context, _executemany):
@@ -868,9 +866,7 @@ def test_representative_production_queue_query_plan(booking_clinic):
         ) as (conn, actor):
             event.listen(conn, "before_cursor_execute", capture)
             try:
-                print(f"W3_PLAN {label} projection-start", flush=True)
                 data, _ = dated_queue_projection(conn, actor, query)
-                print(f"W3_PLAN {label} projection-done", flush=True)
             finally:
                 event.remove(conn, "before_cursor_execute", capture)
             assert data["total_waiting"] == len(chosen)
@@ -881,13 +877,12 @@ def test_representative_production_queue_query_plan(booking_clinic):
                 range(6, 16)
             )
             assert statements.keys() == {"day", "count", "page"}
-            plans = {}
-            for name, (sql, params) in statements.items():
-                print(f"W3_PLAN {label} explain-{name}-start", flush=True)
-                plans[name] = conn.exec_driver_sql(
+            plans = {
+                name: conn.exec_driver_sql(
                     "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, params
                 ).scalar_one()[0]["Plan"]
-                print(f"W3_PLAN {label} explain-{name}-done", flush=True)
+                for name, (sql, params) in statements.items()
+            }
         assert plans["day"]["Actual Rows"] == plans["count"]["Actual Rows"] == 1
         assert plans["page"]["Node Type"] == "Limit"
         assert plans["page"]["Actual Rows"] == 10

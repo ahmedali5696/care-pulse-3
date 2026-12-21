@@ -394,7 +394,7 @@ def expected_evidence(lane: str) -> dict:
 
 def verify_browser_diagnostic(report: Path, name: str) -> None:
     """Require the existing mandatory browser case without constructing Full evidence."""
-    _require(name in {"wave5-us2", "wave5-us4", "wave5-us5"})
+    _require(name in {"wave5-us2", "wave5-us4"})
     _require(report.name == f"{name}.xml")
     _require_inventory(report.parent, {f"{name}.xml": name})
     if (

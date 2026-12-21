@@ -135,7 +135,7 @@ images = re.findall(r'^\s*(?:FROM|image:)\s+(\S+)', Path('compose.yaml').read_te
 require(images == ['postgres:17.11-bookworm@sha256:858bb5e98eed02eb8cafbcdc007f9a65d1b613972028944a8ec2133ccaf80d27','axllent/mailpit:v1.31.6@sha256:23fe39e81bde596a918000b3135c0f85dc8bb4c9ea6be274b051143f3e300387','clamav/clamav:1.5.4-debian13-slim@sha256:d7ede3cefeaf3b8a72ebcdee849d13f504bbca3f3b3cfade5bc7b6ee06a4f62c'], 'compose.yaml approved image references')
 # Fingerprint whole files so added commands cannot evade line-prefix checks.
 approved_bootstrap_files = {
-    '.github/workflows/foundation.yml': 'e147ee8ec9ce4ba11fcb9787a7e4832825ae4d981f317a1ad833e571b7e568fc',
+    '.github/workflows/foundation.yml': '60a3b4174eeed532e53efefc3617fadeb5ab2f28ce204bd7721c50f9ad3c2457',
     '.github/workflows/fast-feedback.yml': 'f1b2a9e798fc7e0d5477a61c852e6ee295d00d4bd685cb7f8f52ca802ba972e6',
     'compose.yaml': '3e2ec9c60cb7cb57d54f6364d870b6d8b19911a78727c79fe36aa838dd66c79c',
     'compose.compat.yaml': 'b5db3597e5b57d9cde63858cd66960950a37eca35b546619ee7e5fc962d8ddf2',
@@ -368,7 +368,7 @@ print('PASS approved signed Owner, Receptionist and recovery routes')
                 if (-not (Test-Path -LiteralPath $suite -PathType Leaf)) { throw "Missing required B-03 verification: $suite" }
             }
             if ($Check -eq 'browser-diagnostic' -and
-                ($env:CP_BROWSER_DIAGNOSTIC -cnotin @('wave5-us2', 'wave5-us4', 'wave5-us5') -or
+                ($env:CP_BROWSER_DIAGNOSTIC -cnotin @('wave5-us2', 'wave5-us4') -or
                 -not (Test-Path -LiteralPath "tests/e2e/$($env:CP_BROWSER_DIAGNOSTIC).spec.ts" -PathType Leaf))) {
                 throw 'Missing or invalid required Wave 5 browser verification'
             }
@@ -503,7 +503,7 @@ elif [[ "$foundation_lane" != standard ]]; then
 fi
 if [ "$1" = browser-diagnostic ]; then
   if [[ "${CP_FOUNDATION_MODE:-}" != browser-diagnostic || "${CP_FOUNDATION_LANE:-}" != standard ||
-        ! "${CP_BROWSER_DIAGNOSTIC:-}" =~ ^wave5-us[245]$ || "${CP_POSTGRES_DIAGNOSTIC:-full}" != full ||
+        ! "${CP_BROWSER_DIAGNOSTIC:-}" =~ ^wave5-us[24]$ || "${CP_POSTGRES_DIAGNOSTIC:-full}" != full ||
         -n "${CP_COMPAT_DIAGNOSTIC:-}" || -n "${CP_FOUNDATION_RECEIPT_PATH:-}" ||
         "${CP_B04_SPIKE:-false}" != false || "${CP_T133_MODE:-false}" != false || -n "${CP_T133_SHA:-}" ||
         "${CP_NATIVE_EVIDENCE_TRANSFER:-false}" != false || -n "${CP_NATIVE_EVIDENCE_PUBLIC_KEY:-}" ||
@@ -1240,20 +1240,6 @@ if [ "$foundation_db_lane" = true ] || { [ "$foundation_lane" = standard ] && [ 
   else
     w3_suites='w3_receipt_boundary w3_checkin w3_checkin_races w3_queue_scope w3_intake w3_intake_races w3_admission_controls w3_admission_confirmations w3_admission w3_admission_races w3_queue_policy w3_placement_races w3_visits w3_visit_races w3_cancel_replace w3_cancel_replace_races w3_reschedule w3_reschedule_races w3_bulk w3_bulk_races w3_reconciliation w3_day_review w3_cutoff_races w3_migration w3_operation_boundaries w3_boundary_security'
   fi
-  watchdog() {
-    while :; do
-      printf 'WATCH %s disk_root_mb=%s disk_docker_mb=%s mem_available_mb=%s swap_free_mb=%s\n' \
-        "$(date -u +%H:%M:%S)" \
-        "$(df -Pm / | awk 'NR==2{print $4}')" \
-        "$(df -Pm /var/lib/docker 2>/dev/null | awk 'NR==2{print $4}')" \
-        "$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)" \
-        "$(awk '/SwapFree/{print int($2/1024)}' /proc/meminfo)"
-      docker stats --no-stream --format 'WATCH stats {{.Name}} cpu={{.CPUPerc}} mem={{.MemUsage}}' 2>/dev/null || true
-      sleep 15
-    done
-  }
-  watchdog &
-  watchdog_pid=$!
   for suite in $w3_suites; do
     worker_fixture_args=()
     if [ "$suite" = w3_boundary_security ]; then
@@ -1263,7 +1249,6 @@ if [ "$foundation_db_lane" = true ] || { [ "$foundation_lane" = standard ] && [ 
       w3_cutoff_races) worker_fixture_args=(-v "$CP_WORKER_DB_PASSWORD_SOURCE_FILE:/run/secrets/worker_db_password:ro") ;;
       w3_migration) worker_fixture_args=(-v "$CP_DB_PASSWORD_FILE:/run/secrets/postgres_password:ro") ;;
     esac
-    set +e
     docker compose --profile test run --rm --no-deps "${identity_fixture_args[@]}" \
       -e CP_CI_PROJECT="$CP_CI_PROJECT" -e CP_COMPOSE_CONFIG_PATH=/tmp/foundation-compose.json \
       -v "$private/foundation-results:/tmp/foundation-results:rw" \
@@ -1273,26 +1258,11 @@ if [ "$foundation_db_lane" = true ] || { [ "$foundation_lane" = standard ] && [ 
       -v "$CP_MIGRATION_SECRET_FILE:/run/secrets/migration_password:ro" \
       -v "$CP_OPERATOR_SECRET_FILE:/run/secrets/operator_password:ro" \
       "${worker_fixture_args[@]}" \
-      test python -u -m pytest -v -s -ra --tb=short -p no:cacheprovider "--junitxml=/tmp/foundation-results/$suite.xml" "tests/integration/test_$suite.py" | tee "$private/$suite.log"
-    suite_status=("${PIPESTATUS[@]}")
-    set -e
-    if [ "${suite_status[0]}" -ne 0 ] || [ "${suite_status[1]}" -ne 0 ]; then
-      echo "FAIL Wave 3 suite terminated: $suite (compose=${suite_status[0]} tee=${suite_status[1]})"
-      docker compose ps -a || true
-      docker compose logs --no-color --tail=80 test 2>&1 || true
-      docker events --since 40m --until "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --filter type=container --filter event=die --filter event=oom \
-        --format '{{.Time}} {{.Actor.Attributes.name}} {{.Action}} exit={{.Actor.Attributes.exitCode}} oom={{.Actor.Attributes.oomKilled}}' || true
-      df -h / /var/lib/docker 2>/dev/null || df -h / || true
-      free -m || true
-      dmesg 2>/dev/null | tail -40 || true
-      kill "$watchdog_pid" 2>/dev/null || true
-      exit 1
-    fi
+      test python -m pytest -q -s -ra --tb=short -p no:cacheprovider "--junitxml=/tmp/foundation-results/$suite.xml" "tests/integration/test_$suite.py" | tee "$private/$suite.log"
     if grep -Eq '[0-9]+ skipped|no tests ran' "$private/$suite.log"; then
       echo "FAIL mandatory Wave 3 evidence skipped: $suite"; exit 1
     fi
   done
-  kill "$watchdog_pid" 2>/dev/null || true
 fi
 if [ "$foundation_db_lane" = true ] || { [ "$foundation_lane" = standard ] && [ "${CP_B04_SPIKE:-false}" = false ] && [ "${CP_T133_MODE:-false}" = false ] && [ -z "${CP_T133_SHA:-}" ]; }; then
   if [ "$foundation_db_lane" = true ]; then
@@ -1775,7 +1745,7 @@ awaits = {'owner-context', 'reception-context', 'owner-page', 'reception-page', 
 phase = stage = state = location = 'unavailable'
 category = 'runner-or-unclassified'
 story = sys.argv[2]
-if story not in {'us2', 'us4', 'us5'}:
+if story not in {'us2', 'us4'}:
     raise SystemExit('FAIL invalid browser diagnostic story')
 filename = f'wave5-{story}.spec.ts'
 with Path(sys.argv[1]).open(encoding='utf-8', errors='replace') as log:
@@ -1801,10 +1771,6 @@ if story == 'us4':
     from ops.foundation_acceptance import us4_capture_failure_marker
     with Path(sys.argv[1]).open(encoding='utf-8', errors='replace') as log:
         print(us4_capture_failure_marker(log) or 'US4 capture failure detail unavailable')
-elif story == 'us5':
-    print(f'US5 failure: category={category} location={location}')
-    tail = Path(sys.argv[1]).read_text(encoding='utf-8', errors='replace').splitlines()[-60:]
-    print('\n'.join(re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', line).rstrip() for line in tail))
 else:
     print(f'US2 failure: category={category} location={location}')
 PY
