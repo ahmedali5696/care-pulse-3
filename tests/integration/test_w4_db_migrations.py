@@ -765,7 +765,10 @@ def _assert_u05_catalog(connection):
         WHERE p.oid='public.f01_b14_revocable()'::regprocedure
         ORDER BY r.rolname
     """)
-    ).all() == [("carepulse_api", "EXECUTE", False)]
+    ).all() == [
+        ("carepulse_api", "EXECUTE", False),
+        ("carepulse_migration", "EXECUTE", False),
+    ]
     assert connection.scalars(
         text("""
         SELECT r.rolname FROM pg_roles r
