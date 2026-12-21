@@ -1,0 +1,372 @@
+import { execFileSync } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+const origin = "http://127.0.0.1:3000";
+const repository = resolve(__dirname, "../..");
+const ownerEmail = "wave5-us5-owner@example.invalid";
+const receptionEmail = "wave5-us5-receptionist@example.invalid";
+const reason = "Synthetic U-05 acceptance";
+const none = { discount_type: "NONE", discount_value: "0.00", discount_reason: null };
+
+type Envelope<T> = { data: T; revision: number };
+type Session = { id: string; organization_id: string; role: string; operational_manager: boolean; revision: number; session_marker: string };
+type Patient = { id: string; name_parts: string[] };
+type Quote = { base_egp: string; net_egp: string; price_revision: number; classification?: string };
+type Slots = { booking_mode: string; open_eligible: boolean; candidates: unknown[]; schedule_revision: number; capacity_revision?: number };
+type Appointment = { id: string; patient_id: string; service_date: string; status: string; classification: string; lane: string; number: number; revision: number };
+type QueueEntry = {
+  queue_entry_id: string; appointment_id: string; patient_id: string; patient_name: string;
+  classification: string; booking_number: number; position: number; routine_rank: number | null;
+  appointment_revision: number; queue_entry_revision: number;
+};
+type Queue = {
+  service_date: string; lane: string; queue_day_revision: number; routine_cursor: number;
+  control_revision: number; capacity_policy_version: number; admission_policy_version: number;
+  paused: boolean; admission_mode: string; examination_capacity: number;
+  active_in_examination_count: number; total_waiting: number; entries: QueueEntry[];
+};
+
+function disposableProject() {
+  const project = process.env.CP_CI_PROJECT ?? "";
+  if (process.env.CI !== "true" || !/^carepulse-ci-[0-9]+-[0-9]+$/.test(project) ||
+      process.env.COMPOSE_PROJECT_NAME !== project) throw new Error("U-05 requires disposable Compose CI");
+  return project;
+}
+
+function compose(profile: "test" | "sender", args: string[]) {
+  try {
+    return execFileSync("docker", ["compose", "-p", disposableProject(), "--profile", profile, "run", "--rm", "--no-deps", "-T", ...args], {
+      cwd: repository, encoding: "utf8", timeout: 30_000, maxBuffer: 64 * 1024, stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  } catch { throw new Error("Disposable U-05 fixture process failed"); }
+}
+
+function privateFixture(args: string[]) {
+  const migration = process.env.CP_MIGRATION_SECRET_FILE;
+  const config = process.env.CP_WAVE5_COMPOSE_CONFIG_PATH;
+  if (!migration || !config) throw new Error("Missing private U-05 fixture inputs");
+  return compose("test", ["-e", "CI=true", "-e", "CP_CI_PROJECT=" + disposableProject(),
+    "-e", "COMPOSE_PROJECT_NAME=" + disposableProject(), "-e", "CP_COMPOSE_CONFIG_PATH=/tmp/foundation-compose.json",
+    "-v", migration + ":/run/secrets/migration_password:ro", "-v", config + ":/tmp/foundation-compose.json:ro",
+    "test", "python", "tests/e2e/wave5-us1-fixture.py", ...args]);
+}
+
+async function request<T>(page: Page, path: string, method: "GET" | "POST" | "PATCH" = "GET", body?: object, expected = 200): Promise<Envelope<T>> {
+  const reply = await page.evaluate(async ({ path, method, body, key }) => {
+    const headers: Record<string, string> = { "X-Requested-With": "XMLHttpRequest" };
+    const route = new URL(path, location.origin).pathname;
+    if (route === "/api/queue" || route.startsWith("/api/queue/") ||
+        (route === "/api/patients" && ["GET", "POST"].includes(method)) ||
+        (/^\/api\/patients\/[^/]+$/.test(route) && ["GET", "PATCH"].includes(method)) ||
+        (/^\/api\/patients\/[^/]+\/(archive|unarchive)$/.test(route) && method === "POST") ||
+        (route === "/api/appointments" && ["GET", "POST"].includes(method)) ||
+        (method === "GET" && (/^\/api\/(appointments|visits)\/[^/]+$/.test(route) || ["/api/settings/pricing", "/api/slots"].includes(route)))) {
+      const session = await fetch("/api/session", { cache: "no-store" });
+      if (session.status !== 200) throw new Error("Synthetic session discovery failed");
+      const marker = (await session.json()).data.session_marker;
+      if (typeof marker !== "string" || !/^[0-9a-f]{64}$/.test(marker)) throw new Error("Invalid session projection");
+      headers["X-CarePulse-Expected-Session"] = marker;
+    }
+    if (body) headers["Content-Type"] = "application/json";
+    if (method !== "GET") headers["Idempotency-Key"] = key;
+    const response = await fetch(path, { method, headers, credentials: "same-origin", cache: "no-store",
+      ...(body ? { body: JSON.stringify(body) } : {}) });
+    return { status: response.status, payload: await response.json() };
+  }, { path, method, body, key: randomUUID() });
+  expect(reply.status).toBe(expected);
+  return reply.payload as Envelope<T>;
+}
+
+async function activate(page: Page, link: string, email: string, password: string) {
+  try {
+    const url = new URL(link);
+    if (url.origin !== origin || url.pathname !== "/auth/invite-accept" || url.search || !url.hash) throw new Error();
+    const params = new URLSearchParams(url.hash.slice(1));
+    const intent = { organization_id: params.get("organization_id"), invitation_id: params.get("proof_reference"),
+      proof: params.get("proof"), name: "Synthetic U-05 staff", password };
+    if (!intent.organization_id || !intent.invitation_id || !intent.proof) throw new Error();
+    if (privateFixture(["clear-source"]) !== "SOURCE_RESET") throw new Error();
+    await page.goto("/auth/login");
+    await request(page, "/api/auth/invite-accept", "POST", intent);
+    await request(page, "/api/auth/login", "POST", { email, password });
+    await page.goto("/reception");
+    await expect(page.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
+  } catch { throw new Error("Synthetic U-05 activation/login failed"); }
+}
+
+async function inviteReceptionist(owner: Page, reception: Page, organization: string, password: string) {
+  const { data: staff } = await request<{ id: string; revision: number; security_revision: number }>(
+    owner, "/api/staff/receptionists", "POST", { email: receptionEmail, name: "Synthetic U-05 Receptionist", reason }, 201);
+  await request(owner, "/api/staff/receptionists/" + staff.id + "/invite", "POST", {
+    reason, expected_revision: staff.revision, expected_security_revision: staff.security_revision,
+  });
+  if (!/^[0-9a-f-]{36}$/i.test(organization) ||
+      compose("sender", ["sender", "--organization-id", organization]) !== "SENT") throw new Error("Synthetic U-05 invitation unavailable");
+  const link = compose("test", ["test", "python", "tests/e2e/extract_mailpit_invitation.py", "--recipient", receptionEmail, "--kind", "invite"]);
+  await activate(reception, link, receptionEmail, password);
+  const actor = (await request<Session>(reception, "/api/session")).data;
+  expect(actor).toMatchObject({ organization_id: organization, role: "RECEPTIONIST", operational_manager: false });
+}
+
+async function pricing(page: Page, standard: string, initialize = false) {
+  const current = await request<{ price_revision: number }>(page, "/api/settings/pricing");
+  const full = await request<{ followup_last_day_inclusive: number; followup_revision: number }>(page, "/api/settings/pricing");
+  return request(page, "/api/settings/pricing", "PATCH", {
+    standard_new_exam_egp: standard, expected_price_revision: current.revision, reason,
+    ...(initialize ? { preferential_followup_egp: "40.00" } : {}),
+    ...(initialize && full.data.followup_last_day_inclusive !== 7 ?
+      { followup_last_day_inclusive: 7, expected_followup_revision: full.data.followup_revision } : {}),
+  });
+}
+
+async function scheduleOpen(owner: Page) {
+  const current = await request(owner, "/api/settings/schedule");
+  const weekdays = [1, 2, 3, 4, 5, 6, 7];
+  const config = {
+    booking_mode: "OPEN", duration_minutes: null, holiday_booking_enabled: false, allow_overlap: false,
+    no_show_cutoff: { enabled: false, local_time: null }, working_weekdays: weekdays,
+    weekly_work_periods: weekdays.map(weekday => ({ weekday, starts_at: "00:00", ends_at: "23:59" })),
+    weekly_breaks: [], weekly_manual_slots: [], open_override_dates: [], override_work_periods: [],
+    manual_slots_by_date: {}, holidays: ["2035-01-01"],
+  };
+  const { data: preview } = await request<{ preview_id: string; revisions: { schedule: number; capacity: number | null } }>(
+    owner, "/api/settings/schedule/preview", "POST", {
+      expected_schedule_revision: current.revision, reason, config, overlap_capacity_confirmation: null,
+    });
+  await request(owner, "/api/settings/schedule/activate", "POST", {
+    preview_id: preview.preview_id, expected_schedule_revision: preview.revisions.schedule,
+    expected_capacity_revision: preview.revisions.capacity, reason,
+  });
+}
+
+async function patient(owner: Page, suffix: string) {
+  return (await request<Patient>(owner, "/api/patients", "POST", {
+    name_parts: ["Synthetic", "US5", suffix], phone_raw: "01012345678", date_of_birth: "1990-01-01",
+  }, 201)).data;
+}
+
+const nameOf = (record: Patient) => record.name_parts.join(" ");
+
+function cairoToday() {
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Cairo", calendar: "gregory",
+    numberingSystem: "latn", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+  const part = (type: string) => parts.find(entry => entry.type === type)?.value;
+  return [part("year"), part("month"), part("day")].join("-");
+}
+
+async function apiBook(page: Page, record: Patient, date: string) {
+  const slots = (await request<Slots>(page, "/api/slots?service_date=" + date)).data;
+  const quote = (await request<{ price_quote: Quote }>(page,
+    "/api/settings/pricing?service_type=NEW_EXAMINATION&discount_type=NONE&discount_value=0.00")).data.price_quote;
+  return (await request<Appointment>(page, "/api/appointments", "POST", {
+    patient_id: record.id, service_date: date, requested_service_type: "NEW_EXAMINATION", discount: none,
+    expected_base_egp: quote.base_egp, expected_net_egp: quote.net_egp, expected_price_revision: quote.price_revision,
+    expected_schedule_revision: slots.schedule_revision,
+    ...(slots.capacity_revision !== undefined ? { expected_capacity_revision: slots.capacity_revision } : {}),
+  }, 201)).data;
+}
+
+async function queueOf(page: Page, date: string, lane: "MAIN" | "EMERGENCY") {
+  return (await request<Queue>(page, `/api/queue?date=${date}&lane=${lane}&limit=100&offset=0`)).data;
+}
+
+async function checkIn(page: Page, appointment: Appointment, lane: "MAIN" | "EMERGENCY") {
+  const queue = await queueOf(page, appointment.service_date, lane);
+  return (await request<{ appointment_id: string; queue_entry_id: string }>(
+    page, `/api/appointments/${appointment.id}/check-in`, "POST", {
+      physical_presence_confirmed: true, expected_appointment_revision: 0,
+      expected_queue_day_revision: queue.queue_day_revision,
+    })).data;
+}
+
+async function emergency(page: Page, record: Patient) {
+  const priceRevision = (await request<{ price_revision: number }>(page, "/api/settings/pricing")).data.price_revision;
+  return (await request<Appointment>(page, "/api/intake/emergency", "POST", {
+    patient_id: record.id, physical_presence_confirmed: true, discount: none,
+    expected_base_egp: "100.00", expected_net_egp: "100.00", expected_price_revision: priceRevision,
+  }, 201)).data;
+}
+
+async function urgent(page: Page, record: Patient) {
+  const quote = (await request<{ price_quote: Quote }>(page,
+    "/api/settings/pricing?classification=URGENT&service_type=NEW_EXAMINATION&discount_type=NONE&discount_value=0.00")).data.price_quote;
+  const slots = (await request<Slots>(page, "/api/slots?service_date=" + cairoToday())).data;
+  return (await request<Appointment>(page, "/api/intake/urgent", "POST", {
+    patient_id: record.id, discount: none,
+    expected_base_egp: quote.base_egp, expected_net_egp: quote.net_egp, expected_price_revision: quote.price_revision,
+    expected_schedule_revision: slots.schedule_revision,
+    ...(slots.capacity_revision !== undefined ? { expected_capacity_revision: slots.capacity_revision } : {}),
+    physical_presence_confirmed: true,
+  }, 201)).data;
+}
+
+function laneRegion(page: Page, lane: "MAIN" | "EMERGENCY") {
+  return page.getByRole("region", { name: lane === "MAIN" ? "MAIN lane" : "Emergency lane" });
+}
+
+async function openAdmission(page: Page, name: string, lane: "MAIN" | "EMERGENCY") {
+  const row = laneRegion(page, lane).getByRole("listitem").filter({ hasText: name });
+  await expect(row).toHaveCount(1);
+  await row.getByRole("button", { name: "Admit" }).click();
+  const panel = page.getByRole("region", { name: "Admit patient" });
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
+async function openDoctor(page: Page, name: string, lane: "MAIN" | "EMERGENCY") {
+  const row = laneRegion(page, lane).getByRole("listitem").filter({ hasText: name });
+  await row.getByRole("button", { name: "Doctor controls" }).click();
+  const panel = page.getByRole("region", { name: "Doctor queue controls" });
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
+async function confirmAdmission(page: Page, panel: Locator) {
+  const [response] = await Promise.all([
+    page.waitForResponse(reply => reply.url().includes("/api/queue/admit") && reply.request().method() === "POST"),
+    panel.getByRole("button", { name: "Confirm admission" }).click(),
+  ]);
+  expect(response.status()).toBe(200);
+  return (await response.json() as Envelope<{ visit_id: string }>).data;
+}
+
+async function cursorOf(page: Page) {
+  return (await page.locator("dt", { hasText: "Routine missed-turn cursor" })
+    .locator("xpath=following-sibling::dd").first().textContent())?.trim();
+}
+
+test("reception lanes, placement, admission and Doctor controls stay server authoritative", async ({ browser }) => {
+  test.setTimeout(420_000);
+  disposableProject();
+  const file = process.env.CP_WAVE5_US5_INVITE_LINK_FILE;
+  if (!file) throw new Error("Missing private U-05 Owner invitation");
+  const password = "Synthetic!" + randomBytes(24).toString("base64url");
+  const ownerContext = await browser.newContext({ baseURL: origin, locale: "en-US" });
+  const receptionContext = await browser.newContext({ baseURL: origin, locale: "en-US" });
+  try {
+    const owner = await ownerContext.newPage();
+    const reception = await receptionContext.newPage();
+    await activate(owner, readFileSync(file, "utf8").trim(), ownerEmail, password);
+    const session = (await request<Session>(owner, "/api/session")).data;
+    expect(session.role).toBe("DOCTOR_OWNER");
+    await inviteReceptionist(owner, reception, session.organization_id, password);
+
+    console.log("US5_PHASE fixture-setup");
+    await pricing(owner, "100.00", true);
+    await scheduleOpen(owner);
+    const today = cairoToday();
+    const alpha = await patient(owner, "Alpha");
+    const bravo = await patient(owner, "Bravo");
+    const charlie = await patient(owner, "Charlie");
+    const delta = await patient(owner, "Delta");
+    const echo = await patient(owner, "Echo");
+    const foxtrot = await patient(owner, "Foxtrot");
+    const alphaBooked = await apiBook(owner, alpha, today);
+    await checkIn(owner, alphaBooked, "MAIN");
+    const bravoBooked = await apiBook(owner, bravo, today);
+    await checkIn(owner, bravoBooked, "MAIN");
+    const urgentAppointment = await urgent(owner, charlie);
+    const firstEmergency = await emergency(owner, delta);
+    const secondEmergency = await emergency(owner, echo);
+
+    console.log("US5_PHASE independent-lanes");
+    await reception.goto("/reception");
+    await expect(reception.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
+    const mainRows = laneRegion(reception, "MAIN").getByRole("listitem");
+    await expect(mainRows).toHaveCount(3);
+    await expect(mainRows.nth(0)).toContainText(nameOf(charlie));
+    await expect(mainRows.nth(1)).toContainText(nameOf(alpha));
+    await expect(mainRows.nth(2)).toContainText(nameOf(bravo));
+    await expect(mainRows.nth(0)).toContainText("Position 1");
+    await expect(mainRows.nth(0)).toContainText("Booking #");
+    const emergencyRows = laneRegion(reception, "EMERGENCY").getByRole("listitem");
+    await expect(emergencyRows).toHaveCount(2);
+    await expect(emergencyRows.nth(0)).toContainText(nameOf(delta));
+    await expect(emergencyRows.nth(1)).toContainText(nameOf(echo));
+    expect(firstEmergency.lane).toBe("EMERGENCY");
+    expect(secondEmergency.lane).toBe("EMERGENCY");
+
+    console.log("US5_PHASE placement");
+    const cursorBefore = await cursorOf(reception);
+    await reception.getByRole("button", { name: "Manual Routine placement" }).click();
+    let placement = reception.getByRole("region", { name: "Manual Routine placement" });
+    await expect(placement).toBeVisible();
+    await placement.getByRole("button", { name: `Move ${nameOf(bravo)} up` }).click();
+    await placement.getByLabel("Reason").fill("Synthetic U-05 Routine placement");
+    await placement.getByRole("button", { name: "Save placement" }).click();
+    await expect(reception.getByText("The change was confirmed and the queue was refreshed.", { exact: true })).toBeVisible();
+    await expect(placement).toHaveCount(0);
+    const placed = await queueOf(reception, today, "MAIN");
+    expect(placed.entries.filter(entry => entry.classification === "ROUTINE").map(entry => entry.appointment_id))
+      .toEqual([bravoBooked.id, alphaBooked.id]);
+    expect(await cursorOf(reception)).toBe(cursorBefore);
+    expect((await queueOf(reception, today, "EMERGENCY")).entries.map(entry => entry.appointment_id))
+      .toEqual([firstEmergency.id, secondEmergency.id]);
+
+    console.log("US5_PHASE stale-placement");
+    await reception.getByRole("button", { name: "Manual Routine placement" }).click();
+    placement = reception.getByRole("region", { name: "Manual Routine placement" });
+    await expect(placement).toBeVisible();
+    const foxtrotBooked = await apiBook(owner, foxtrot, today);
+    await checkIn(owner, foxtrotBooked, "MAIN");
+    await placement.getByRole("button", { name: `Move ${nameOf(alpha)} up` }).click();
+    await placement.getByLabel("Reason").fill("Synthetic U-05 stale placement");
+    await placement.getByRole("button", { name: "Save placement" }).click();
+    await expect(reception.getByText("The queue changed. The current facts were refreshed; review them before trying again.", { exact: true })).toBeVisible();
+    const afterStale = await queueOf(reception, today, "MAIN");
+    expect(afterStale.entries.filter(entry => entry.classification === "ROUTINE").map(entry => entry.appointment_id))
+      .toEqual([bravoBooked.id, alphaBooked.id, foxtrotBooked.id]);
+
+    console.log("US5_PHASE admission-and-visit");
+    let admission = await openAdmission(reception, nameOf(charlie), "MAIN");
+    let admitted = await confirmAdmission(reception, admission);
+    const receipt = reception.getByRole("region", { name: "Admission confirmed" });
+    await expect(receipt).toBeVisible();
+    await expect(receipt.getByText(/Visit status/)).toBeVisible();
+    await expect(laneRegion(reception, "MAIN").getByRole("listitem").filter({ hasText: nameOf(charlie) })).toHaveCount(0);
+    expect(await cursorOf(reception)).toBe(cursorBefore);
+    const urgentDetail = (await request<Appointment>(owner, "/api/appointments/" + urgentAppointment.id)).data;
+    expect(urgentDetail.status).toBe("In Examination");
+    await request(owner, "/api/visits/" + admitted.visit_id);
+
+    console.log("US5_PHASE doctor-approval-revoke");
+    await owner.goto("/reception");
+    await expect(owner.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
+    let doctor = await openDoctor(owner, nameOf(bravo), "MAIN");
+    await doctor.getByRole("button", { name: "Issue additional-case approval" }).click();
+    await expect(doctor.getByRole("radio").first()).toBeVisible();
+    await doctor.getByRole("radio").first().check();
+    await doctor.getByLabel("Revocation reason").fill("Synthetic U-05 unused approval");
+    await doctor.getByRole("button", { name: "Revoke selected approval" }).click();
+    await expect(doctor.getByText("No unused approvals were issued by you for this case.", { exact: true })).toBeVisible();
+    await doctor.getByRole("button", { name: "Issue additional-case approval" }).click();
+    await expect(doctor.getByRole("radio").first()).toBeVisible();
+    await doctor.getByRole("button", { name: "Close" }).click();
+
+    console.log("US5_PHASE extra-case-admission");
+    admission = await openAdmission(reception, nameOf(bravo), "MAIN");
+    await expect(admission.getByText("Usable Doctor approval")).toBeVisible();
+    await confirmAdmission(reception, admission);
+    await expect(receipt).toBeVisible();
+    const cursorAfterRoutine = await cursorOf(reception);
+    expect(Number(cursorAfterRoutine)).toBeGreaterThan(Number(cursorBefore));
+
+    console.log("US5_PHASE pause-resume");
+    await owner.getByRole("button", { name: "Refresh queues" }).click();
+    doctor = await openDoctor(owner, nameOf(alpha), "MAIN");
+    await doctor.getByRole("button", { name: "Pause admission" }).click();
+    await reception.getByRole("button", { name: "Refresh queues" }).click();
+    await expect(reception.getByText(/Admission is paused by the Doctor/)).toBeVisible();
+    await expect(laneRegion(reception, "MAIN").getByRole("button", { name: "Admit" }).first()).toBeDisabled();
+    doctor = await openDoctor(owner, nameOf(alpha), "MAIN");
+    await doctor.getByRole("button", { name: "Resume admission" }).click();
+    await reception.getByRole("button", { name: "Refresh queues" }).click();
+    await expect(laneRegion(reception, "MAIN").getByRole("button", { name: "Admit" }).first()).toBeEnabled();
+  } finally {
+    await ownerContext.close();
+    await receptionContext.close();
+  }
+});

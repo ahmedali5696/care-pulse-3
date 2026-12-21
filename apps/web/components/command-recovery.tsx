@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { ApiError, bindProtectedRequest, type ApiEnvelope, type RecoveryCommand, type Session } from "../lib/api";
+import { formatCairoDate } from "../lib/format";
 import { validateReceipt, verifyFrozenSnapshot, type BookingBody, type BookingReceipt } from "./appointments/booking-model";
 import type { DetachedGuardedRecovery, GuardedEvidence } from "./appointments/guarded-recovery";
 import { ServiceSnapshot } from "./appointments/service-price";
@@ -179,6 +180,14 @@ function Evidence({ evidence }: { evidence: RecoveryEvidence }) {
   const fields = useTranslations("patientForm");
   const patientDetail = useTranslations("patientDetail");
   const history = useTranslations("patientHistory");
+  const queue = useTranslations("queue");
+  const locale = useLocale();
+  if (evidence.kind === "queue") return <dl>
+    <div><dt>{queue("recoveryDate")}</dt><dd>{formatCairoDate(evidence.date, locale)}</dd></div>
+    <div><dt>{queue("recoveryLane")}</dt><dd>{queue(evidence.lane === "MAIN" ? "mainLane" : "emergencyLane")}</dd></div>
+    <div><dt>{queue("recoveryRevision")}</dt><dd>{evidence.queueDayRevision}</dd></div>
+    {evidence.visitId && <div><dt>{queue("recoveryVisit")}</dt><dd><bdi dir="ltr">{evidence.visitId}</bdi></dd></div>}
+  </dl>;
   if (evidence.kind === "booking") return <ServiceSnapshot receipt={evidence.receipt} />;
   if (evidence.kind === "appointment") return <dl>
     <div><dt>{history("appointmentId")}</dt><dd><bdi dir="ltr">{evidence.detail.id}</bdi></dd></div>

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
-import { LayoutGrid, CalendarCheck, CalendarDays, ClipboardCheck, LogOut, ArrowRight, Users } from "lucide-react";
+import { LayoutGrid, CalendarCheck, CalendarDays, ClipboardCheck, ListOrdered, LogOut, ArrowRight, Users } from "lucide-react";
 import { apiRequest, ApiError, bindProtectedRequest, getSession, sameAuthority, SESSION_LOST, SESSION_UNAVAILABLE, type Session } from "../lib/api";
 import { RecoveryNotice, useCommandRecovery, type RecoveryControl } from "./command-recovery";
 import { LocaleSwitcher } from "./locale-switcher";
@@ -181,7 +181,7 @@ function ClinicNavigation({ pathname, permitExit }: { pathname: string; permitEx
   const t = useTranslations("shell");
   return <nav className={styles.nav} aria-label={t("navigation")}>
     <div className={styles.navLabel}>{t("workspace")}</div>
-    {([{ href: "/", key: "workspace", Icon: LayoutGrid }, { href: "/patients", key: "patients", Icon: Users }, { href: "/appointments", key: "appointments", Icon: CalendarDays }, { href: "/intake", key: "intake", Icon: ClipboardCheck }, { href: "/reconciliation", key: "reconciliation", Icon: CalendarCheck }] as const).map(({ href, key, Icon }) => (
+    {([{ href: "/", key: "workspace", Icon: LayoutGrid }, { href: "/patients", key: "patients", Icon: Users }, { href: "/appointments", key: "appointments", Icon: CalendarDays }, { href: "/intake", key: "intake", Icon: ClipboardCheck }, { href: "/reception", key: "reception", Icon: ListOrdered }, { href: "/reconciliation", key: "reconciliation", Icon: CalendarCheck }] as const).map(({ href, key, Icon }) => (
       <Link key={href} href={href} prefetch={false} onNavigate={event => { if (!permitExit()) event.preventDefault(); }} className={`${styles.navLink} ${pathname === href || (href !== "/" && pathname.startsWith(href + "/")) ? styles.active : ""}`} aria-current={pathname === href || (href !== "/" && pathname.startsWith(href + "/")) ? "page" : undefined}>
         <Icon size={20} aria-hidden="true" /><span>{t(key)}</span>
       </Link>
@@ -230,7 +230,7 @@ export function ClinicShell({ initialSession, children }: { initialSession: Sess
     if (new URL(anchor.href).origin === window.location.origin && !permitExit()) event.preventDefault();
   }
   const role = t(roleKey(session));
-  const location = t(pathname === "/reconciliation" ? "reconciliation" : pathname === "/intake" ? "intake" : pathname === "/appointments" ? "appointments" : pathname === "/patients" || pathname.startsWith("/patients/") ? "patients" : "workspace");
+  const location = t(pathname === "/reconciliation" ? "reconciliation" : pathname === "/reception" ? "reception" : pathname === "/intake" ? "intake" : pathname === "/appointments" ? "appointments" : pathname === "/patients" || pathname.startsWith("/patients/") ? "patients" : "workspace");
   const cleared = phase === "lost" || phase === "signingOut" || phase === "logoutFailed" || !sameAuthority(session, initialSession);
   return <>
     {!cleared && <div ref={shell} className={styles.shell} hidden={phase !== "ready"} onClickCapture={guardLink}>

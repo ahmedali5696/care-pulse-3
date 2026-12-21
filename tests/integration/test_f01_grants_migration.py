@@ -381,7 +381,7 @@ def test_f01_populated_0040_cutover_preserves_history_and_rolls_back_each_correc
             "0084_b27_worker_integrations",
             "0085_b27_cleanup_recovery",
             "0086_b27_preflight_discovery",
-            "0087_f7_collection_names",
+            "0088_u05_confirmation_discovery",
         ]
         assert any(row["disposition"] == "ACTIVE" for row in retained["queue_entries"])
         for revision in revisions:
@@ -544,7 +544,7 @@ def test_f01_populated_0040_cutover_preserves_history_and_rolls_back_each_correc
                     "0084_b27_worker_integrations",
                     "0085_b27_cleanup_recovery",
                     "0086_b27_preflight_discovery",
-                    "0087_f7_collection_names",
+                    "0088_u05_confirmation_discovery",
                 ):
                     assert b25_constraints <= current_constraints
                 else:

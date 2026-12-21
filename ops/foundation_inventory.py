@@ -23,6 +23,7 @@ REPORT_COUNTS = {
         "w3_admission_confirmations": 8,
         "w3_admission": 19,
         "w3_admission_races": 20,
+        "w3_discovery_authorization": 2,
         "w3_queue_policy": 11,
         "w3_placement_races": 4,
         "w4_db_security": 2,
@@ -105,6 +106,7 @@ REPORT_COUNTS = {
         "wave5-us2": 1,
         "wave5-us3": 1,
         "wave5-us4": 1,
+        "wave5-us5": 1,
         "web-adapter": 6,
         "sender-mail-down": 1,
     },
@@ -133,6 +135,7 @@ EXPECTED_IDENTITY_DIGESTS = {
     "w3_intake_races": "9d703696fa9cfba8c819012adaa707beb320dc5d83f4f9f40ac48374c31f23d4",
     "w3_admission_controls": "abe4eec7001932965ff19997cfdbe5a961cee8d7e38433d3d101146ee4c49a16",
     "w3_admission_confirmations": "8e553e52d606c59a21a08a1c38967ce736496d440cc80cf975cafa6ff3220285",
+    "w3_discovery_authorization": "8b439da5621478a793e9345eaf92ce7ca133a21da7da955fc3b2987b8e48faa3",
     "w3_admission": "17eab73e26716f671fdc13597ddf0eb92427307f1f7fb24e9e8254bf4acb9604",
     "w3_admission_races": "09ef4bfb2e5ab3dfced0431da6ca23a3f6ee85808a20dd895ee746d107af8c73",
     "w3_queue_policy": "fcbc287905c6452d4274d070005936d4c0aa25ef710159e98651ea38d6b89cc8",
@@ -224,6 +227,7 @@ EXPECTED_IDENTITY_DIGESTS = {
     "wave5-us2": "928f53d34671d8b760fe524e3323bc1027b9f88c31611e58ac31165d588e313c",
     "wave5-us3": "d9e8459db25b021fc2219de5cba17470904ed5eb87dcf55c3c4c407b491e4d3c",
     "wave5-us4": "2a92deac6e4d26a4233d08eb72b46e96b5fc2d7b86f7b3434894f8654ec393db",
+    "wave5-us5": "f38f73b493fe98eefb27928fe0ef4d4c8e400a833204e8590d8443ecaab0ffa1",
 }
 
 

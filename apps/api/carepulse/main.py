@@ -181,6 +181,10 @@ app.add_middleware(
             "GET",
             "/v1/queue/admission-confirmations/usable",
         ): "QUEUE_CONFIRMATION_USABLE",
+        (
+            "GET",
+            "/v1/queue/admission-confirmations/revocable",
+        ): "QUEUE_CONFIRMATION_DISCOVERY",
     },
     route_patterns=(
         *NOTIFICATION_ROUTE_PATTERNS,

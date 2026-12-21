@@ -214,6 +214,7 @@ expected_paths = {
     '/v1/settings/admission', '/v1/queue/capacity', '/v1/queue/pause', '/v1/queue/admit',
     '/v1/settings/queue', '/v1/queue/placement',
     '/v1/queue/admission-confirmations', '/v1/queue/admission-confirmations/usable',
+    '/v1/queue/admission-confirmations/revocable',
     '/v1/queue/admission-confirmations/{confirmation_id}/revoke',
     '/v1/intake/routine', '/v1/intake/emergency', '/v1/intake/urgent',
     '/v1/visits/{visit_id}', '/v1/visits/{visit_id}/extend-followup',
@@ -279,6 +280,7 @@ assert boundary.kwargs['routes'] == {
     ('POST', '/v1/queue/placement'): 'QUEUE_PLACEMENT',
     ('POST', '/v1/queue/admission-confirmations'): 'QUEUE_CONFIRMATION_ISSUE',
     ('GET', '/v1/queue/admission-confirmations/usable'): 'QUEUE_CONFIRMATION_USABLE',
+    ('GET', '/v1/queue/admission-confirmations/revocable'): 'QUEUE_CONFIRMATION_DISCOVERY',
     ('POST', '/v1/intake/routine'): 'INTAKE_ROUTINE',
     ('POST', '/v1/intake/emergency'): 'INTAKE_EMERGENCY',
     ('POST', '/v1/intake/urgent'): 'INTAKE_URGENT',
@@ -375,7 +377,7 @@ print('PASS approved signed Owner, Receptionist and recovery routes')
                 throw 'Missing required U-02 source-isolation fixture'
             }
             if ($env:CP_FOUNDATION_LANE -eq 'ordinary-stack') {
-                foreach ($suite in @('tests/e2e/wave5-us1.spec.ts', 'tests/e2e/wave5-us1-fixture.py', 'tests/e2e/wave5-us2.spec.ts', 'tests/e2e/wave5-us3.spec.ts', 'tests/e2e/wave5-us4.spec.ts')) {
+                foreach ($suite in @('tests/e2e/wave5-us1.spec.ts', 'tests/e2e/wave5-us1-fixture.py', 'tests/e2e/wave5-us2.spec.ts', 'tests/e2e/wave5-us3.spec.ts', 'tests/e2e/wave5-us4.spec.ts', 'tests/e2e/wave5-us5.spec.ts')) {
                     if (-not (Test-Path -LiteralPath $suite -PathType Leaf)) { throw "Missing required Wave 5 verification: $suite" }
                 }
             }
@@ -712,7 +714,7 @@ cleanup() {
         ordinary-stack) export CP_FOUNDATION_COVERAGE=current-head-stack ;;
         historical) export CP_FOUNDATION_COVERAGE=immutable-0040-selected-nodes-on-isolated-postgres ;;
       esac
-      export CP_FOUNDATION_CANDIDATE_SCHEMA=0087_f7_collection_names
+      export CP_FOUNDATION_CANDIDATE_SCHEMA=0088_u05_confirmation_discovery
       export CP_FOUNDATION_HISTORICAL_SHA=6cf2973c07f6e0ef2d8040d1eb3c235fd1598df7
       export CP_FOUNDATION_HISTORICAL_SCHEMA=0040_t173_numeric_money
       export CP_FOUNDATION_VERIFIED_TESTS="$foundation_tests" CP_FOUNDATION_LANE="$foundation_lane"
@@ -1191,7 +1193,7 @@ browser_setup_phase=migration-identity
 upgrade_head
 seed_identity_policy
 if [ "$foundation_full" = true ] || [ "$foundation_browser" = true ]; then
-  if ! test "$(docker compose exec -T db psql --no-psqlrc -At -U carepulse_bootstrap -d carepulse -c 'SELECT version_num FROM public.alembic_version')" = 0087_f7_collection_names; then
+  if ! test "$(docker compose exec -T db psql --no-psqlrc -At -U carepulse_bootstrap -d carepulse -c 'SELECT version_num FROM public.alembic_version')" = 0088_u05_confirmation_discovery; then
     echo 'FAIL ordinary current schema verification'; exit 1
   fi
   echo 'PASS ordinary current schema verification'
@@ -1407,7 +1409,8 @@ if grep -Eq '[0-9]+ skipped|no tests ran' "$private/b05-backend.log"; then
 fi
 fi
 run_wave5_browser() {
-  local suite=wave5-us4 story=us4 unit=04
+  local suite="${1:-wave5-us4}" story="${2:-us4}" unit="${3:-04}"
+  local prior_us4="${wave5_us4_clinic_id:-}"
   if [ "$foundation_browser" = true ]; then
     suite="$browser_suite"
     story="$browser_story"
@@ -1452,7 +1455,7 @@ PY
   selected_clinic_id="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["organization_id"])' "$private/$suite-clinic.json")"
   [[ "$selected_clinic_id" =~ ^[a-f0-9-]{36}$ ]]
   if [ "$foundation_browser" = false ]; then
-  [[ "$selected_clinic_id" =~ ^[a-f0-9-]{36}$ && "$selected_clinic_id" != "$clinic_id" && "$selected_clinic_id" != "$wave5_clinic_id" && "$selected_clinic_id" != "$wave5_us2_clinic_id" && "$selected_clinic_id" != "$wave5_us3_clinic_id" ]]
+  [[ "$selected_clinic_id" =~ ^[a-f0-9-]{36}$ && "$selected_clinic_id" != "$clinic_id" && "$selected_clinic_id" != "$wave5_clinic_id" && "$selected_clinic_id" != "$wave5_us2_clinic_id" && "$selected_clinic_id" != "$wave5_us3_clinic_id" && ( -z "$prior_us4" || "$selected_clinic_id" != "$prior_us4" ) ]]
   fi
   browser_setup_phase=invitation-delivery
   if [ "$(docker compose --profile sender run --rm --no-deps -T sender --organization-id "$selected_clinic_id")" != SENT ]; then
@@ -1475,10 +1478,10 @@ PY
     fi
     return 0
   fi
-  CP_WAVE5_US4_INVITE_LINK_FILE="$private/wave5-us4-invite-link" CP_WAVE5_COMPOSE_CONFIG_PATH="$private/compose.json" \
-    PLAYWRIGHT_JUNIT_OUTPUT_FILE="$private/foundation-results/wave5-us4.xml" \
-    pnpm --filter @carepulse/web test:wave5-us4 --reporter=line,junit
-  echo 'PASS visible U-04 intake, replacement and individual changes'
+  env "CP_WAVE5_${story^^}_INVITE_LINK_FILE=$private/$suite-invite-link" CP_WAVE5_COMPOSE_CONFIG_PATH="$private/compose.json" \
+    PLAYWRIGHT_JUNIT_OUTPUT_FILE="$private/foundation-results/$suite.xml" \
+    pnpm --filter @carepulse/web "test:$suite" --reporter=line,junit
+  echo "PASS visible U-$unit dated queue, placement and admission"
 }
 browser_setup_phase=stack-startup
 docker compose up -d --no-build db api worker web
@@ -2338,6 +2341,9 @@ if [ "$foundation_lane" = ordinary-stack ]; then
     pnpm --filter @carepulse/web test:wave5-us3 --reporter=line,junit
   echo 'PASS visible U-03 calendar, server slots and booking price evidence'
   run_wave5_browser
+  wave5_us4_clinic_id="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["organization_id"])' "$private/wave5-us4-clinic.json")"
+  [[ "$wave5_us4_clinic_id" =~ ^[a-f0-9-]{36}$ ]]
+  run_wave5_browser wave5-us5 us5 05
 fi
 docker compose logs --no-color api > "$private/auth-logs"
 if grep -Fq '__foundation_bff_must_not_forward__' "$private/auth-logs"; then

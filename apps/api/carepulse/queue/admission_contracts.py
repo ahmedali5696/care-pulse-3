@@ -1,5 +1,6 @@
 """Strict B-14 admission policy and case-confirmation inputs."""
 
+import re
 from datetime import date as DateValue
 from typing import Annotated, Literal
 from uuid import UUID
@@ -58,6 +59,20 @@ class UsableConfirmationQuery(BaseModel):
         ):
             raise ValueError("Canonical service date required")
         return DateValue.fromisoformat(value)
+
+
+class RevocableConfirmationQuery(UsableConfirmationQuery):
+    limit: Annotated[int, Field(ge=1, le=100)] = 50
+    offset: Annotated[int, Field(ge=0, le=2147483647)] = 0
+
+    @field_validator("limit", "offset", mode="before")
+    @classmethod
+    def canonical_decimal(cls, value: object) -> object:
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+        if not isinstance(value, str) or not re.fullmatch(r"0|[1-9][0-9]*", value):
+            raise ValueError("Canonical decimal required")
+        return int(value)
 
 
 class IssueConfirmationCommand(UsableConfirmationQuery):

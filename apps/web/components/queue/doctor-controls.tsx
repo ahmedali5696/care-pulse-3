@@ -1,0 +1,194 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useTranslations } from "next-intl";
+import { type ApiEnvelope } from "../../lib/api";
+import { useGuardedCommand } from "../appointments/guarded-command";
+import { useProtectedSession } from "../clinic-shell";
+import {
+  fetchLane, queueCommand, readControl, readDiscovery, readIssuedConfirmation,
+  readRevoke, type ControlProjection, type Discovery, type IssuedConfirmation,
+  type QueueEntry, type QueueLane, type RevokeProjection,
+} from "./queue-model";
+import styles from "./queue.module.css";
+
+const PAGE = 10;
+
+export function DoctorControlsPanel({ lane, entry, onClose, onRefresh }: {
+  lane: QueueLane; entry: QueueEntry; onClose: () => void; onRefresh: () => void;
+}) {
+  const t = useTranslations("queue");
+  const { request, signal, recovery } = useProtectedSession();
+  const pauseCommand = useGuardedCommand<ControlProjection>();
+  const issueCommand = useGuardedCommand<IssuedConfirmation>();
+  const revokeCommand = useGuardedCommand<RevokeProjection>();
+  const [discovery, setDiscovery] = useState<Discovery | null>(null);
+  const [discoveryPhase, setDiscoveryPhase] = useState<"loading" | "ready" | "error">("loading");
+  const [offset, setOffset] = useState(0);
+  const [discoveryGeneration, setDiscoveryGeneration] = useState(0);
+  const [revokeReason, setRevokeReason] = useState("");
+  const [selected, setSelected] = useState<string | null>(null);
+  const [issued, setIssued] = useState<IssuedConfirmation | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const busy = pauseCommand.pending || issueCommand.pending || revokeCommand.pending;
+
+  useEffect(() => { heading.current?.focus(); }, []);
+
+  const loadDiscovery = useCallback(async (scope: AbortSignal, pageOffset: number) => {
+    setDiscoveryPhase("loading");
+    const query = new URLSearchParams({
+      appointment_id: entry.appointment_id, date: lane.service_date, lane: lane.lane,
+      limit: String(PAGE), offset: String(pageOffset),
+    });
+    try {
+      const { data } = await request<ApiEnvelope<unknown>>(
+        `/api/queue/admission-confirmations/revocable?${query}`, { signal: scope });
+      scope.throwIfAborted();
+      setDiscovery(readDiscovery(data, entry.appointment_id, lane.service_date, lane.lane));
+      setDiscoveryPhase("ready");
+    } catch {
+      if (!scope.aborted) { setDiscovery(null); setDiscoveryPhase("error"); }
+    }
+  }, [entry.appointment_id, lane.service_date, lane.lane, request]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const scope = AbortSignal.any([signal, controller.signal]);
+    void loadDiscovery(scope, offset);
+    return () => controller.abort();
+  }, [offset, discoveryGeneration, loadDiscovery, signal]);
+
+  function verifyLane(scope: AbortSignal, protectedRequest: ReturnType<typeof useProtectedSession>["request"]) {
+    return fetchLane(protectedRequest, lane.service_date, lane.lane, 0, scope)
+      .then(fresh => ({ kind: "queue" as const, date: lane.service_date, lane: lane.lane, queueDayRevision: fresh.queue_day_revision }));
+  }
+
+  function togglePause() {
+    if (recovery.isLocked() || busy) return;
+    void pauseCommand.send(
+      queueCommand("/api/queue/pause", {
+        paused: !lane.paused, expected_control_revision: lane.control_revision,
+      }),
+      {
+        validate: readControl,
+        verify: (receipt, scope, protectedRequest) => {
+          if (receipt.control_revision < lane.control_revision) throw new Error("Stale control");
+          return verifyLane(scope, protectedRequest);
+        },
+        reconcile: async (scope, protectedRequest) => { await fetchLane(protectedRequest, lane.service_date, lane.lane, 0, scope); },
+        onConfirmed: () => onRefresh(),
+        onConflict: () => onRefresh(),
+        onDefinitiveError: () => onRefresh(),
+      });
+  }
+
+  function issue() {
+    if (recovery.isLocked() || busy) return;
+    void issueCommand.send(
+      queueCommand("/api/queue/admission-confirmations", {
+        appointment_id: entry.appointment_id, patient_id: entry.patient_id,
+        date: lane.service_date, lane: lane.lane,
+        expected_appointment_revision: entry.appointment_revision,
+        expected_queue_day_revision: lane.queue_day_revision,
+        expected_control_revision: lane.control_revision,
+        expected_capacity_revision: lane.capacity_policy_version,
+        expected_admission_revision: lane.admission_policy_version,
+      }),
+      {
+        validate: readIssuedConfirmation,
+        verify: (receipt, scope, protectedRequest) => {
+          if (receipt.expires_at === "") throw new Error("Invalid approval");
+          return verifyLane(scope, protectedRequest);
+        },
+        reconcile: async (scope, protectedRequest) => { await fetchLane(protectedRequest, lane.service_date, lane.lane, 0, scope); },
+        onConfirmed: receipt => {
+          setIssued(receipt); setOffset(0);
+          setDiscoveryGeneration(previous => previous + 1);
+          onRefresh();
+        },
+        onConflict: () => onRefresh(),
+        onDefinitiveError: () => onRefresh(),
+      });
+  }
+
+  function revoke() {
+    if (!selected || !discovery || recovery.isLocked() || busy || !revokeReason.trim()) return;
+    void revokeCommand.send(
+      queueCommand(`/api/queue/admission-confirmations/${selected}/revoke`, {
+        expected_control_revision: discovery.control_revision,
+        revoke_reason: revokeReason.trim(),
+      }),
+      {
+        validate: readRevoke,
+        verify: (receipt, scope, protectedRequest) => {
+          if (receipt.control_revision < discovery.control_revision) throw new Error("Stale control");
+          return verifyLane(scope, protectedRequest);
+        },
+        reconcile: async (scope, protectedRequest) => { await fetchLane(protectedRequest, lane.service_date, lane.lane, 0, scope); },
+        onConfirmed: () => {
+          setRevokeReason(""); setSelected(null);
+          setDiscoveryGeneration(previous => previous + 1);
+          onRefresh();
+        },
+        onConflict: () => onRefresh(),
+        onDefinitiveError: () => setDiscoveryPhase("error"),
+      });
+  }
+
+  return <section className={styles.panel} aria-labelledby="doctor-controls-title">
+    <div className={styles.panelHeading}>
+      <h2 id="doctor-controls-title" ref={heading} tabIndex={-1}>{t("doctorTitle")}</h2>
+      <button type="button" className="button-secondary" disabled={recovery.locked} onClick={onClose}>{t("close")}</button>
+    </div>
+    <dl className={styles.controls}>
+      <div className={styles.control}><dt>{t("patient")}</dt><dd dir="auto">{entry.patient_name}</dd></div>
+      <div className={styles.control}><dt>{t("admissionState")}</dt><dd>{lane.paused ? t("paused") : t("open")}</dd></div>
+      <div className={styles.control}><dt>{t("controlRevision")}</dt><dd className={styles.numeric}>{lane.control_revision}</dd></div>
+      <div className={styles.control}><dt>{t("capacity")}</dt><dd className={styles.numeric}>{lane.active_in_examination_count} / {lane.examination_capacity}</dd></div>
+    </dl>
+    <div className={styles.actions}>
+      <button type="button" className="button-secondary" disabled={recovery.locked || busy} onClick={togglePause}>
+        {lane.paused ? t("resume") : t("pause")}
+      </button>
+      <button type="button" className="button-secondary" disabled={recovery.locked || busy} onClick={issue}>
+        {t("issueApproval")}
+      </button>
+    </div>
+    {issued && <p role="status" className={styles.status}>{t("approvalIssued")} <bdi dir="ltr" className={styles.numeric}>{issued.id}</bdi> · {t("approvalExpires")} <bdi dir="ltr">{issued.expires_at}</bdi></p>}
+    <div className={styles.section}>
+      <h3>{t("revokeTitle")}</h3>
+      {discoveryPhase === "loading" && <p role="status">{t("loading")}</p>}
+      {discoveryPhase === "error" && <p role="alert" className={styles.error}>{t("errorRefresh")}</p>}
+      {discoveryPhase === "ready" && discovery && (discovery.items.length === 0
+        ? <p className={styles.muted}>{t("noRevocable")}</p>
+        : <ul className={styles.confirmationList}>
+          {discovery.items.map(item => <li key={item.id} className={styles.confirmation}>
+            <span><input type="radio" name="revocable" checked={selected === item.id}
+              disabled={recovery.locked || busy}
+              onChange={() => setSelected(item.id)} /> <bdi dir="ltr" className={styles.numeric}>{item.id}</bdi></span>
+            <span>{t("approvalExpires")} <bdi dir="ltr">{item.expires_at}</bdi></span>
+          </li>)}
+        </ul>)}
+      {discovery && <div className={styles.pager}>
+        <button type="button" className="button-secondary"
+          disabled={recovery.locked || discoveryPhase === "loading" || offset === 0}
+          onClick={() => setOffset(Math.max(0, offset - PAGE))}>{t("previous")}</button>
+        <span>{offset + (discovery.items.length ? 1 : 0)}–{offset + discovery.items.length} / {discovery.total}</span>
+        <button type="button" className="button-secondary"
+          disabled={recovery.locked || discoveryPhase === "loading" || offset + PAGE >= discovery.total}
+          onClick={() => setOffset(offset + PAGE)}>{t("next")}</button>
+      </div>}
+      {selected && <label className={styles.field}><span>{t("revokeReason")}</span>
+        <input required maxLength={512} value={revokeReason} disabled={recovery.locked || busy}
+          onChange={event => { if (!recovery.isLocked()) setRevokeReason(event.target.value); }} />
+      </label>}
+      <div className={styles.actions}>
+        <button type="button" className="button-primary"
+          disabled={recovery.locked || busy || !selected || !revokeReason.trim()}
+          onClick={revoke}>{t("revoke")}</button>
+      </div>
+    </div>
+    {(pauseCommand.unknown || issueCommand.unknown || revokeCommand.unknown) &&
+      <p role="alert" className={styles.error}>{t("unknownOutcome")}</p>}
+  </section>;
+}

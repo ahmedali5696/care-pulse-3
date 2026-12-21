@@ -4,7 +4,11 @@ import type { AppointmentDetail, BookingReceipt } from "./booking-model";
 type ProtectedRequest = ReturnType<typeof bindProtectedRequest>;
 export type GuardedEvidence =
   | { kind: "booking"; receipt: BookingReceipt }
-  | { kind: "appointment"; detail: AppointmentDetail };
+  | { kind: "appointment"; detail: AppointmentDetail }
+  | {
+      kind: "queue"; date: string; lane: "MAIN" | "EMERGENCY";
+      queueDayRevision: number; visitId?: string;
+    };
 export type GuardedReadback<T> = {
   validate: (data: T) => T;
   verify: (receipt: T, signal: AbortSignal, request: ProtectedRequest) => Promise<GuardedEvidence>;

@@ -4,6 +4,7 @@ The narrow database functions rederive the typed command from its verified
 proof, take ordered locks and commit all domain and evidence writes together.
 """
 
+from datetime import date as DateValue, datetime
 from typing import Any
 from urllib.parse import parse_qsl
 from uuid import UUID
@@ -24,6 +25,7 @@ from carepulse.queue.admission_contracts import (
     CapacityCommand,
     IssueConfirmationCommand,
     PauseCommand,
+    RevocableConfirmationQuery,
     RevokeConfirmationCommand,
     UsableConfirmationQuery,
 )
@@ -48,6 +50,17 @@ _CONTROL_FIELDS = {"capacity", "paused", "capacity_revision", "control_revision"
 _ISSUE_FIELDS = {"id", "state", "issued_at", "expires_at"} | _BOUND_REVISIONS
 _REVOKE_FIELDS = {"id", "state", "revoked_at", "control_revision"}
 _USABLE_FIELDS = {"id", "expires_at"} | _BOUND_REVISIONS
+_DISCOVERY_ITEM_FIELDS = {"id", "issued_at", "expires_at"}
+_DISCOVERY_FIELDS = {
+    "appointment_id",
+    "date",
+    "lane",
+    "control_revision",
+    "limit",
+    "offset",
+    "total",
+    "items",
+}
 _PROJECTION_CONTRACTS = {
     "ADMISSION_SETTINGS_READ": (_MODE_FIELDS, "admission_revision"),
     "ADMISSION_MODE_UPDATE": (_MODE_FIELDS, "admission_revision"),
@@ -238,6 +251,84 @@ def recover_control(
     if envelope is None:
         raise ContractError(409, "IDEMPOTENCY_CONFLICT")
     return _projection(envelope, identity.purpose)
+
+
+def _discovery_projection(envelope: dict | None) -> Projection:
+    if not isinstance(envelope, dict):
+        raise ContractError(503)
+    projection, revision = envelope.get("projection"), envelope.get("revision")
+    if (
+        not isinstance(projection, dict)
+        or projection.keys() != _DISCOVERY_FIELDS
+        or type(revision) is not int
+        or revision < 0
+    ):
+        raise ContractError(503)
+    try:
+        if (
+            UUID(projection["appointment_id"]) is None
+            or DateValue.fromisoformat(projection["date"]).isoformat()
+            != projection["date"]
+            or projection["lane"] not in ("MAIN", "EMERGENCY")
+            or type(projection["control_revision"]) is not int
+            or projection["control_revision"] < 0
+            or type(projection["limit"]) is not int
+            or not 1 <= projection["limit"] <= 100
+            or type(projection["offset"]) is not int
+            or not 0 <= projection["offset"] <= 2147483647
+            or type(projection["total"]) is not int
+            or projection["total"] < 0
+            or not isinstance(projection["items"], list)
+            or len(projection["items"]) > projection["limit"]
+        ):
+            raise ValueError
+        for item in projection["items"]:
+            if (
+                not isinstance(item, dict)
+                or item.keys() != _DISCOVERY_ITEM_FIELDS
+                or UUID(item["id"]) is None
+                or datetime.fromisoformat(item["issued_at"]).utcoffset() is None
+                or datetime.fromisoformat(item["expires_at"]).utcoffset() is None
+            ):
+                raise ValueError
+    except (KeyError, TypeError, ValueError, OverflowError):
+        raise ContractError(503) from None
+    return projection, revision
+
+
+def _matches_discovery_query(
+    identity: CanonicalEnvelope, query: RevocableConfirmationQuery
+) -> bool:
+    pairs = parse_qsl(identity.query, keep_blank_values=True)
+    if len({name for name, _ in pairs}) != len(pairs):
+        return False
+    values = dict(pairs)
+    if set(values) - {"appointment_id", "date", "lane", "limit", "offset"}:
+        return False
+    try:
+        return (
+            UUID(values["appointment_id"]) == query.appointment_id
+            and values["date"] == query.date.isoformat()
+            and values["lane"] == query.lane
+            and int(values.get("limit", "50")) == query.limit
+            and int(values.get("offset", "0")) == query.offset
+        )
+    except (KeyError, ValueError):
+        return False
+
+
+def get_revocable_confirmation(
+    connection: Connection,
+    actor: AuthorizedStaff,
+    query: RevocableConfirmationQuery,
+) -> Projection:
+    identity = _signed_identity("QUEUE_CONFIRMATION_DISCOVERY")
+    if actor.role != "DOCTOR_OWNER" or not _matches_discovery_query(identity, query):
+        raise ContractError(404)
+    envelope = _call(connection, "SELECT public.f01_b14_revocable()")
+    if envelope is None:
+        raise ContractError(404)
+    return _discovery_projection(envelope)
 
 
 def get_usable_confirmation(

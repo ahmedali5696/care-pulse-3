@@ -17,6 +17,7 @@ function queuePurpose(segments: string[], method: string): string | null {
   if (segments[0] !== "admission-confirmations") return null;
   if (segments.length === 1 && method === "POST") return "QUEUE_CONFIRMATION_ISSUE";
   if (segments.length === 2 && segments[1] === "usable" && method === "GET") return "QUEUE_CONFIRMATION_USABLE";
+  if (segments.length === 2 && segments[1] === "revocable" && method === "GET") return "QUEUE_CONFIRMATION_DISCOVERY";
   if (segments.length === 3 && UUID.test(segments[1]) && segments[2] === "revoke" && method === "POST") return "QUEUE_CONFIRMATION_REVOKE";
   return null;
 }
@@ -27,6 +28,7 @@ async function delegate(request: Request, context: RouteContext): Promise<Respon
   if (!purpose) return failure(403);
   return forwardPrivate(request, {
     path: ["/v1/queue", ...segments].join("/"), purpose, method: request.method,
+    requiresSessionMarker: true,
   });
 }
 

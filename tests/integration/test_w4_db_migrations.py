@@ -22,7 +22,7 @@ from test_w3_visits import visit_request
 from test_w4_file_migration import _bootstrap_roles
 from test_w4_file_migration import role_engine as role_engine  # noqa: PLC0414
 
-HEAD = "0087_f7_collection_names"
+HEAD = "0088_u05_confirmation_discovery"
 PREFLIGHT_HEAD = "0086_b27_preflight_discovery"
 F7_SIGNATURE = "f01_appointment_collection_patient_names(uuid[])"
 METRICS_HEAD = "0083_b26_metrics"

@@ -1,0 +1,216 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useLocale, useTranslations } from "next-intl";
+import { ApiError, type ApiEnvelope } from "../../../lib/api";
+import { formatCairoInstant } from "../../../lib/format";
+import { cairoToday } from "../../../components/appointments/calendar";
+import { useProtectedSession } from "../../../components/clinic-shell";
+import { AdmissionPanel } from "../../../components/queue/admission";
+import { DoctorControlsPanel } from "../../../components/queue/doctor-controls";
+import { ControlsSummary, LaneSection, RoutineTurnNote } from "../../../components/queue/lanes";
+import { PlacementPanel } from "../../../components/queue/placement";
+import {
+  laneHead, lanePath, readLane, readVisit, sameControls,
+  type AdmitProjection, type QueueEntry, type QueueLane, type VisitSummary,
+} from "../../../components/queue/queue-model";
+import styles from "../../../components/queue/queue.module.css";
+
+type Lanes = { MAIN: QueueLane | null; EMERGENCY: QueueLane | null };
+type Selected = { lane: QueueLane; entry: QueueEntry };
+type Announcement = { role: "status" | "alert"; key: string };
+
+export default function ReceptionPage() {
+  const t = useTranslations("queue");
+  const locale = useLocale();
+  const { request, signal, recovery, session, ready } = useProtectedSession();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  const [date, setDate] = useState("");
+  const [lanes, setLanes] = useState<Lanes>({ MAIN: null, EMERGENCY: null });
+  const [phase, setPhase] = useState<"idle" | "loading" | "ready" | "error" | "denied">("idle");
+  const [generation, setGeneration] = useState(0);
+  const [selected, setSelected] = useState<Selected | null>(null);
+  const [doctorTarget, setDoctorTarget] = useState<Selected | null>(null);
+  const [placing, setPlacing] = useState(false);
+  const [admitted, setAdmitted] = useState<AdmitProjection | null>(null);
+  const [visit, setVisit] = useState<VisitSummary | null>(null);
+  const [visitPhase, setVisitPhase] = useState<"idle" | "loading" | "ready" | "unavailable">("idle");
+  const [announcement, setAnnouncement] = useState<Announcement | null>(null);
+  const owner = session.role === "DOCTOR_OWNER";
+
+  useEffect(() => { setDate(cairoToday()); }, []);
+
+  const load = useCallback(async (day: string, scope: AbortSignal) => {
+    setPhase("loading");
+    try {
+      const [mainReply, emergencyReply] = await Promise.all([
+        request<ApiEnvelope<unknown>>(lanePath(day, "MAIN"), { signal: scope }),
+        request<ApiEnvelope<unknown>>(lanePath(day, "EMERGENCY"), { signal: scope }),
+      ]);
+      scope.throwIfAborted();
+      const main = readLane(mainReply.data, day, "MAIN");
+      const emergency = readLane(emergencyReply.data, day, "EMERGENCY");
+      if (!sameControls(main, emergency)) throw new ApiError(409, "STALE_REVISION");
+      setLanes({ MAIN: main, EMERGENCY: emergency });
+      setPhase("ready");
+    } catch (error) {
+      if (scope.aborted) return;
+      setPhase(error instanceof ApiError && [401, 403, 404].includes(error.status) ? "denied" : "error");
+    }
+  }, [request]);
+
+  useEffect(() => {
+    if (!date || !ready) return;
+    const controller = new AbortController();
+    const scope = AbortSignal.any([signal, controller.signal]);
+    void load(date, scope);
+    return () => controller.abort();
+  }, [date, ready, generation, signal, load]);
+
+  useEffect(() => {
+    if (!admitted) return;
+    const controller = new AbortController();
+    const scope = AbortSignal.any([signal, controller.signal]);
+    setVisit(null);
+    setVisitPhase("loading");
+    (async () => {
+      try {
+        const { data } = await request<ApiEnvelope<unknown>>(`/api/visits/${admitted.visit_id}`, { signal: scope });
+        scope.throwIfAborted();
+        setVisit(readVisit(data, admitted.visit_id));
+        setVisitPhase("ready");
+      } catch {
+        if (!scope.aborted) setVisitPhase("unavailable");
+      }
+    })();
+    return () => controller.abort();
+  }, [admitted, request, signal]);
+
+  function refresh(result?: "confirmed" | "conflict") {
+    setSelected(null);
+    setDoctorTarget(null);
+    setPlacing(false);
+    setGeneration(previous => previous + 1);
+    setAnnouncement(result
+      ? { role: result === "confirmed" ? "status" : "alert", key: result === "confirmed" ? "changeSaved" : "conflict" }
+      : null);
+  }
+
+  function restoreFocus() {
+    requestAnimationFrame(() => {
+      if (recovery.isLocked()) return;
+      const target = opener.current;
+      if (target?.isConnected) target.focus();
+      else heading.current?.focus();
+    });
+  }
+
+  function closePanel() {
+    if (recovery.isLocked()) return;
+    setSelected(null); setDoctorTarget(null); setPlacing(false);
+    restoreFocus();
+  }
+
+  function openFrom(entry: QueueEntry, lane: QueueLane, button: HTMLElement, panel: "admit" | "doctor") {
+    if (recovery.isLocked()) return;
+    opener.current = button;
+    if (panel === "admit") { setSelected({ lane, entry }); setDoctorTarget(null); }
+    else { setDoctorTarget({ lane, entry }); setSelected(null); }
+    setPlacing(false);
+  }
+
+  function openPlacement(button: HTMLElement) {
+    if (recovery.isLocked() || !lanes.MAIN) return;
+    opener.current = button;
+    setSelected(null); setDoctorTarget(null); setPlacing(true);
+  }
+
+  function showAdmitted(receipt: AdmitProjection) {
+    setSelected(null); setDoctorTarget(null);
+    setAdmitted(receipt);
+    setAnnouncement({ role: "status", key: "admitted" });
+    setGeneration(previous => previous + 1);
+  }
+
+  function changeDate(value: string) {
+    if (recovery.isLocked()) return;
+    setDate(value); setSelected(null); setDoctorTarget(null); setPlacing(false);
+    setAdmitted(null); setVisit(null); setVisitPhase("idle"); setAnnouncement(null);
+  }
+
+  const main = lanes.MAIN;
+  const mode = main?.admission_mode;
+  const canAdmit = !!main && !main.paused &&
+    (mode === "BOTH" || mode === "DOCTOR" && owner || mode === "RECEPTIONIST" && !owner);
+
+  return <div className={styles.page}>
+    <header className={styles.heading}>
+      <div>
+        <h1 ref={heading} tabIndex={-1}>{t("title")}</h1>
+        <p className={styles.intro}>{t("intro")}</p>
+      </div>
+    </header>
+    <div className={styles.toolbar}>
+      <label className={styles.field}><span>{t("date")}</span>
+        <input type="date" required value={date} disabled={recovery.locked}
+          onChange={event => changeDate(event.target.value)} />
+      </label>
+      <button type="button" className="button-secondary" disabled={recovery.locked || !date || phase === "loading"}
+        onClick={() => refresh()}>{t("refresh")}</button>
+    </div>
+    {announcement && <p role={announcement.role} className={announcement.role === "alert" ? styles.error : styles.status}>
+      {t(announcement.key)}
+    </p>}
+    {phase === "loading" && <p role="status">{t("loading")}</p>}
+    {phase === "error" && <p role="alert" className={styles.error}>{t("errorRefresh")}</p>}
+    {phase === "denied" && <p role="alert" className={styles.error}>{t("denied")}</p>}
+    {phase === "ready" && main && lanes.EMERGENCY && <>
+      <ControlsSummary lane={main} />
+      <RoutineTurnNote lane={main} />
+      {main.paused && <p role="alert" className={styles.error}>{t("pausedNote")}</p>}
+      {!canAdmit && <p className={styles.muted}>{t("admissionUnavailable")}</p>}
+      <div className={styles.lanes}>
+        {(["MAIN", "EMERGENCY"] as const).map(key => lanes[key] && <LaneSection key={key}
+          lane={lanes[key]!} locked={recovery.locked} canAdmit={canAdmit} canPlace={!owner}
+          canDoctor={owner}
+          onAdmit={(entry, button) => openFrom(entry, lanes[key]!, button, "admit")}
+          onDoctor={(entry, button) => openFrom(entry, lanes[key]!, button, "doctor")}
+          onPlace={openPlacement} />)}
+      </div>
+    </>}
+    {placing && main && <PlacementPanel date={main.service_date} onClose={closePanel} onDone={refresh} />}
+    {selected && (() => {
+      const lane = lanes[selected.lane.lane] ?? selected.lane;
+      const entry = lane.entries.find(
+        candidate => candidate.queue_entry_id === selected.entry.queue_entry_id) ?? selected.entry;
+      return <AdmissionPanel lane={lane} entry={entry} head={laneHead(lane)}
+        onClose={closePanel} onAdmitted={showAdmitted}
+        onConflict={() => refresh("conflict")} />;
+    })()}
+    {doctorTarget && (() => {
+      const lane = lanes[doctorTarget.lane.lane] ?? doctorTarget.lane;
+      const entry = lane.entries.find(
+        candidate => candidate.queue_entry_id === doctorTarget.entry.queue_entry_id) ?? doctorTarget.entry;
+      return <DoctorControlsPanel lane={lane} entry={entry}
+        onClose={closePanel} onRefresh={() => refresh()} />;
+    })()}
+    {admitted && <section className={styles.receipt} aria-labelledby="admitted-title">
+      <h2 id="admitted-title">{t("admittedTitle")}</h2>
+      <dl>
+        <div><dt>{t("admittedVisit")}</dt><dd><bdi dir="ltr">{admitted.visit_id}</bdi></dd></div>
+        <div><dt>{t("appointment")}</dt><dd><bdi dir="ltr">{admitted.appointment_id}</bdi></dd></div>
+        <div><dt>{t("patient")}</dt><dd><bdi dir="ltr">{admitted.patient_id}</bdi></dd></div>
+        <div><dt>{t("date")}</dt><dd className={styles.numeric}>{admitted.service_date}</dd></div>
+        <div><dt>{t("lane")}</dt><dd>{t(admitted.lane === "MAIN" ? "mainLane" : "emergencyLane")}</dd></div>
+        <div><dt>{t("admittedAt")}</dt><dd>{formatCairoInstant(admitted.admitted_at, locale)}</dd></div>
+        <div><dt>{t("routineCursor")}</dt><dd className={styles.numeric}>{admitted.routine_cursor}</dd></div>
+      </dl>
+      <p role="status" className={visitPhase === "unavailable" ? styles.error : styles.muted}>
+        {visitPhase === "loading" ? t("loadingVisit")
+          : visitPhase === "unavailable" ? t("visitUnavailable")
+          : visit ? `${t("visitStatus")}: ${visit.status} · ${t("visitRevision")}: ${visit.visit_revision}` : ""}
+      </p>
+    </section>}
+  </div>;
+}

@@ -16,11 +16,13 @@ from carepulse.queue.admission_contracts import (
     CapacityCommand,
     IssueConfirmationCommand,
     PauseCommand,
+    RevocableConfirmationQuery,
     RevokeConfirmationCommand,
     UsableConfirmationQuery,
 )
 from carepulse.queue.admission_control import (
     _require_ttl,
+    get_revocable_confirmation,
     get_usable_confirmation,
     issue_confirmation,
     set_capacity,
@@ -182,6 +184,23 @@ def read_usable_confirmation(request: Request):
             query,
             ttl_minutes=request.app.state.service_config.policy.doctor_confirmation_expiry_minutes,
         )
+        return success_response(projection, revision)
+
+
+@router.get("/admission-confirmations/revocable")
+def read_revocable_confirmation(request: Request):
+    params = request.query_params
+    if len(params.multi_items()) != len(params):
+        raise ContractError(422)
+    try:
+        query = RevocableConfirmationQuery.model_validate(dict(params))
+    except ValidationError as invalid:
+        raise ContractError(422) from invalid
+    with _transaction(request, purpose="QUEUE_CONFIRMATION_DISCOVERY") as (
+        connection,
+        actor,
+    ):
+        projection, revision = get_revocable_confirmation(connection, actor, query)
         return success_response(projection, revision)
 
 

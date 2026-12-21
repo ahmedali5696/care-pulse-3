@@ -22,7 +22,7 @@ from carepulse.config import (
 from carepulse.db import create_db_engine, transaction
 
 PROBE_DEADLINE_SECONDS = 4
-COMPATIBLE_REVISION = "0087_f7_collection_names"
+COMPATIBLE_REVISION = "0088_u05_confirmation_discovery"
 
 
 def _sender_socket_ready(mail_settings: WorkerMailSettings) -> bool:
