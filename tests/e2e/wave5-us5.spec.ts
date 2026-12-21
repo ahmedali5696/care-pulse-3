@@ -189,6 +189,14 @@ async function checkIn(page: Page, appointment: Appointment, lane: "MAIN" | "EME
     })).data;
 }
 
+async function setCapacity(page: Page, date: string, capacity: number) {
+  const queue = await queueOf(page, date, "MAIN");
+  await request(page, "/api/queue/capacity", "PATCH", {
+    capacity, expected_capacity_revision: queue.capacity_policy_version,
+    expected_control_revision: queue.control_revision,
+  });
+}
+
 async function emergency(page: Page, record: Patient) {
   const priceRevision = (await request<{ price_revision: number }>(page, "/api/settings/pricing")).data.price_revision;
   return (await request<Appointment>(page, "/api/intake/emergency", "POST", {
@@ -368,6 +376,8 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     expect(urgentDetail.status).toBe("In Examination");
     await request(owner, "/api/visits/" + admitted.visit_id);
 
+    // B-14 issues an approval only with at least one In Examination and room below capacity.
+    await setCapacity(owner, today, 2);
     console.log("US5_PHASE doctor-approval-revoke");
     owner.on("response", async response => {
       if (!response.url().includes("/admission-confirmations")) return;
@@ -385,6 +395,13 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await doctor.getByRole("button", { name: "Issue additional-case approval" }).click();
     await expect(doctor.getByRole("radio").first()).toBeVisible();
     await doctor.getByRole("button", { name: "Close" }).click();
+
+    console.log("US5_PHASE fill-capacity");
+    await reception.getByRole("button", { name: "Refresh queues" }).click();
+    const secondCase = (await queueOf(reception, today, "EMERGENCY")).entries[0];
+    admission = await openAdmission(reception, secondCase.patient_name, "EMERGENCY");
+    await confirmAdmission(reception, admission);
+    await reception.getByRole("button", { name: "Refresh queues" }).click();
 
     console.log("US5_PHASE extra-case-admission");
     admission = await openAdmission(reception, nameOf(bravo), "MAIN");
