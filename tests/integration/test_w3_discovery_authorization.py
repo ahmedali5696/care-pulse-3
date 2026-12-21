@@ -77,6 +77,19 @@ def test_database_discovery_requires_exact_signed_authorization(booking_clinic):
     )
     assert projection["items"] == []
 
+    # Pagination bounds are validated from the canonical signed query.
+    with signed_test_transaction(
+        clinic,
+        clinic.owner,
+        method="GET",
+        path=PATH,
+        purpose=PURPOSE,
+        query=discovery_query(appointment, day, lane, limit=101),
+    ) as (connection, _):
+        with pytest.raises(DBAPIError) as denied, connection.begin_nested():
+            connection.scalar(text("SELECT public.f01_b14_revocable()"))
+        assert denied.value.orig.sqlstate == "22023"
+
     # No registered proof: the API login gets no projection.
     with clinic.runtime.connect() as connection:
         assert connection.scalar(text("SELECT session_user")) == "carepulse_api"

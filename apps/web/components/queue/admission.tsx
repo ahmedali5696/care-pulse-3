@@ -35,9 +35,6 @@ export function AdmissionPanel({ lane, entry, head, onClose, onAdmitted, onConfl
 
   useEffect(() => { heading.current?.focus(); }, []);
   useEffect(() => {
-    setReason(""); setPresence(false); setConfirmation(null); setConfirmationPhase("idle");
-  }, [entry.appointment_id]);
-  useEffect(() => {
     if (!extra) { setConfirmationPhase("idle"); return; }
     const controller = new AbortController();
     const scope = AbortSignal.any([signal, controller.signal]);
@@ -57,7 +54,17 @@ export function AdmissionPanel({ lane, entry, head, onClose, onAdmitted, onConfl
       }
     })();
     return () => controller.abort();
-  }, [extra, entry.appointment_id, lane.service_date, lane.lane, request, signal]);
+  }, [extra, entry.appointment_id, entry.appointment_revision, lane.service_date, lane.lane,
+    lane.queue_day_revision, lane.control_revision, lane.capacity_policy_version,
+    lane.admission_policy_version, request, signal]);
+
+  // The approval is only usable while it still binds this exact target and control state.
+  const boundConfirmation = confirmation &&
+    confirmation.appointment_revision === entry.appointment_revision &&
+    confirmation.queue_day_revision === lane.queue_day_revision &&
+    confirmation.control_revision === lane.control_revision &&
+    confirmation.capacity_revision === lane.capacity_policy_version &&
+    confirmation.admission_revision === lane.admission_policy_version ? confirmation : null;
 
   function submit() {
     if (!head || recovery.isLocked() || guarded.pending) return;
@@ -75,7 +82,7 @@ export function AdmissionPanel({ lane, entry, head, onClose, onAdmitted, onConfl
       expected_queue_entry_revision: entry.queue_entry_revision,
       expected_head_appointment_id: head.appointment_id,
       ...(nonHead ? { non_head_reason: reason.trim() } : {}),
-      ...(extra && confirmation ? { confirmation_id: confirmation.id } : {}),
+      ...(extra && boundConfirmation ? { confirmation_id: boundConfirmation.id } : {}),
       ...(oldDay ? { physical_presence_confirmed: true } : {}),
     };
     const command = queueCommand("/api/queue/admit", body);
@@ -100,7 +107,7 @@ export function AdmissionPanel({ lane, entry, head, onClose, onAdmitted, onConfl
     });
   }
 
-  const blocked = oldDay && !presence || nonHead && !reason.trim() || extra && !confirmation;
+  const blocked = oldDay && !presence || nonHead && !reason.trim() || extra && !boundConfirmation;
   return <section className={styles.panel} aria-labelledby="admission-title">
     <div className={styles.panelHeading}>
       <h2 id="admission-title" ref={heading} tabIndex={-1}>{t("admitTitle")}</h2>
@@ -125,8 +132,8 @@ export function AdmissionPanel({ lane, entry, head, onClose, onAdmitted, onConfl
     {extra && <div className={styles.section}>
       <h3>{t("extraCase")}</h3>
       {confirmationPhase === "loading" && <p role="status">{t("loading")}</p>}
-      {confirmationPhase === "missing" && <p className={styles.error}>{t("extraCaseRequired")}</p>}
-      {confirmation && <p className={styles.status}>{t("usableApproval")} <bdi dir="ltr" className={styles.numeric}>{confirmation.id}</bdi> · {t("approvalExpires")} <bdi dir="ltr">{confirmation.expires_at}</bdi></p>}
+      {confirmationPhase !== "loading" && !boundConfirmation && <p className={styles.error}>{t("extraCaseRequired")}</p>}
+      {boundConfirmation && <p className={styles.status}>{t("usableApproval")} <bdi dir="ltr" className={styles.numeric}>{boundConfirmation.id}</bdi> · {t("approvalExpires")} <bdi dir="ltr">{boundConfirmation.expires_at}</bdi></p>}
     </div>}
     {error && <p role="alert" className={styles.error}>{t("admitError")}</p>}
     {guarded.unknown && <RetryUnknown

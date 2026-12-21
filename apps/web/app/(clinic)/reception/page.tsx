@@ -11,7 +11,7 @@ import { DoctorControlsPanel } from "../../../components/queue/doctor-controls";
 import { ControlsSummary, LaneSection, RoutineTurnNote } from "../../../components/queue/lanes";
 import { PlacementPanel } from "../../../components/queue/placement";
 import {
-  laneHead, lanePath, readLane, readVisit, sameControls,
+  fetchLaneSnapshot, laneHead, readVisit, sameControls,
   type AdmitProjection, type QueueEntry, type QueueLane, type VisitSummary,
 } from "../../../components/queue/queue-model";
 import styles from "../../../components/queue/queue.module.css";
@@ -45,13 +45,11 @@ export default function ReceptionPage() {
   const load = useCallback(async (day: string, scope: AbortSignal) => {
     setPhase("loading");
     try {
-      const [mainReply, emergencyReply] = await Promise.all([
-        request<ApiEnvelope<unknown>>(lanePath(day, "MAIN"), { signal: scope }),
-        request<ApiEnvelope<unknown>>(lanePath(day, "EMERGENCY"), { signal: scope }),
+      const [main, emergency] = await Promise.all([
+        fetchLaneSnapshot(request, day, "MAIN", scope),
+        fetchLaneSnapshot(request, day, "EMERGENCY", scope),
       ]);
       scope.throwIfAborted();
-      const main = readLane(mainReply.data, day, "MAIN");
-      const emergency = readLane(emergencyReply.data, day, "EMERGENCY");
       if (!sameControls(main, emergency)) throw new ApiError(409, "STALE_REVISION");
       setLanes({ MAIN: main, EMERGENCY: emergency });
       setPhase("ready");
@@ -196,7 +194,8 @@ export default function ReceptionPage() {
       const entry = lane.entries.find(
         candidate => candidate.queue_entry_id === selected.entry.queue_entry_id);
       if (!entry) return null;
-      return <AdmissionPanel lane={lane} entry={entry} head={laneHead(lane)}
+      return <AdmissionPanel key={`admit:${entry.queue_entry_id}:${lane.queue_day_revision}:${entry.appointment_revision}`}
+        lane={lane} entry={entry} head={laneHead(lane)}
         onClose={closePanel} onAdmitted={showAdmitted}
         onConflict={() => refresh("conflict")} />;
     })()}
@@ -207,7 +206,8 @@ export default function ReceptionPage() {
         ? lane.entries.find(candidate => candidate.queue_entry_id === target.queue_entry_id) ?? null
         : null;
       if (target && !entry) return null;
-      return <DoctorControlsPanel lane={lane} entry={entry} onClose={closePanel}
+      return <DoctorControlsPanel key={`doctor:${entry?.queue_entry_id ?? "lane"}:${lane.queue_day_revision}:${lane.control_revision}`}
+        lane={lane} entry={entry} onClose={closePanel}
         onRefresh={() => setGeneration(previous => previous + 1)} />;
     })()}
     {admitted && <section className={styles.receipt} aria-labelledby="admitted-title">

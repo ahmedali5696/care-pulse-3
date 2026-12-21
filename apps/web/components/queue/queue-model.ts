@@ -202,10 +202,13 @@ export function readDiscovery(value: unknown, appointment: string, date: string,
   if (!record(value) || value.appointment_id !== appointment || value.date !== date ||
     value.lane !== lane || !revision(value.control_revision) || !integer(value.limit, 1) ||
     value.limit > 100 || !revision(value.offset) || !revision(value.total) ||
-    !Array.isArray(value.items) || value.items.length > value.limit) throw unavailable();
+    !Array.isArray(value.items) || value.items.length > value.limit ||
+    value.items.length > value.total || value.offset + value.items.length > value.total) throw unavailable();
   value.items.forEach((item) => {
     if (!record(item) || !uuid(item.id) || !instant(item.expires_at)) throw unavailable();
   });
+  const ids = value.items.map(item => (item as { id: string }).id);
+  if (new Set(ids).size !== ids.length) throw unavailable();
   return value as unknown as Discovery;
 }
 
@@ -213,12 +216,41 @@ export function lanePath(date: string, lane: Lane, limit = 100, offset = 0) {
   return `/api/queue?${new URLSearchParams({ date, lane, limit: String(limit), offset: String(offset) })}`;
 }
 
+const LANE_PAGE = 100;
+const MAX_LANE_PAGES = 100;
+
 export async function fetchLane(
   request: <T>(path: string, options?: { signal?: AbortSignal }) => Promise<T>,
   date: string, lane: Lane, offset: number, signal: AbortSignal,
 ): Promise<QueueLane> {
-  const { data } = await request<ApiEnvelope<unknown>>(lanePath(date, lane, 100, offset), { signal });
+  const { data } = await request<ApiEnvelope<unknown>>(lanePath(date, lane, LANE_PAGE, offset), { signal });
   return readLane(data, date, lane);
+}
+
+// Collect the complete lane snapshot: every page must belong to one queue-day
+// revision and total, cover the offsets exactly once, and contain unique cases.
+export async function fetchLaneSnapshot(
+  request: <T>(path: string, options?: { signal?: AbortSignal }) => Promise<T>,
+  date: string, lane: Lane, signal: AbortSignal,
+): Promise<QueueLane> {
+  const first = await fetchLane(request, date, lane, 0, signal);
+  const pages = Math.ceil(first.total_waiting / first.limit);
+  if (pages > MAX_LANE_PAGES || first.entries.length !== Math.min(first.limit, first.total_waiting)) {
+    throw unavailable();
+  }
+  const entries = [...first.entries];
+  for (let page = 1; page < pages; page++) {
+    const offset = page * first.limit;
+    const next = await fetchLane(request, date, lane, offset, signal);
+    if (next.queue_day_revision !== first.queue_day_revision || next.total_waiting !== first.total_waiting ||
+        next.offset !== offset || next.entries.length !== Math.min(first.limit, first.total_waiting - offset)) {
+      throw new ApiError(409, "STALE_REVISION");
+    }
+    entries.push(...next.entries);
+  }
+  if (entries.length !== first.total_waiting ||
+      new Set(entries.map(entry => entry.queue_entry_id)).size !== entries.length) throw unavailable();
+  return { ...first, entries };
 }
 
 export async function fetchVisit(

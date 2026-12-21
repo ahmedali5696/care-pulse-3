@@ -331,6 +331,11 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
       headers.append("X-CarePulse-Expected-Session", "1".repeat(64));
       return (await fetch(path, { headers, cache: "no-store" })).status;
     }, queuePath)).toBe(401);
+    const marker = (await request<Session>(reception, "/api/session")).data.session_marker;
+    expect(await reception.evaluate(async ({ path, marker }) => (await fetch(path, {
+      headers: { "X-Requested-With": "XMLHttpRequest", "X-CarePulse-Expected-Session": marker },
+      cache: "no-store",
+    })).status, { path: queuePath, marker })).toBe(200);
 
     console.log("US5_PHASE placement");
     const cursorBefore = await cursorOf(reception);
@@ -368,6 +373,7 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     let admitted = await confirmAdmission(reception, admission);
     const receipt = reception.getByRole("region", { name: "Admission confirmed" });
     await expect(receipt).toBeVisible();
+    await expect(receipt.getByRole("heading", { name: "Admission confirmed" })).toBeFocused();
     await expect.poll(async () => (await receipt.locator("p").innerText()).trim(), { timeout: 15000 })
       .toMatch(/Visit status/);
     await expect(laneRegion(reception, "MAIN").getByRole("listitem").filter({ hasText: nameOf(charlie) })).toHaveCount(0);
@@ -387,6 +393,7 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await doctor.getByRole("radio", { name: /Additional-case approval/ }).first().check();
     await doctor.getByLabel("Revocation reason").fill("Synthetic U-05 unused approval");
     await doctor.getByRole("button", { name: "Revoke selected approval" }).click();
+    await expect(doctor.getByRole("heading", { name: "Unused approvals for this case" })).toBeFocused();
     await expect(doctor.getByText("No unused approvals were issued by you for this case.", { exact: true })).toBeVisible();
     await doctor.getByRole("button", { name: "Issue additional-case approval" }).click();
     await expect(doctor.getByRole("radio", { name: /Additional-case approval/ }).first()).toBeVisible();
@@ -396,8 +403,21 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     console.log("US5_PHASE extra-case-admission");
     admission = await openAdmission(reception, nameOf(bravo), "MAIN");
     await expect(admission.getByText("Usable Doctor approval")).toBeVisible();
-    await confirmAdmission(reception, admission);
+    // R02 attached recovery: lose the first admission response, then retry the exact intent.
+    const admitKeys: string[] = [];
+    await reception.route("**/api/queue/admit", async route => {
+      if (route.request().method() !== "POST") { await route.continue(); return; }
+      admitKeys.push(route.request().headers()["idempotency-key"] ?? "");
+      if (admitKeys.length === 1) { await route.fetch(); await route.abort("failed"); }
+      else await route.continue();
+    });
+    await admission.getByRole("button", { name: "Confirm admission" }).click();
+    await expect(admission.getByRole("button", { name: "Retry the uncertain change" })).toBeVisible();
+    await admission.getByRole("button", { name: "Retry the uncertain change" }).click();
     await expect(receipt).toBeVisible();
+    await reception.unroute("**/api/queue/admit");
+    expect(admitKeys).toHaveLength(2);
+    expect(admitKeys[0]).toBe(admitKeys[1]);
     await expect.poll(async () => Number(await cursorOf(reception)))
       .toBeGreaterThan(Number(cursorBefore));
 
@@ -415,6 +435,20 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await expect(doctor.getByRole("button", { name: "Pause admission" })).toBeVisible();
     await reception.getByRole("button", { name: "Refresh queues" }).click();
     await expect(laneRegion(reception, "MAIN").getByRole("button", { name: "Admit" }).first()).toBeEnabled();
+
+    console.log("US5_PHASE placement-after-admission");
+    await reception.getByRole("button", { name: "Manual Routine placement" }).click();
+    placement = reception.getByRole("region", { name: "Manual Routine placement" });
+    await expect(placement).toBeVisible();
+    // The admitted Routine case leaves a rank gap; the snapshot must still validate.
+    await expect(placement.getByRole("listitem")).toHaveCount(2);
+    await placement.getByRole("button", { name: `Move ${nameOf(foxtrot)} up` }).click();
+    await placement.getByLabel("Reason").fill("Synthetic U-05 placement after admission");
+    await placement.getByRole("button", { name: "Save placement" }).click();
+    await expect(reception.getByText("The change was confirmed and the queue was refreshed.", { exact: true })).toBeVisible();
+    const afterAdmittedPlacement = await queueOf(reception, today, "MAIN");
+    expect(afterAdmittedPlacement.entries.filter(entry => entry.classification === "ROUTINE")
+      .map(entry => entry.appointment_id)).toEqual([foxtrotBooked.id, alphaBooked.id]);
   } finally {
     await ownerContext.close();
     await receptionContext.close();

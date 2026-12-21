@@ -6,13 +6,13 @@ import { ApiError, type ApiEnvelope } from "../../lib/api";
 import { useProtectedSession } from "../clinic-shell";
 import { useGuardedCommand } from "../appointments/guarded-command";
 import {
-  fetchLane, queueCommand, readLane, readPlacement,
-  type PlacementProjection, type QueueEntry, type QueueLane,
+  fetchLane, fetchLaneSnapshot, queueCommand, readPlacement,
+  type PlacementProjection, type QueueEntry,
 } from "./queue-model";
 import styles from "./queue.module.css";
 import { RetryUnknown } from "./lanes";
 
-type Collected = { revision: number; routine: QueueEntry[]; total: number };
+type Collected = { revision: number; routine: QueueEntry[] };
 
 export function PlacementPanel({ date, onClose, onDone }: {
   date: string; onClose: () => void; onDone: (result: "confirmed" | "conflict") => void;
@@ -34,22 +34,16 @@ export function PlacementPanel({ date, onClose, onDone }: {
       try {
         let result: Collected | null = null;
         for (let attempt = 0; attempt < 3 && !result; attempt++) {
-          const first = await fetchLane(request, date, "MAIN", 0, scope);
-          const revision = first.queue_day_revision;
-          const pages: QueueLane[] = [first];
-          let offset = first.entries.length;
-          let stable = first.offset === 0;
-          while (stable && offset < first.total_waiting) {
-            const next = await fetchLane(request, date, "MAIN", offset, scope);
-            if (next.queue_day_revision !== revision || next.total_waiting !== first.total_waiting ||
-                next.offset !== offset || next.entries.length === 0) { stable = false; break; }
-            pages.push(next);
-            offset += next.entries.length;
-          }
-          if (!stable || offset < first.total_waiting) continue;
-          const routine = pages.flatMap(page => page.entries).filter(entry => entry.classification === "ROUTINE");
-          if (routine.some((entry, index) => entry.routine_rank !== index + 1)) continue;
-          result = { revision, routine, total: first.total_waiting };
+          const snapshot = await fetchLaneSnapshot(request, date, "MAIN", scope);
+          // Active Routine ranks may have gaps after admission or removal; the
+          // snapshot is valid when every case and rank is unique and ordered.
+          const routine = snapshot.entries.filter(
+            (entry): entry is QueueEntry & { routine_rank: number } =>
+              entry.classification === "ROUTINE" && entry.routine_rank !== null);
+          const ranks = routine.map(entry => entry.routine_rank);
+          if (new Set(ranks).size !== ranks.length ||
+              ranks.some((rank, index) => index > 0 && rank <= ranks[index - 1])) continue;
+          result = { revision: snapshot.queue_day_revision, routine };
         }
         if (!result) throw new ApiError(409, "STALE_REVISION");
         scope.throwIfAborted();

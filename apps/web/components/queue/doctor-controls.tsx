@@ -34,11 +34,10 @@ export function DoctorControlsPanel({ lane, entry, onClose, onRefresh }: {
   const issuedStatus = useRef<HTMLParagraphElement>(null);
   const revokeHeading = useRef<HTMLHeadingElement>(null);
   const busy = pauseCommand.pending || issueCommand.pending || revokeCommand.pending;
+  // A selection is only actionable while it is still on the current discovery page.
+  const selectedItem = discovery?.items.find(item => item.id === selected) ?? null;
 
   useEffect(() => { heading.current?.focus(); }, []);
-  useEffect(() => {
-    setSelected(null); setRevokeReason(""); setIssued(null); setDiscovery(null); setOffset(0);
-  }, [entry?.appointment_id]);
 
   const loadDiscovery = useCallback(async (scope: AbortSignal, pageOffset: number) => {
     if (!entry) return;
@@ -51,8 +50,11 @@ export function DoctorControlsPanel({ lane, entry, onClose, onRefresh }: {
       const { data } = await request<ApiEnvelope<unknown>>(
         `/api/queue/admission-confirmations/revocable?${query}`, { signal: scope });
       scope.throwIfAborted();
-      setDiscovery(readDiscovery(data, entry.appointment_id, lane.service_date, lane.lane));
+      const page = readDiscovery(data, entry.appointment_id, lane.service_date, lane.lane);
+      setDiscovery(page);
       setDiscoveryPhase("ready");
+      const lastOffset = page.total === 0 ? 0 : Math.floor((page.total - 1) / PAGE) * PAGE;
+      if (page.offset > lastOffset) setOffset(lastOffset);
     } catch {
       if (!scope.aborted) { setDiscovery(null); setDiscoveryPhase("error"); }
     }
@@ -109,7 +111,7 @@ export function DoctorControlsPanel({ lane, entry, onClose, onRefresh }: {
         },
         reconcile: async (scope, protectedRequest) => { await fetchLane(protectedRequest, lane.service_date, lane.lane, 0, scope); },
         onConfirmed: receipt => {
-          setIssued(receipt); setOffset(0);
+          setIssued(receipt); setOffset(0); setSelected(null); setRevokeReason("");
           setDiscoveryGeneration(previous => previous + 1);
           onRefresh();
           requestAnimationFrame(() => issuedStatus.current?.focus());
@@ -120,9 +122,9 @@ export function DoctorControlsPanel({ lane, entry, onClose, onRefresh }: {
   }
 
   function revoke() {
-    if (!selected || !discovery || recovery.isLocked() || busy || !revokeReason.trim()) return;
+    if (!selectedItem || !discovery || recovery.isLocked() || busy || !revokeReason.trim()) return;
     void revokeCommand.send(
-      queueCommand(`/api/queue/admission-confirmations/${selected}/revoke`, {
+      queueCommand(`/api/queue/admission-confirmations/${selectedItem.id}/revoke`, {
         expected_control_revision: discovery.control_revision,
         revoke_reason: revokeReason.trim(),
       }),
@@ -192,13 +194,13 @@ export function DoctorControlsPanel({ lane, entry, onClose, onRefresh }: {
           disabled={recovery.locked || discoveryPhase === "loading" || offset + PAGE >= discovery.total}
           onClick={() => setOffset(offset + PAGE)}>{t("next")}</button>
       </div>}
-      {selected && <label className={styles.field}><span>{t("revokeReason")}</span>
+      {selectedItem && <label className={styles.field}><span>{t("revokeReason")}</span>
         <input required maxLength={512} value={revokeReason} disabled={recovery.locked || busy}
           onChange={event => { if (!recovery.isLocked()) setRevokeReason(event.target.value); }} />
       </label>}
       <div className={styles.actions}>
         <button type="button" className="button-primary"
-          disabled={recovery.locked || busy || !selected || !revokeReason.trim()}
+          disabled={recovery.locked || busy || !selectedItem || !revokeReason.trim()}
           onClick={revoke}>{t("revoke")}</button>
       </div>
       {revokeCommand.unknown && <RetryUnknown
