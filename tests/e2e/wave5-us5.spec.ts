@@ -554,18 +554,21 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     });
     await doctor.getByRole("button", { name: "Pause admission" }).click();
     await expect.poll(() => heldVerifies).toBe(2);
+    // Only the panel's original Pause has been posted so far.
+    expect(pausePosts).toBe(1);
     holdVerifies = false;
     const heldControl = await controlOf();
     expect(heldControl.paused).toBe(true);
     await request(owner, "/api/queue/pause", "POST", {
       paused: false, expected_control_revision: heldControl.revision });
+    const postsAfterIntervening = pausePosts;
     releaseVerify();
     await expect(doctor.getByRole("button", { name: "Retry the uncertain change" })).toBeVisible();
-    expect(pausePosts).toBe(1);
     await doctor.getByRole("button", { name: "Retry the uncertain change" }).click();
     await expect(doctor.getByText(/Requested change committed/)).toBeVisible();
     await expect(doctor.getByText(/Current state after a newer authorized change/)).toBeVisible();
-    expect(pausePosts).toBe(1);
+    // The receipt-driven retry added no POST of its own.
+    expect(pausePosts).toBe(postsAfterIntervening);
     await owner.unroute(/\/api\/queue\?/);
     await owner.unroute("**/api/queue/pause");
     await expect.poll(async () => (await controlOf()).paused).toBe(false);
