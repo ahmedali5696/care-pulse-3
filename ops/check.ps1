@@ -503,7 +503,7 @@ elif [[ "$foundation_lane" != standard ]]; then
 fi
 if [ "$1" = browser-diagnostic ]; then
   if [[ "${CP_FOUNDATION_MODE:-}" != browser-diagnostic || "${CP_FOUNDATION_LANE:-}" != standard ||
-        ! "${CP_BROWSER_DIAGNOSTIC:-}" =~ ^wave5-us[24]$ || "${CP_POSTGRES_DIAGNOSTIC:-full}" != full ||
+        ! "${CP_BROWSER_DIAGNOSTIC:-}" =~ ^wave5-us[245]$ || "${CP_POSTGRES_DIAGNOSTIC:-full}" != full ||
         -n "${CP_COMPAT_DIAGNOSTIC:-}" || -n "${CP_FOUNDATION_RECEIPT_PATH:-}" ||
         "${CP_B04_SPIKE:-false}" != false || "${CP_T133_MODE:-false}" != false || -n "${CP_T133_SHA:-}" ||
         "${CP_NATIVE_EVIDENCE_TRANSFER:-false}" != false || -n "${CP_NATIVE_EVIDENCE_PUBLIC_KEY:-}" ||
@@ -1745,7 +1745,7 @@ awaits = {'owner-context', 'reception-context', 'owner-page', 'reception-page', 
 phase = stage = state = location = 'unavailable'
 category = 'runner-or-unclassified'
 story = sys.argv[2]
-if story not in {'us2', 'us4'}:
+if story not in {'us2', 'us4', 'us5'}:
     raise SystemExit('FAIL invalid browser diagnostic story')
 filename = f'wave5-{story}.spec.ts'
 with Path(sys.argv[1]).open(encoding='utf-8', errors='replace') as log:
@@ -1771,6 +1771,8 @@ if story == 'us4':
     from ops.foundation_acceptance import us4_capture_failure_marker
     with Path(sys.argv[1]).open(encoding='utf-8', errors='replace') as log:
         print(us4_capture_failure_marker(log) or 'US4 capture failure detail unavailable')
+elif story == 'us5':
+    print(f'US5 failure: category={category} location={location}')
 else:
     print(f'US2 failure: category={category} location={location}')
 PY
