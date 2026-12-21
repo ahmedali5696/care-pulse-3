@@ -217,7 +217,6 @@ export function lanePath(date: string, lane: Lane, limit = 100, offset = 0) {
 }
 
 const LANE_PAGE = 100;
-const MAX_LANE_PAGES = 100;
 
 export async function fetchLane(
   request: <T>(path: string, options?: { signal?: AbortSignal }) => Promise<T>,
@@ -229,20 +228,20 @@ export async function fetchLane(
 
 // Collect the complete lane snapshot: every page must belong to one queue-day
 // revision and total, cover the offsets exactly once, and contain unique cases.
+// The page count is bounded by the server-reported total, not a local cap.
 export async function fetchLaneSnapshot(
   request: <T>(path: string, options?: { signal?: AbortSignal }) => Promise<T>,
   date: string, lane: Lane, signal: AbortSignal,
 ): Promise<QueueLane> {
   const first = await fetchLane(request, date, lane, 0, signal);
   const pages = Math.ceil(first.total_waiting / first.limit);
-  if (pages > MAX_LANE_PAGES || first.entries.length !== Math.min(first.limit, first.total_waiting)) {
-    throw unavailable();
-  }
+  if (first.entries.length !== Math.min(first.limit, first.total_waiting)) throw unavailable();
   const entries = [...first.entries];
   for (let page = 1; page < pages; page++) {
     const offset = page * first.limit;
     const next = await fetchLane(request, date, lane, offset, signal);
-    if (next.queue_day_revision !== first.queue_day_revision || next.total_waiting !== first.total_waiting ||
+    if (next.queue_day_id !== first.queue_day_id ||
+        next.queue_day_revision !== first.queue_day_revision || next.total_waiting !== first.total_waiting ||
         next.offset !== offset || next.entries.length !== Math.min(first.limit, first.total_waiting - offset)) {
       throw new ApiError(409, "STALE_REVISION");
     }

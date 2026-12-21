@@ -34,8 +34,10 @@ export function DoctorControlsPanel({ lane, entry, onClose, onRefresh }: {
   const issuedStatus = useRef<HTMLParagraphElement>(null);
   const revokeHeading = useRef<HTMLHeadingElement>(null);
   const busy = pauseCommand.pending || issueCommand.pending || revokeCommand.pending;
-  // A selection is only actionable while it is still on the current discovery page.
-  const selectedItem = discovery?.items.find(item => item.id === selected) ?? null;
+  // A selection is only actionable while its page is loaded and still current.
+  const selectedItem = discoveryPhase === "ready"
+    ? discovery?.items.find(item => item.id === selected) ?? null
+    : null;
 
   useEffect(() => { heading.current?.focus(); }, []);
 
@@ -188,11 +190,11 @@ export function DoctorControlsPanel({ lane, entry, onClose, onRefresh }: {
       {discovery && <div className={styles.pager}>
         <button type="button" className="button-secondary"
           disabled={recovery.locked || discoveryPhase === "loading" || offset === 0}
-          onClick={() => setOffset(Math.max(0, offset - PAGE))}>{t("previous")}</button>
+          onClick={() => { setSelected(null); setRevokeReason(""); setOffset(Math.max(0, offset - PAGE)); }}>{t("previous")}</button>
         <span>{offset + (discovery.items.length ? 1 : 0)}–{offset + discovery.items.length} / {discovery.total}</span>
         <button type="button" className="button-secondary"
           disabled={recovery.locked || discoveryPhase === "loading" || offset + PAGE >= discovery.total}
-          onClick={() => setOffset(offset + PAGE)}>{t("next")}</button>
+          onClick={() => { setSelected(null); setRevokeReason(""); setOffset(offset + PAGE); }}>{t("next")}</button>
       </div>}
       {selectedItem && <label className={styles.field}><span>{t("revokeReason")}</span>
         <input required maxLength={512} value={revokeReason} disabled={recovery.locked || busy}

@@ -404,21 +404,34 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     admission = await openAdmission(reception, nameOf(bravo), "MAIN");
     await expect(admission.getByText("Usable Doctor approval")).toBeVisible();
     // R02 attached recovery: the server commits, the reply is lost as a 502, then the exact
-    // original command (same idempotency key and body) is retried.
-    const admitKeys: string[] = [];
+    // original command (same body, idempotency key and session marker) is retried.
+    const admitRequests: { body: string; key: string; marker: string }[] = [];
+    let committedVisit = "";
     await reception.route("**/api/queue/admit", async route => {
       if (route.request().method() !== "POST") { await route.continue(); return; }
-      admitKeys.push(route.request().headers()["idempotency-key"] ?? "");
-      if (admitKeys.length === 1) { await route.fetch(); await route.fulfill({ status: 502, body: "{}" }); }
-      else await route.continue();
+      const headers = route.request().headers();
+      admitRequests.push({ body: route.request().postData() ?? "", key: headers["idempotency-key"] ?? "",
+        marker: headers["x-carepulse-expected-session"] ?? "" });
+      if (admitRequests.length === 1) {
+        const response = await route.fetch();
+        expect(response.status()).toBe(200);
+        committedVisit = ((await response.json()) as Envelope<{ visit_id: string }>).data.visit_id;
+        await route.fulfill({ status: 502, body: "{}" });
+      } else await route.continue();
     });
     await admission.getByRole("button", { name: "Confirm admission" }).click();
     await expect(admission.getByRole("button", { name: "Retry the uncertain change" })).toBeVisible();
     await admission.getByRole("button", { name: "Retry the uncertain change" }).click();
     await expect(receipt).toBeVisible();
     await reception.unroute("**/api/queue/admit");
-    expect(admitKeys).toHaveLength(2);
-    expect(admitKeys[0]).toBe(admitKeys[1]);
+    expect(admitRequests).toHaveLength(2);
+    expect(admitRequests[1]).toEqual(admitRequests[0]);
+    expect(committedVisit).toMatch(/^[0-9a-f-]{36}$/);
+    await request(owner, "/api/visits/" + committedVisit);
+    await expect(receipt).toContainText(committedVisit);
+    const admittedDetail = (await request<Appointment>(owner, "/api/appointments/" + bravoBooked.id)).data;
+    expect(admittedDetail.status).toBe("In Examination");
+    await expect(laneRegion(reception, "MAIN").getByRole("listitem").filter({ hasText: nameOf(bravo) })).toHaveCount(0);
     await expect.poll(async () => Number(await cursorOf(reception)))
       .toBeGreaterThan(Number(cursorBefore));
 
