@@ -17,6 +17,8 @@ from test_f01_runtime_identity import _assert_f7_malformed_context
 from test_followups_races import followup_clinic as followup_clinic  # noqa: PLC0414
 from test_patients import patient_backend as patient_backend  # noqa: PLC0414
 from test_request_boundary import boundary_data as boundary_data  # noqa: PLC0414
+from test_w3_admission import admit_body, admit_request
+from test_w3_admission_controls import _capacity_body, _success, seed_waiting
 from test_w3_visit_races import _claimed_visit
 from test_w3_visits import visit_request
 from test_w4_file_migration import _bootstrap_roles
@@ -392,10 +394,10 @@ def test_populated_current_predecessor_preserves_claim_and_metadata(
     with migration.connect() as connection:
         assert _snapshot(connection) == upgraded
         assert _retained_rows(connection) == retained
-    _assert_archive_successor(migration, scripts, upgraded, retained)
+    _assert_archive_successor(migration, scripts, upgraded, retained, clinic)
 
 
-def _assert_archive_successor(migration, scripts, before, retained):
+def _assert_archive_successor(migration, scripts, before, retained, clinic):
     target = scripts / "versions" / f"{ARCHIVE_HEAD}.py"
     original = target.read_text(encoding="utf-8")
     marker = "\ndef downgrade() -> None:"
@@ -421,10 +423,10 @@ def _assert_archive_successor(migration, scripts, before, retained):
     with migration.connect() as connection:
         assert _snapshot(connection) == upgraded
         assert _retained_rows(connection) == retained
-    _assert_push_successor(migration, scripts, upgraded, retained)
+    _assert_push_successor(migration, scripts, upgraded, retained, clinic)
 
 
-def _assert_push_successor(migration, scripts, before, retained):
+def _assert_push_successor(migration, scripts, before, retained, clinic):
     target = scripts / "versions" / f"{PUSH_HEAD}.py"
     original = target.read_text(encoding="utf-8")
     marker = "\ndef downgrade() -> None:"
@@ -483,10 +485,10 @@ def _assert_push_successor(migration, scripts, before, retained):
     with migration.connect() as connection:
         assert _snapshot(connection) == upgraded
         assert _retained_rows(connection) == retained
-    _assert_metrics_successor(migration, scripts, upgraded, retained)
+    _assert_metrics_successor(migration, scripts, upgraded, retained, clinic)
 
 
-def _assert_metrics_successor(migration, scripts, before, retained):
+def _assert_metrics_successor(migration, scripts, before, retained, clinic):
     target = scripts / "versions" / f"{METRICS_HEAD}.py"
     original = target.read_text(encoding="utf-8")
     marker = "\ndef downgrade() -> None:"
@@ -512,10 +514,10 @@ def _assert_metrics_successor(migration, scripts, before, retained):
     with migration.connect() as connection:
         assert _snapshot(connection) == upgraded
         assert _retained_rows(connection) == retained
-    _assert_worker_successors(migration, scripts, upgraded, retained)
+    _assert_worker_successors(migration, scripts, upgraded, retained, clinic)
 
 
-def _assert_worker_successors(migration, scripts, before, retained):
+def _assert_worker_successors(migration, scripts, before, retained, clinic):
     discovery_head = "0084_b27_worker_integrations"
     _upgrade(migration, discovery_head)
     with migration.connect() as connection:
@@ -595,9 +597,18 @@ def _assert_worker_successors(migration, scripts, before, retained):
         assert _snapshot(connection) == preflight
         assert _retained_rows(connection) == retained
     _assert_f7_successor(migration, scripts, preflight, retained)
+    # A genuine signed admission receipt created at 0087 must replay at 0088.
+    _success(clinic, clinic.owner, "capacity", body=_capacity_body(clinic, 3))
+    waiting = seed_waiting(clinic)
+    admit = admit_body(clinic, waiting, physical_presence_confirmed=True)
+    admit_key = str(uuid4())
+    status, admitted = admit_request(clinic, clinic.owner, admit, admit_key)
+    assert status == 200, admitted
     with migration.connect() as connection:
         f7 = _snapshot(connection)
-    _assert_u05_successor(migration, scripts, f7, retained)
+        retained_now = _retained_rows(connection)
+    _assert_u05_successor(migration, scripts, f7, retained_now)
+    assert admit_request(clinic, clinic.owner, admit, admit_key) == (200, admitted)
 
 
 def _f7_security_catalog(connection):
