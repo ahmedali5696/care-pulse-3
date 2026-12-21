@@ -403,12 +403,13 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     console.log("US5_PHASE extra-case-admission");
     admission = await openAdmission(reception, nameOf(bravo), "MAIN");
     await expect(admission.getByText("Usable Doctor approval")).toBeVisible();
-    // R02 attached recovery: lose the first admission response, then retry the exact intent.
+    // R02 attached recovery: the server commits, the reply is lost as a 502, then the exact
+    // original command (same idempotency key and body) is retried.
     const admitKeys: string[] = [];
     await reception.route("**/api/queue/admit", async route => {
       if (route.request().method() !== "POST") { await route.continue(); return; }
       admitKeys.push(route.request().headers()["idempotency-key"] ?? "");
-      if (admitKeys.length === 1) { await route.fetch(); await route.abort("failed"); }
+      if (admitKeys.length === 1) { await route.fetch(); await route.fulfill({ status: 502, body: "{}" }); }
       else await route.continue();
     });
     await admission.getByRole("button", { name: "Confirm admission" }).click();
