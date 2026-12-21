@@ -53,10 +53,14 @@ export function DoctorControlsPanel({ lane, entry, onClose, onRefresh }: {
         `/api/queue/admission-confirmations/revocable?${query}`, { signal: scope });
       scope.throwIfAborted();
       const page = readDiscovery(data, entry.appointment_id, lane.service_date, lane.lane);
+      const lastOffset = page.total === 0 ? 0 : Math.floor((page.total - 1) / PAGE) * PAGE;
+      // The requested page can become empty when the total shrinks; reload the last real page.
+      if (page.offset > lastOffset || (page.items.length === 0 && page.offset > 0)) {
+        setOffset(lastOffset);
+        return;
+      }
       setDiscovery(page);
       setDiscoveryPhase("ready");
-      const lastOffset = page.total === 0 ? 0 : Math.floor((page.total - 1) / PAGE) * PAGE;
-      if (page.offset > lastOffset) setOffset(lastOffset);
     } catch {
       if (!scope.aborted) { setDiscovery(null); setDiscoveryPhase("error"); }
     }

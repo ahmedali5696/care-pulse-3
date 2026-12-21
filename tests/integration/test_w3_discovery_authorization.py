@@ -79,7 +79,7 @@ def test_database_discovery_requires_exact_signed_authorization(booking_clinic):
 
     # The F-01 activation boundary denies an out-of-contract pagination bound.
     with (
-        pytest.raises(DBAPIError) as denied,
+        pytest.raises(ContractError) as denied,
         signed_test_transaction(
             clinic,
             clinic.owner,
@@ -90,7 +90,9 @@ def test_database_discovery_requires_exact_signed_authorization(booking_clinic):
         ),
     ):
         pass
-    assert denied.value.orig.sqlstate == "42501"
+    assert denied.value.status_code == 403
+    assert isinstance(denied.value.__cause__, DBAPIError)
+    assert denied.value.__cause__.orig.sqlstate == "42501"
 
     # No registered proof: the API login gets no projection.
     with clinic.runtime.connect() as connection:

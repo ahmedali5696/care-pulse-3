@@ -421,16 +421,17 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     });
     await admission.getByRole("button", { name: "Confirm admission" }).click();
     await expect(admission.getByRole("button", { name: "Retry the uncertain change" })).toBeVisible();
+    expect(committedVisit).toMatch(/^[0-9a-f-]{36}$/);
     await admission.getByRole("button", { name: "Retry the uncertain change" }).click();
-    await expect(receipt).toBeVisible();
+    // Keep the interception until the committed Visit receipt is actually shown.
+    await expect(receipt).toContainText(committedVisit);
     await reception.unroute("**/api/queue/admit");
     expect(admitRequests).toHaveLength(2);
     expect(admitRequests[1]).toEqual(admitRequests[0]);
-    expect(committedVisit).toMatch(/^[0-9a-f-]{36}$/);
     await request(owner, "/api/visits/" + committedVisit);
-    await expect(receipt).toContainText(committedVisit);
     const admittedDetail = (await request<Appointment>(owner, "/api/appointments/" + bravoBooked.id)).data;
     expect(admittedDetail.status).toBe("In Examination");
+    expect((await queueOf(reception, today, "MAIN")).active_in_examination_count).toBe(2);
     await expect(laneRegion(reception, "MAIN").getByRole("listitem").filter({ hasText: nameOf(bravo) })).toHaveCount(0);
     await expect.poll(async () => Number(await cursorOf(reception)))
       .toBeGreaterThan(Number(cursorBefore));
@@ -463,6 +464,34 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     const afterAdmittedPlacement = await queueOf(reception, today, "MAIN");
     expect(afterAdmittedPlacement.entries.filter(entry => entry.classification === "ROUTINE")
       .map(entry => entry.appointment_id)).toEqual([foxtrotBooked.id, alphaBooked.id]);
+
+    console.log("US5_PHASE detached-recovery");
+    // A legitimate same-layout history entry, then Back while the request is unresolved.
+    await reception.getByRole("link", { name: "Patients", exact: true }).click();
+    await expect(reception).toHaveURL(/\/patients$/);
+    await reception.getByRole("link", { name: "Reception", exact: true }).click();
+    await expect(reception.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
+    await reception.route("**/api/queue/placement", async route => {
+      if (route.request().method() !== "POST") { await route.continue(); return; }
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
+      await route.fulfill({ status: 502, body: "{}" });
+    });
+    await reception.getByRole("button", { name: "Manual Routine placement" }).click();
+    placement = reception.getByRole("region", { name: "Manual Routine placement" });
+    await expect(placement).toBeVisible();
+    await placement.getByRole("button", { name: `Move ${nameOf(alpha)} up` }).click();
+    await placement.getByLabel("Reason").fill("Synthetic U-05 detached placement");
+    await placement.getByRole("button", { name: "Save placement" }).click();
+    await expect(placement.getByRole("button", { name: "Retry the uncertain change" })).toBeVisible();
+    await reception.goBack();
+    await expect(reception).toHaveURL(/\/patients$/);
+    await expect(reception.getByRole("heading", { name: "Unresolved clinic request" })).toBeVisible();
+    await reception.unroute("**/api/queue/placement");
+    await reception.getByRole("button", { name: "Check original request" }).click();
+    await expect(reception.getByRole("button", { name: "Review complete — continue" })).toBeVisible();
+    await reception.getByRole("button", { name: "Review complete — continue" }).click();
+    await expect(reception.getByRole("heading", { name: "Unresolved clinic request" })).toHaveCount(0);
   } finally {
     await ownerContext.close();
     await receptionContext.close();
