@@ -23,6 +23,7 @@ from test_w4_file_migration import _bootstrap_roles
 from test_w4_file_migration import role_engine as role_engine  # noqa: PLC0414
 
 HEAD = "0088_u05_confirmation_discovery"
+F7_HEAD = "0087_f7_collection_names"
 PREFLIGHT_HEAD = "0086_b27_preflight_discovery"
 F7_SIGNATURE = "f01_appointment_collection_patient_names(uuid[])"
 METRICS_HEAD = "0083_b26_metrics"
@@ -680,7 +681,7 @@ def _assert_f7_catalog(connection):
 def _assert_f7_successor(migration, scripts, before, retained):
     with migration.connect() as connection:
         security = _f7_security_catalog(connection)
-    target = scripts / "versions" / f"{HEAD}.py"
+    target = scripts / "versions" / f"{F7_HEAD}.py"
     original = target.read_text(encoding="utf-8")
     marker = "\ndef downgrade() -> None:"
     assert original.count(marker) == 1
@@ -689,15 +690,15 @@ def _assert_f7_successor(migration, scripts, before, retained):
         encoding="utf-8",
     )
     with pytest.raises(DBAPIError) as rejected:
-        _upgrade(migration, HEAD, scripts)
+        _upgrade(migration, F7_HEAD, scripts)
     assert rejected.value.orig.sqlstate == "22012"
     with migration.connect() as connection:
         assert _snapshot(connection) == before
         assert _retained_rows(connection) == retained
         assert _f7_security_catalog(connection) == security
-    _upgrade(migration, HEAD)
+    _upgrade(migration, F7_HEAD)
     with migration.connect() as connection:
-        assert _version(connection) == [HEAD]
+        assert _version(connection) == [F7_HEAD]
         assert _retained_rows(connection) == retained
         assert _f7_security_catalog(connection) == security
         after = _snapshot(connection)
@@ -708,7 +709,7 @@ def _assert_f7_successor(migration, scripts, before, retained):
         }
         assert [row for row in after[4] if row[0] != F7_SIGNATURE] == before[4]
         _assert_f7_catalog(connection)
-    _upgrade(migration, HEAD)
+    _upgrade(migration, F7_HEAD)
     with migration.connect() as connection:
         assert _snapshot(connection) == after
         assert _retained_rows(connection) == retained
