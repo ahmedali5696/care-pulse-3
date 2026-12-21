@@ -548,7 +548,7 @@
     "oldDayPresence": "Previous-day attendance",
     "oldDayPresenceConfirm": "I verified that this patient is physically present for admission on the original service date.",
     "extraCase": "Additional case",
-    "extraCaseRequired": "Examination capacity is full. A fresh, single-use Doctor approval for this case is required before admission. Ask the Doctor to issue it.",
+    "extraCaseRequired": "Another case is already in examination. A fresh, single-use Doctor approval for this case is required before admission. Ask the Doctor to issue it.",
     "usableApproval": "Usable Doctor approval",
     "approvalExpires": "Expires",
     "admitting": "Admitting…",
