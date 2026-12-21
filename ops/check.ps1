@@ -1240,6 +1240,20 @@ if [ "$foundation_db_lane" = true ] || { [ "$foundation_lane" = standard ] && [ 
   else
     w3_suites='w3_receipt_boundary w3_checkin w3_checkin_races w3_queue_scope w3_intake w3_intake_races w3_admission_controls w3_admission_confirmations w3_admission w3_admission_races w3_queue_policy w3_placement_races w3_visits w3_visit_races w3_cancel_replace w3_cancel_replace_races w3_reschedule w3_reschedule_races w3_bulk w3_bulk_races w3_reconciliation w3_day_review w3_cutoff_races w3_migration w3_operation_boundaries w3_boundary_security'
   fi
+  watchdog() {
+    while :; do
+      printf 'WATCH %s disk_root_mb=%s disk_docker_mb=%s mem_available_mb=%s swap_free_mb=%s\n' \
+        "$(date -u +%H:%M:%S)" \
+        "$(df -Pm / | awk 'NR==2{print $4}')" \
+        "$(df -Pm /var/lib/docker 2>/dev/null | awk 'NR==2{print $4}')" \
+        "$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)" \
+        "$(awk '/SwapFree/{print int($2/1024)}' /proc/meminfo)"
+      docker stats --no-stream --format 'WATCH stats {{.Name}} cpu={{.CPUPerc}} mem={{.MemUsage}}' 2>/dev/null || true
+      sleep 15
+    done
+  }
+  watchdog &
+  watchdog_pid=$!
   for suite in $w3_suites; do
     worker_fixture_args=()
     if [ "$suite" = w3_boundary_security ]; then
@@ -1271,12 +1285,14 @@ if [ "$foundation_db_lane" = true ] || { [ "$foundation_lane" = standard ] && [ 
       df -h / /var/lib/docker 2>/dev/null || df -h / || true
       free -m || true
       dmesg 2>/dev/null | tail -40 || true
+      kill "$watchdog_pid" 2>/dev/null || true
       exit 1
     fi
     if grep -Eq '[0-9]+ skipped|no tests ran' "$private/$suite.log"; then
       echo "FAIL mandatory Wave 3 evidence skipped: $suite"; exit 1
     fi
   done
+  kill "$watchdog_pid" 2>/dev/null || true
 fi
 if [ "$foundation_db_lane" = true ] || { [ "$foundation_lane" = standard ] && [ "${CP_B04_SPIKE:-false}" = false ] && [ "${CP_T133_MODE:-false}" = false ] && [ -z "${CP_T133_SHA:-}" ]; }; then
   if [ "$foundation_db_lane" = true ]; then
@@ -1787,6 +1803,8 @@ if story == 'us4':
         print(us4_capture_failure_marker(log) or 'US4 capture failure detail unavailable')
 elif story == 'us5':
     print(f'US5 failure: category={category} location={location}')
+    tail = Path(sys.argv[1]).read_text(encoding='utf-8', errors='replace').splitlines()[-60:]
+    print('\n'.join(re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', line).rstrip() for line in tail))
 else:
     print(f'US2 failure: category={category} location={location}')
 PY
