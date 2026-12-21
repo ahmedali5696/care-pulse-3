@@ -18,6 +18,7 @@ from test_followups_races import followup_clinic as followup_clinic  # noqa: PLC
 from test_patients import patient_backend as patient_backend  # noqa: PLC0414
 from test_request_boundary import boundary_data as boundary_data  # noqa: PLC0414
 from test_w3_admission import admit_body, admit_request
+from test_w3_admission_confirmations import _issue
 from test_w3_admission_controls import _capacity_body, _success, seed_waiting
 from test_w3_visit_races import _claimed_visit
 from test_w3_visits import visit_request
@@ -600,7 +601,15 @@ def _assert_worker_successors(migration, scripts, before, retained, clinic):
     # A genuine signed admission receipt created at 0087 must replay at 0088.
     _success(clinic, clinic.owner, "capacity", body=_capacity_body(clinic, 3))
     waiting = seed_waiting(clinic)
-    admit = admit_body(clinic, waiting, physical_presence_confirmed=True)
+    # The clinic already holds one In Examination Visit, so this additional
+    # admission needs a fresh case-specific Doctor confirmation.
+    approval = _issue(clinic, waiting)
+    admit = admit_body(
+        clinic,
+        waiting,
+        physical_presence_confirmed=True,
+        confirmation_id=approval["id"],
+    )
     admit_key = str(uuid4())
     status, admitted = admit_request(clinic, clinic.owner, admit, admit_key)
     assert status == 200, admitted
