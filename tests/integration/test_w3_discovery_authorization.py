@@ -13,6 +13,8 @@ from runtime_identity_fixture import registered_test_request, signed_test_transa
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from test_booking import booking_clinic as booking_clinic  # noqa: PLC0414
+from test_patients import patient_backend as patient_backend  # noqa: PLC0414
+from test_request_boundary import boundary_data as boundary_data  # noqa: PLC0414
 from test_w3_admission import waiting_case
 
 PATH = "/v1/queue/admission-confirmations/revocable"
