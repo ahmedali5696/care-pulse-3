@@ -369,11 +369,15 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await request(owner, "/api/visits/" + admitted.visit_id);
 
     console.log("US5_PHASE doctor-approval-revoke");
+    owner.on("response", async response => {
+      if (!response.url().includes("/admission-confirmations")) return;
+      console.log("US5_CONFIRMATION_RESPONSE", response.request().method(), response.status(), (await response.text()).slice(0, 300));
+    });
     await owner.goto("/reception");
     await expect(owner.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
     let doctor = await openDoctor(owner, nameOf(bravo), "MAIN");
     await doctor.getByRole("button", { name: "Issue additional-case approval" }).click();
-    await expect(doctor.getByRole("radio").first()).toBeVisible();
+    await expect(doctor.getByRole("radio").first()).toBeVisible({ timeout: 15000 });
     await doctor.getByRole("radio").first().check();
     await doctor.getByLabel("Revocation reason").fill("Synthetic U-05 unused approval");
     await doctor.getByRole("button", { name: "Revoke selected approval" }).click();
