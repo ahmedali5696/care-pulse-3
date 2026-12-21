@@ -1,5 +1,6 @@
 import { ApiError, type ApiEnvelope, type Command } from "../../lib/api";
 import { validDiscoveryPage } from "./discovery-page";
+import { completeLaneEntries, sameLanePage, validFirstLanePage } from "./lane-pages";
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -236,20 +237,15 @@ export async function fetchLaneSnapshot(
 ): Promise<QueueLane> {
   const first = await fetchLane(request, date, lane, 0, signal);
   const pages = Math.ceil(first.total_waiting / first.limit);
-  if (first.entries.length !== Math.min(first.limit, first.total_waiting)) throw unavailable();
+  if (!validFirstLanePage(first)) throw unavailable();
   const entries = [...first.entries];
   for (let page = 1; page < pages; page++) {
     const offset = page * first.limit;
     const next = await fetchLane(request, date, lane, offset, signal);
-    if (next.queue_day_id !== first.queue_day_id ||
-        next.queue_day_revision !== first.queue_day_revision || next.total_waiting !== first.total_waiting ||
-        next.offset !== offset || next.entries.length !== Math.min(first.limit, first.total_waiting - offset)) {
-      throw new ApiError(409, "STALE_REVISION");
-    }
+    if (!sameLanePage(first, next, offset)) throw new ApiError(409, "STALE_REVISION");
     entries.push(...next.entries);
   }
-  if (entries.length !== first.total_waiting ||
-      new Set(entries.map(entry => entry.queue_entry_id)).size !== entries.length) throw unavailable();
+  if (!completeLaneEntries(first.total_waiting, entries)) throw unavailable();
   return { ...first, entries };
 }
 
