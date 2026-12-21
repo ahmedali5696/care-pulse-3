@@ -871,13 +871,13 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
     core = inventory.REPORT_COUNTS["ordinary-db-core"]
     clinical = inventory.REPORT_COUNTS["ordinary-db-clinical"]
     assert not core.keys() & clinical.keys()
-    assert (sum(core.values()), sum(clinical.values())) == (537, 373)
-    assert (len(core), len(clinical)) == (16, 30)
+    assert (sum(core.values()), sum(clinical.values())) == (539, 373)
+    assert (len(core), len(clinical)) == (17, 30)
     assert list(clinical)[:2] == ["w3_boundary_security", "w3_queue_scope"]
     db = core | clinical
     stack = inventory.REPORT_COUNTS["ordinary-stack"]
-    assert (sum(db.values()), sum(stack.values())) == (910, 690)
-    assert (len(db), len(stack)) == (46, 51)
+    assert (sum(db.values()), sum(stack.values())) == (912, 691)
+    assert (len(db), len(stack)) == (47, 52)
     assert stack["sessions"] == 56
     assert stack["b05-backend"] == 44
     assert stack["b06"] == 62
@@ -887,7 +887,8 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
         stack["wave5-us2"],
         stack["wave5-us3"],
         stack["wave5-us4"],
-    ) == (1, 1, 1, 1, 1)
+        stack["wave5-us5"],
+    ) == (1, 1, 1, 1, 1, 1)
     assert db["w3_intake"] == 10
     assert (db["w3_queue_policy"], db["w3_placement_races"]) == (11, 4)
     assert (db["w3_visits"], db["w3_visit_races"], stack["w3_visit_bff"]) == (11, 10, 1)
@@ -958,9 +959,9 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
         stack["w4_metrics_missing_bound"],
     ) == (3, 3, 1)
     assert clinical["w4_preflight_cleanup"] == 10
-    assert sum(len(counts) for counts in inventory.REPORT_COUNTS.values()) == 104
+    assert sum(len(counts) for counts in inventory.REPORT_COUNTS.values()) == 106
     assert (
-        sum(sum(counts.values()) for counts in inventory.REPORT_COUNTS.values()) == 1818
+        sum(sum(counts.values()) for counts in inventory.REPORT_COUNTS.values()) == 1821
     )
     assert not db.keys() & stack.keys()
     assert not (
