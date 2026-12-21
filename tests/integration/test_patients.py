@@ -998,9 +998,9 @@ def browser_request(
         else:
             # A logged-out cookie has no live marker; leave the header absent so
             # the existing post-logout 401 assertions remain meaningful.
-            status, _, body = _request("/api/session", cookie=cookie)
-            if status == 200:
-                headers[EXPECTED_SESSION] = session_projection(body)[1]
+            session_status, _, session_body = _request("/api/session", cookie=cookie)
+            if session_status == 200:
+                headers[EXPECTED_SESSION] = session_projection(session_body)[1]
     if key:
         headers["Idempotency-Key"] = key
     status, _, raw = _request(
