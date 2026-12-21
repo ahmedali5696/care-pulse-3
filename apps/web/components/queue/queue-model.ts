@@ -221,6 +221,14 @@ export async function fetchLane(
   return readLane(data, date, lane);
 }
 
+export async function fetchVisit(
+  request: <T>(path: string, options?: { signal?: AbortSignal }) => Promise<T>,
+  visitId: string, signal: AbortSignal,
+): Promise<VisitSummary> {
+  const { data } = await request<ApiEnvelope<unknown>>(`/api/visits/${visitId}`, { signal });
+  return readVisit(data, visitId);
+}
+
 export function queueCommand(path: string, body: object): Command & { method: "POST" } {
   return { path, body: structuredClone(body), key: crypto.randomUUID(), method: "POST" };
 }

@@ -383,13 +383,13 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await expect(owner.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
     let doctor = await openDoctor(owner, nameOf(bravo), "MAIN");
     await doctor.getByRole("button", { name: "Issue additional-case approval" }).click();
-    await expect(doctor.getByRole("radio").first()).toBeVisible({ timeout: 15000 });
-    await doctor.getByRole("radio").first().check();
+    await expect(doctor.getByRole("radio", { name: /Additional-case approval/ }).first()).toBeVisible({ timeout: 15000 });
+    await doctor.getByRole("radio", { name: /Additional-case approval/ }).first().check();
     await doctor.getByLabel("Revocation reason").fill("Synthetic U-05 unused approval");
     await doctor.getByRole("button", { name: "Revoke selected approval" }).click();
     await expect(doctor.getByText("No unused approvals were issued by you for this case.", { exact: true })).toBeVisible();
     await doctor.getByRole("button", { name: "Issue additional-case approval" }).click();
-    await expect(doctor.getByRole("radio").first()).toBeVisible();
+    await expect(doctor.getByRole("radio", { name: /Additional-case approval/ }).first()).toBeVisible();
     await doctor.getByRole("button", { name: "Close" }).click();
     await reception.getByRole("button", { name: "Refresh queues" }).click();
 
@@ -403,7 +403,9 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
 
     console.log("US5_PHASE pause-resume");
     await owner.getByRole("button", { name: "Refresh queues" }).click();
-    doctor = await openDoctor(owner, nameOf(alpha), "MAIN");
+    await owner.getByRole("button", { name: "Queue controls" }).click();
+    doctor = owner.getByRole("region", { name: "Doctor queue controls" });
+    await expect(doctor).toBeVisible();
     await doctor.getByRole("button", { name: "Pause admission" }).click();
     await expect(doctor.getByRole("button", { name: "Resume admission" })).toBeVisible();
     await reception.getByRole("button", { name: "Refresh queues" }).click();

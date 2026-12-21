@@ -83,3 +83,11 @@ export function RoutineTurnNote({ lane }: { lane: QueueLane }) {
     depth: lane.late_depth ?? 0,
   })}</p>;
 }
+
+export function RetryUnknown({ onRetry }: { onRetry: () => void }) {
+  const t = useTranslations("queue");
+  return <div className={styles.section}>
+    <p role="alert" className={styles.error}>{t("unknownOutcome")}</p>
+    <button type="button" className="button-secondary" onClick={onRetry}>{t("retryUnknown")}</button>
+  </div>;
+}

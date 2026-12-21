@@ -11,11 +11,12 @@ import {
   type QueueEntry, type QueueLane, type RevokeProjection,
 } from "./queue-model";
 import styles from "./queue.module.css";
+import { RetryUnknown } from "./lanes";
 
 const PAGE = 10;
 
 export function DoctorControlsPanel({ lane, entry, onClose, onRefresh }: {
-  lane: QueueLane; entry: QueueEntry; onClose: () => void; onRefresh: () => void;
+  lane: QueueLane; entry: QueueEntry | null; onClose: () => void; onRefresh: () => void;
 }) {
   const t = useTranslations("queue");
   const { request, signal, recovery } = useProtectedSession();
@@ -30,11 +31,17 @@ export function DoctorControlsPanel({ lane, entry, onClose, onRefresh }: {
   const [selected, setSelected] = useState<string | null>(null);
   const [issued, setIssued] = useState<IssuedConfirmation | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const issuedStatus = useRef<HTMLParagraphElement>(null);
+  const revokeHeading = useRef<HTMLHeadingElement>(null);
   const busy = pauseCommand.pending || issueCommand.pending || revokeCommand.pending;
 
   useEffect(() => { heading.current?.focus(); }, []);
+  useEffect(() => {
+    setSelected(null); setRevokeReason(""); setIssued(null); setDiscovery(null); setOffset(0);
+  }, [entry?.appointment_id]);
 
   const loadDiscovery = useCallback(async (scope: AbortSignal, pageOffset: number) => {
+    if (!entry) return;
     setDiscoveryPhase("loading");
     const query = new URLSearchParams({
       appointment_id: entry.appointment_id, date: lane.service_date, lane: lane.lane,
@@ -49,7 +56,7 @@ export function DoctorControlsPanel({ lane, entry, onClose, onRefresh }: {
     } catch {
       if (!scope.aborted) { setDiscovery(null); setDiscoveryPhase("error"); }
     }
-  }, [entry.appointment_id, lane.service_date, lane.lane, request]);
+  }, [entry, lane.service_date, lane.lane, request]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -83,7 +90,7 @@ export function DoctorControlsPanel({ lane, entry, onClose, onRefresh }: {
   }
 
   function issue() {
-    if (recovery.isLocked() || busy) return;
+    if (!entry || recovery.isLocked() || busy) return;
     void issueCommand.send(
       queueCommand("/api/queue/admission-confirmations", {
         appointment_id: entry.appointment_id, patient_id: entry.patient_id,
@@ -105,6 +112,7 @@ export function DoctorControlsPanel({ lane, entry, onClose, onRefresh }: {
           setIssued(receipt); setOffset(0);
           setDiscoveryGeneration(previous => previous + 1);
           onRefresh();
+          requestAnimationFrame(() => issuedStatus.current?.focus());
         },
         onConflict: () => onRefresh(),
         onDefinitiveError: () => onRefresh(),
@@ -129,6 +137,7 @@ export function DoctorControlsPanel({ lane, entry, onClose, onRefresh }: {
           setRevokeReason(""); setSelected(null);
           setDiscoveryGeneration(previous => previous + 1);
           onRefresh();
+          requestAnimationFrame(() => revokeHeading.current?.focus());
         },
         onConflict: () => onRefresh(),
         onDefinitiveError: () => setDiscoveryPhase("error"),
@@ -141,7 +150,7 @@ export function DoctorControlsPanel({ lane, entry, onClose, onRefresh }: {
       <button type="button" className="button-secondary" disabled={recovery.locked} onClick={onClose}>{t("close")}</button>
     </div>
     <dl className={styles.controls}>
-      <div className={styles.control}><dt>{t("patient")}</dt><dd dir="auto">{entry.patient_name}</dd></div>
+      {entry && <div className={styles.control}><dt>{t("patient")}</dt><dd dir="auto">{entry.patient_name}</dd></div>}
       <div className={styles.control}><dt>{t("admissionState")}</dt><dd>{lane.paused ? t("paused") : t("open")}</dd></div>
       <div className={styles.control}><dt>{t("controlRevision")}</dt><dd className={styles.numeric}>{lane.control_revision}</dd></div>
       <div className={styles.control}><dt>{t("capacity")}</dt><dd className={styles.numeric}>{lane.active_in_examination_count} / {lane.examination_capacity}</dd></div>
@@ -150,13 +159,17 @@ export function DoctorControlsPanel({ lane, entry, onClose, onRefresh }: {
       <button type="button" className="button-secondary" disabled={recovery.locked || busy} onClick={togglePause}>
         {lane.paused ? t("resume") : t("pause")}
       </button>
-      <button type="button" className="button-secondary" disabled={recovery.locked || busy} onClick={issue}>
+      {entry && <button type="button" className="button-secondary" disabled={recovery.locked || busy} onClick={issue}>
         {t("issueApproval")}
-      </button>
+      </button>}
     </div>
-    {issued && <p role="status" className={styles.status}>{t("approvalIssued")} <bdi dir="ltr" className={styles.numeric}>{issued.id}</bdi> · {t("approvalExpires")} <bdi dir="ltr">{issued.expires_at}</bdi></p>}
-    <div className={styles.section}>
-      <h3>{t("revokeTitle")}</h3>
+    {pauseCommand.unknown && <RetryUnknown
+      onRetry={() => pauseCommand.unknown && pauseCommand.reconcile(pauseCommand.unknown)} />}
+    {issueCommand.unknown && <RetryUnknown
+      onRetry={() => issueCommand.unknown && issueCommand.reconcile(issueCommand.unknown)} />}
+    {issued && <p role="status" ref={issuedStatus} tabIndex={-1} className={styles.status}>{t("approvalIssued")} <bdi dir="ltr" className={styles.numeric}>{issued.id}</bdi> · {t("approvalExpires")} <bdi dir="ltr">{issued.expires_at}</bdi></p>}
+    {entry && <div className={styles.section}>
+      <h3 ref={revokeHeading} tabIndex={-1}>{t("revokeTitle")}</h3>
       {discoveryPhase === "loading" && <p role="status">{t("loading")}</p>}
       {discoveryPhase === "error" && <p role="alert" className={styles.error}>{t("errorRefresh")}</p>}
       {discoveryPhase === "ready" && discovery && (discovery.items.length === 0
@@ -164,6 +177,7 @@ export function DoctorControlsPanel({ lane, entry, onClose, onRefresh }: {
         : <ul className={styles.confirmationList}>
           {discovery.items.map(item => <li key={item.id} className={styles.confirmation}>
             <span><input type="radio" name="revocable" checked={selected === item.id}
+              aria-label={t("approvalOption", { id: item.id })}
               disabled={recovery.locked || busy}
               onChange={() => setSelected(item.id)} /> <bdi dir="ltr" className={styles.numeric}>{item.id}</bdi></span>
             <span>{t("approvalExpires")} <bdi dir="ltr">{item.expires_at}</bdi></span>
@@ -187,8 +201,8 @@ export function DoctorControlsPanel({ lane, entry, onClose, onRefresh }: {
           disabled={recovery.locked || busy || !selected || !revokeReason.trim()}
           onClick={revoke}>{t("revoke")}</button>
       </div>
-    </div>
-    {(pauseCommand.unknown || issueCommand.unknown || revokeCommand.unknown) &&
-      <p role="alert" className={styles.error}>{t("unknownOutcome")}</p>}
+      {revokeCommand.unknown && <RetryUnknown
+        onRetry={() => revokeCommand.unknown && revokeCommand.reconcile(revokeCommand.unknown)} />}
+    </div>}
   </section>;
 }

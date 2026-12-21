@@ -39,6 +39,21 @@ def test_database_discovery_requires_exact_signed_authorization(booking_clinic):
     day, lane = waiting["service_date"], waiting["lane"]
     query = discovery_query(appointment, day, lane)
 
+    # Effective privilege: the API login alone may execute the discovery read.
+    with clinic.migration.connect() as connection:
+        assert connection.scalar(
+            text(
+                """
+                SELECT has_function_privilege('carepulse_api','public.f01_b14_revocable()','EXECUTE')
+                    AND NOT has_function_privilege('public','public.f01_b14_revocable()','EXECUTE')
+                    AND NOT EXISTS (
+                        SELECT 1 FROM unnest(ARRAY['carepulse_runtime','carepulse_web','carepulse_worker',
+                            'carepulse_sender','carepulse_gate','carepulse_operator']) AS role_name
+                        WHERE has_function_privilege(role_name,'public.f01_b14_revocable()','EXECUTE'))
+                """
+            )
+        )
+
     # A valid signed PRIMARY Doctor context returns the exact bounded projection.
     with signed_test_transaction(
         clinic,

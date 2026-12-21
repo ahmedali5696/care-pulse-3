@@ -25,13 +25,14 @@ export default function ReceptionPage() {
   const locale = useLocale();
   const { request, signal, recovery, session, ready } = useProtectedSession();
   const heading = useRef<HTMLHeadingElement>(null);
+  const receiptHeading = useRef<HTMLHeadingElement>(null);
   const opener = useRef<HTMLElement | null>(null);
   const [date, setDate] = useState("");
   const [lanes, setLanes] = useState<Lanes>({ MAIN: null, EMERGENCY: null });
   const [phase, setPhase] = useState<"idle" | "loading" | "ready" | "error" | "denied">("idle");
   const [generation, setGeneration] = useState(0);
   const [selected, setSelected] = useState<Selected | null>(null);
-  const [doctorTarget, setDoctorTarget] = useState<Selected | null>(null);
+  const [doctorTarget, setDoctorTarget] = useState<{ lane: QueueLane; entry: QueueEntry | null } | null>(null);
   const [placing, setPlacing] = useState(false);
   const [admitted, setAdmitted] = useState<AdmitProjection | null>(null);
   const [visit, setVisit] = useState<VisitSummary | null>(null);
@@ -126,11 +127,19 @@ export default function ReceptionPage() {
     setSelected(null); setDoctorTarget(null); setPlacing(true);
   }
 
+  function openDoctorControls(button: HTMLElement) {
+    if (recovery.isLocked() || !lanes.MAIN) return;
+    opener.current = button;
+    setSelected(null); setPlacing(false);
+    setDoctorTarget({ lane: lanes.MAIN, entry: null });
+  }
+
   function showAdmitted(receipt: AdmitProjection) {
     setSelected(null); setDoctorTarget(null);
     setAdmitted(receipt);
     setAnnouncement({ role: "status", key: "admitted" });
     setGeneration(previous => previous + 1);
+    requestAnimationFrame(() => receiptHeading.current?.focus());
   }
 
   function changeDate(value: string) {
@@ -158,6 +167,8 @@ export default function ReceptionPage() {
       </label>
       <button type="button" className="button-secondary" disabled={recovery.locked || !date || phase === "loading"}
         onClick={() => refresh()}>{t("refresh")}</button>
+      {owner && main && <button type="button" className="button-secondary" disabled={recovery.locked}
+        onClick={event => openDoctorControls(event.currentTarget)}>{t("doctorControlsLane")}</button>}
     </div>
     {announcement && <p role={announcement.role} className={announcement.role === "alert" ? styles.error : styles.status}>
       {t(announcement.key)}
@@ -183,20 +194,24 @@ export default function ReceptionPage() {
     {selected && (() => {
       const lane = lanes[selected.lane.lane] ?? selected.lane;
       const entry = lane.entries.find(
-        candidate => candidate.queue_entry_id === selected.entry.queue_entry_id) ?? selected.entry;
+        candidate => candidate.queue_entry_id === selected.entry.queue_entry_id);
+      if (!entry) return null;
       return <AdmissionPanel lane={lane} entry={entry} head={laneHead(lane)}
         onClose={closePanel} onAdmitted={showAdmitted}
         onConflict={() => refresh("conflict")} />;
     })()}
     {doctorTarget && (() => {
       const lane = lanes[doctorTarget.lane.lane] ?? doctorTarget.lane;
-      const entry = lane.entries.find(
-        candidate => candidate.queue_entry_id === doctorTarget.entry.queue_entry_id) ?? doctorTarget.entry;
+      const target = doctorTarget.entry;
+      const entry = target
+        ? lane.entries.find(candidate => candidate.queue_entry_id === target.queue_entry_id) ?? null
+        : null;
+      if (target && !entry) return null;
       return <DoctorControlsPanel lane={lane} entry={entry} onClose={closePanel}
         onRefresh={() => setGeneration(previous => previous + 1)} />;
     })()}
     {admitted && <section className={styles.receipt} aria-labelledby="admitted-title">
-      <h2 id="admitted-title">{t("admittedTitle")}</h2>
+      <h2 id="admitted-title" ref={receiptHeading} tabIndex={-1}>{t("admittedTitle")}</h2>
       <dl>
         <div><dt>{t("admittedVisit")}</dt><dd><bdi dir="ltr">{admitted.visit_id}</bdi></dd></div>
         <div><dt>{t("appointment")}</dt><dd><bdi dir="ltr">{admitted.appointment_id}</bdi></dd></div>

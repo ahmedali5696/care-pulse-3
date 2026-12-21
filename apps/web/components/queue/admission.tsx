@@ -7,10 +7,11 @@ import { cairoToday } from "../appointments/calendar";
 import { useGuardedCommand } from "../appointments/guarded-command";
 import { useProtectedSession } from "../clinic-shell";
 import {
-  fetchLane, queueCommand, readAdmit, readUsableConfirmation,
+  fetchLane, fetchVisit, queueCommand, readAdmit, readUsableConfirmation,
   type AdmitProjection, type QueueEntry, type QueueLane, type UsableConfirmation,
 } from "./queue-model";
 import styles from "./queue.module.css";
+import { RetryUnknown } from "./lanes";
 
 export function AdmissionPanel({ lane, entry, head, onClose, onAdmitted, onConflict }: {
   lane: QueueLane; entry: QueueEntry; head: QueueEntry | null;
@@ -33,6 +34,9 @@ export function AdmissionPanel({ lane, entry, head, onClose, onAdmitted, onConfl
   const extra = lane.active_in_examination_count > 0;
 
   useEffect(() => { heading.current?.focus(); }, []);
+  useEffect(() => {
+    setReason(""); setPresence(false); setConfirmation(null); setConfirmationPhase("idle");
+  }, [entry.appointment_id]);
   useEffect(() => {
     if (!extra) { setConfirmationPhase("idle"); return; }
     const controller = new AbortController();
@@ -78,9 +82,14 @@ export function AdmissionPanel({ lane, entry, head, onClose, onAdmitted, onConfl
     void guarded.send(command, {
       validate: readAdmit,
       verify: async (receipt, scope, protectedRequest) => {
-        const fresh = await fetchLane(protectedRequest, lane.service_date, lane.lane, 0, scope);
+        const [fresh, visit] = await Promise.all([
+          fetchLane(protectedRequest, lane.service_date, lane.lane, 0, scope),
+          fetchVisit(protectedRequest, receipt.visit_id, scope),
+        ]);
         if (fresh.queue_day_revision < receipt.queue_day_revision) throw new ApiError(409, "STALE_REVISION");
-        return { kind: "queue", date: lane.service_date, lane: lane.lane, queueDayRevision: fresh.queue_day_revision, visitId: receipt.visit_id };
+        if (visit.visit_id !== receipt.visit_id || visit.appointment_id !== receipt.appointment_id ||
+            visit.patient_id !== receipt.patient_id) throw new ApiError(409, "STALE_REVISION");
+        return { kind: "queue", date: lane.service_date, lane: lane.lane, queueDayRevision: fresh.queue_day_revision, visitId: visit.visit_id };
       },
       reconcile: async (scope, protectedRequest) => {
         await fetchLane(protectedRequest, lane.service_date, lane.lane, 0, scope);
@@ -120,7 +129,8 @@ export function AdmissionPanel({ lane, entry, head, onClose, onAdmitted, onConfl
       {confirmation && <p className={styles.status}>{t("usableApproval")} <bdi dir="ltr" className={styles.numeric}>{confirmation.id}</bdi> · {t("approvalExpires")} <bdi dir="ltr">{confirmation.expires_at}</bdi></p>}
     </div>}
     {error && <p role="alert" className={styles.error}>{t("admitError")}</p>}
-    {guarded.unknown && <p role="alert" className={styles.error}>{t("unknownOutcome")}</p>}
+    {guarded.unknown && <RetryUnknown
+      onRetry={() => guarded.unknown && guarded.reconcile(guarded.unknown)} />}
     <div className={styles.actions}>
       <button type="button" className="button-primary"
         disabled={recovery.locked || guarded.pending || blocked}
