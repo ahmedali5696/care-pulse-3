@@ -289,6 +289,33 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     expect(firstEmergency.lane).toBe("EMERGENCY");
     expect(secondEmergency.lane).toBe("EMERGENCY");
 
+    console.log("US5_PHASE marker-matrix");
+    const markerPairs: [string, string][] = [
+      ["GET", "/api/queue?date=" + today + "&lane=MAIN"],
+      ["POST", "/api/queue/placement"],
+      ["POST", "/api/queue/admit"],
+      ["POST", "/api/queue/pause"],
+      ["POST", "/api/queue/admission-confirmations"],
+      ["GET", "/api/queue/admission-confirmations/usable?appointment_id=" + urgentAppointment.id + "&date=" + today + "&lane=MAIN"],
+      ["POST", "/api/queue/admission-confirmations/" + urgentAppointment.id + "/revoke"],
+      ["GET", "/api/queue/admission-confirmations/revocable?appointment_id=" + urgentAppointment.id + "&date=" + today + "&lane=MAIN"],
+    ];
+    for (const [method, path] of markerPairs) {
+      expect(await reception.evaluate(async ({ method, path }) => (await fetch(path, {
+        method, headers: { "X-Requested-With": "XMLHttpRequest" }, credentials: "same-origin", cache: "no-store",
+      })).status, { method, path })).toBe(401);
+    }
+    const queuePath = "/api/queue?date=" + today + "&lane=MAIN";
+    expect(await reception.evaluate(async (path) => (await fetch(path, {
+      headers: { "X-CarePulse-Expected-Session": "0".repeat(64) }, cache: "no-store",
+    })).status, queuePath)).toBe(401);
+    expect(await reception.evaluate(async (path) => {
+      const headers = new Headers();
+      headers.append("X-CarePulse-Expected-Session", "0".repeat(64));
+      headers.append("X-CarePulse-Expected-Session", "1".repeat(64));
+      return (await fetch(path, { headers, cache: "no-store" })).status;
+    }, queuePath)).toBe(401);
+
     console.log("US5_PHASE placement");
     const cursorBefore = await cursorOf(reception);
     await reception.getByRole("button", { name: "Manual Routine placement" }).click();
