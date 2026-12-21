@@ -830,9 +830,11 @@ def _assert_u05_catalog(connection):
         {"signature": predecessor},
     ).all() == ["carepulse_identity_owner"]
     route = connection.scalar(
-        text(
-            "SELECT pg_get_functiondef('f01_private.route_purpose(text,text)'::regprocedure)"
-        )
+        text("""
+        SELECT pg_get_functiondef(p.oid) FROM pg_proc p
+        JOIN pg_namespace n ON n.oid=p.pronamespace
+        WHERE n.nspname='f01_private' AND p.proname='route_purpose' AND p.pronargs=2
+    """)
     )
     assert (
         "WHEN p_method='GET' AND p_path='/v1/queue/admission-confirmations/revocable' "
