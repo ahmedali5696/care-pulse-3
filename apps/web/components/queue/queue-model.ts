@@ -1,4 +1,5 @@
 import { ApiError, type ApiEnvelope, type Command } from "../../lib/api";
+import { validDiscoveryPage } from "./discovery-page";
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -202,8 +203,8 @@ export function readDiscovery(value: unknown, appointment: string, date: string,
   if (!record(value) || value.appointment_id !== appointment || value.date !== date ||
     value.lane !== lane || !revision(value.control_revision) || !integer(value.limit, 1) ||
     value.limit > 100 || !revision(value.offset) || !revision(value.total) ||
-    !Array.isArray(value.items) || value.items.length > value.limit ||
-    value.items.length > value.total || value.offset + value.items.length > value.total) throw unavailable();
+    !Array.isArray(value.items) ||
+    !validDiscoveryPage(value.offset, value.total, value.limit, value.items.length)) throw unavailable();
   value.items.forEach((item) => {
     if (!record(item) || !uuid(item.id) || !instant(item.expires_at)) throw unavailable();
   });
