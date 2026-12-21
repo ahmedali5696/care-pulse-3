@@ -133,6 +133,35 @@ Current clients (including actual HTTP/browser fixtures) must discover a real ma
 
 See [SC-01–SC-15 acceptance](../spec.md#t029r02-session-continuity-acceptance), [transient model](../data-model.md#transient-ui-state), [assignment](../tasks.md#batch-1--functional-integrity) and [current evidence](../quickstart.md#2026-12-09--t029-po-functional-and-technical-acceptance-native-obligations-transferred-to-t035). Subsequent implementation, review and final exact-SHA proof remain separately gated.
 
+### PROPOSED U-05 queue route/method additions (PO AND SECURITY APPROVAL REQUIRED)
+
+**Status: PROPOSED 2026-12-21. This does not change the 12 approved pairs or any requirement above; it extends them only for U-05 after PO, BFF/identity and Security approval.** Require exactly one `X-CarePulse-Expected-Session` on all requests to these queue BFF method/path pairs, using the same parsing, constant-time comparison against the same validated actor instance used for signing, sanitized 401/no-store-before-forwarding and no-echo/no-forwarding rules as [Request-time enforcement](#request-time-enforcement-and-compatibility). `{id}` is the existing validated UUID segment.
+
+| Method | Browser path | Existing signed purpose |
+| --- | --- | --- |
+| GET | `/api/queue` | QUEUE_READ |
+| POST | `/api/queue/placement` | QUEUE_PLACEMENT |
+| POST | `/api/queue/admit` | QUEUE_ADMIT |
+| POST | `/api/queue/pause` | QUEUE_PAUSE |
+| POST | `/api/queue/admission-confirmations` | QUEUE_CONFIRMATION_ISSUE |
+| GET | `/api/queue/admission-confirmations/usable` | QUEUE_CONFIRMATION_USABLE |
+| POST | `/api/queue/admission-confirmations/{id}/revoke` | QUEUE_CONFIRMATION_REVOKE |
+| GET | `/api/queue/admission-confirmations/revocable` | QUEUE_CONFIRMATION_DISCOVERY (only if the separately proposed discovery contract is approved) |
+
+The eighth pair is conditional: it exists only with the [proposed Doctor-only discovery contract](#proposed-u-05-doctor-only-admission-confirmation-discovery) and its separately approved BFF route. Until then, the seven existing pairs are the complete U-05 set. The current queue route (`apps/web/app/api/queue/[[...path]]/route.ts`) sets no expected-session precondition; this amendment would add it for exactly these pairs and no others.
+
+**Compatibility:** update every current caller in the same change: `tests/integration/test_patients.py::browser_request` (used by the current Wave 3 BFF, Visit BFF and reconciliation BFF suites) and the raw browser request helpers in `tests/e2e/wave5-us2.spec.ts`, `wave5-us3.spec.ts` and `wave5-us4.spec.ts`. Discover a real marker; never fabricate one or add a bypass. Preserve every predecessor selector, report identity and assertion. The cross-origin `/api/queue/admit` ingress case keeps its existing 403 because origin/CSRF rejection precedes actor resolution. Historical 0040 and bounded Compatibility 0040-to-0046 are unchanged. **Enforced deployment compatibility boundary:** the Reception UI and the queue BFF enforcing these markers must ship from the same reviewed Web artifact and be deployed and rolled back together. Mixed-version operation (old UI with the enforcing BFF, or new UI with a predecessor BFF) is outside the supported boundary; this amendment makes no fail-closed or graceful-degradation claim for it, and the predecessor R02 mixed-version sentence is not relied on for U-05 and remains subject to its own correction approval. A successful `GET /api/session` does not prove that a predecessor Web build enforces markers on queue routes. Any staged deployment or rollback that cannot guarantee the pairing requires a separately approved version boundary. No marker in logs, URLs, durable storage, analytics, shared caches, audit or public evidence.
+
+**Deployment compatibility verification gate (proposed):**
+- **Single artifact:** Reception UI and the enforcing queue BFF are one reviewed Next build. Deploy and roll back that whole artifact atomically at the ingress; no route-by-route or BFF-only rollout. Record the reviewed commit and build identity/digest, and verify through the ingress that the served Reception document and the `/api/queue` handler come from the same build. The exact probe is chosen at implementation; a mismatch blocks the rollout.
+- **Already-open browsers:** an open tab keeps the JS it loaded, so after rollout or rollback it is an old client until a fresh document load. Before declaring enforcement active for a clinic, the operator must either verify all Reception tabs were reloaded or signed out, or gate queue access (hold the queue routes at the ingress) until that verification is complete, and record which; scheduling outside operating hours is only a way to achieve one of these, not a third option. A missing-marker 401 in logs is a signal of an old client, not proof of graceful handling; that tab must reload, and no mutation from it is supported. The predecessor R02 mixed-version sentence is not relied on.
+- **Rollout:** verify the exact pairing in the ingress or an internal canary, then switch the clinic at once. Overlapping old/new instances are outside the supported boundary; if the ingress cannot pin queue traffic to one version, wait for a quiet window.
+- **Rollback and recovery:** rollback of the Web artifact alone does not restore readiness. Production rollback compatibility (Web, API and database, including the forward-only discovery migration remaining applied) or forward recovery is a separately approved production gate; synthetic acceptance approves neither. For synthetic acceptance, restore the same reviewed predecessor artifact for UI and BFF together and reload open tabs. Never leave the new BFF with old UI, or the reverse.
+- **Synthetic acceptance is not production readiness:** exact-SHA Full and native review prove synthetic engineering behavior only. Production deployment still requires the separate PO/Security/Operations approvals and the open production gates (SECURITY-POLICY-NUMERICS, OPEN-OPS-01/02/03, OPEN-FILES-01, #2 ingress/NAT throttle, #5 provider/credential custody, #18 policy gates).
+- **SC-14 stays independent:** the existing SC-14 criterion (current/affected older consumers, exact session DTO, existing auth flows, predecessor coverage, mixed-version behavior) keeps its own evidence owner and is neither reinterpreted nor closed by this U-05 gate. Its mixed-version wording remains subject to the owners' correction decision.
+
+**Acceptance evidence (after approval):** parameterized missing/malformed/forged/other-session/duplicate/combined header denials for every applicable pair, each proving sanitized 401, no forwarded private request (`f01_private.requests` watermark) and zero domain/receipt/write effects; one valid-marker positive per pair; and the retained predecessor suites executing with real markers.
+
 ## Supporting-contract approval boundaries
 
 These proposals resolve design shape for independent review; they do not close the execution gates in tasks.md. PRD FR-013/014/037/059a/071 and BR-036, Domain INV-09/13/25/37, the System Design's BFF/F-01 boundary and the existing B-06/07/11/17/24 contracts remain authoritative. Reuse their calculations, transactions and custody; do not introduce pricing administration for ordinary Receptionists, a second settings store or a device permission system.
@@ -147,6 +176,74 @@ These proposals resolve design shape for independent review; they do not close t
 | U-07 / T014 | Attachment discovery; PO + B-21/F-01 attachment/storage/identity and Security reviewers | Approve the class/state/ownership visibility, pagination and patient-target signed purpose before implementation; separately approve/assign the narrow SQL successor/ACL. No shared grant with session capability or device reads. |
 
 Existing [#26](https://github.com/ahmedali5696/care-pulse-3/issues/26) identity/writer review and [#24](https://github.com/ahmedali5696/care-pulse-3/issues/24)/[#25](https://github.com/ahmedali5696/care-pulse-3/issues/25) amended-contract acceptance remain independent obligations; this planning edit supplies no closure evidence. [#5](https://github.com/ahmedali5696/care-pulse-3/issues/5) owns production delivery-key/provider custody and [#18](https://github.com/ahmedali5696/care-pulse-3/issues/18) production policy gates. No Issue is created, changed or closed. Unresolved dispositions are recorded at the end of the supporting proposals below.
+
+## Proposed U-05 Doctor-only admission-confirmation discovery
+
+**Status: PROPOSED 2026-12-21. PO AND SECURITY APPROVAL REQUIRED. No route, grant, migration or executable evidence exists, and this does not change the existing B-14 usable read or revoke command.** This proposal exists because `GET /queue/admission-confirmations/usable` (`f01_b14_usable()`) is an admission handoff filtered by current admission mode and Pause, while `POST /queue/admission-confirmations/{id}/revoke` (`f01_b14_mutate()`) is issuer-scoped and remains permitted in Receptionist-only mode and while paused with the current `DoctorControl` revision. A Doctor therefore cannot reliably rediscover an unconsumed approval after reload or fresh sign-in without broadening the usable lookup, which is not proposed.
+
+**Owners and reviewers:** U-05/T011; PO; B-14 queue/admission; F-01 identity/DB; Security. Separate approval and assignment of any SQL/grant execution are required.
+
+### Exact route, request and actor
+
+- Browser `GET /api/queue/admission-confirmations/revocable?appointment_id=<uuid>&date=<YYYY-MM-DD>&lane=MAIN|EMERGENCY&limit=<1-100>&offset=<0-2147483647>` through the existing queue BFF to private `GET /v1/queue/admission-confirmations/revocable`, signed purpose `QUEUE_CONFIRMATION_DISCOVERY`.
+- Strict `RevocableConfirmationQuery` in `apps/api/carepulse/queue/admission_contracts.py`: required `appointment_id: UUID`, canonical `date` (same validator as `UsableConfirmationQuery`), `lane: Literal["MAIN","EMERGENCY"]`, `limit: int = 50` and `offset: int = 0` under the shared grammar below; unknown or duplicate fields reject 422.
+- Only a live `DOCTOR_OWNER` may read. Tenant, staff, session, security revision and role come from the signed envelope and `protected_transaction`, never from the query. Both Receptionist variants, including a delegated Manager, receive the existing sanitized 403.
+
+### Pagination grammar over the canonical signed query
+
+The API DTO and F-01 validation consume the query the shared signer already produced; this proposal does not modify the signer. `apps/web/auth/signing.ts::canonicalQuery` and `apps/api/carepulse/identity/signing.py::canonical_query` decode each name/value (`+` as space), re-encode with `-._~` safe, keep repeats and sort pairs by encoded name then value. `_validate_envelope` rejects any envelope whose query is not already canonical. Validation therefore parses `identity.query` with `parse_qsl(..., keep_blank_values=True)`, compares the exact multiset of pairs (never the raw browser order), and never re-sorts or re-signs. For the valid parameter set the signer's order is `appointment_id`, `date`, `lane`, `limit`, `offset`.
+
+| Element | Exact rule on the canonical pairs |
+| --- | --- |
+| Parameter set | exactly one each of `appointment_id`, `date`, `lane`; at most one each of `limit`, `offset`; nothing else |
+| `appointment_id` | UUID compared by parsed value (the signer preserves hex case) |
+| `date` | canonical `YYYY-MM-DD` calendar date |
+| `lane` | exactly `MAIN` or `EMERGENCY` |
+| `limit` | ASCII decimal `^[1-9][0-9]{0,2}$` and 1-100; omitted -> 50 |
+| `offset` | ASCII decimal `^(0|[1-9][0-9]{0,9})$` and <= 2147483647; omitted -> 0 |
+| Rejected | empty value, sign, leading zero (`00`, `01`), decimal/exponent, embedded space or other non-digit, duplicate pair, unknown parameter, non-canonical date or lane -> 422 |
+
+The `offset` ceiling is 2,147,483,647: PostgreSQL takes a bigint OFFSET, but the projection cannot exceed a 32-bit row count, the value stays an exact JavaScript safe integer, and the existing reconciliation DTO uses the same int32 bound. It is finite, not an invitation to page that far.
+
+F-01 builds `b14_body` from the canonical pairs with effective defaults (50/0), so SQL and the DTO validate the same command. Omission and explicit default are semantically equal but are different signed queries; the UI always sends both explicitly so retries and refetches keep one exact query.
+
+Boundary cases run raw input through the actual signer and assert the canonical result, not a hand-written string: any parameter order (canonicalized and accepted); `limit=%31` or percent-encoded date digits (normalized to the valid canonical value and accepted); omitted `limit` and/or `offset` (defaults); `offset` without `limit` (accepted with limit 50); `limit=1`, `limit=100`, `offset=0`, `offset=2147483647` (accepted); `limit=0/101/01/1.0/1e2/-1/` (422); `offset=2147483648/01/1.5/-1/` (422); duplicate pairs, unknown parameter, `lane=main` and `date=2026-1-1` (422); empty values (422). Raw `+`, `%20` or an empty pair are normalized to a space or rejected by the signer/BFF before forwarding; a non-canonical envelope assertion confirms the API rejects hand-built non-canonical queries without changing the signer.
+
+Representative exact-count query evidence: seed N=limit+1 matching stored-ISSUED rows for the case plus one other-Appointment and one other-Doctor row. Page 1 returns exactly `limit` rows, page 2 exactly one, and their union is N with no duplicate or omission while `total=N` on both; N=limit returns one full page and an empty second page; N=0 returns empty items and `total=0`; an offset beyond the total returns empty items with the total unchanged; foreign rows are never counted.
+
+### Visibility and exact response
+
+- Resolve the tenant's QueueDay for the signed original `date`/`lane`, then the Appointment by `appointment_id` with matching Patient, Doctor, date, lane, `status='Waiting'` and an ACTIVE QueueEntry. Foreign, missing or mismatched targets and terminal/closed cases return generic 404 before any row is disclosed.
+- Return only confirmations for that exact tenant, Appointment, Patient, QueueDay, date and lane whose `issuing_doctor_staff_id` is the signed Doctor and whose stored `state='ISSUED'`. Do not filter by admission mode or Pause. Do not call them usable: stored-ISSUED rows may be expired or revision-stale; the Doctor decides whether to revoke, and the locked revoke writer remains decisive.
+- Success `{data:{appointment_id,date,lane,control_revision,limit,offset,total,items:[{id,issued_at,expires_at}]},revision:<appointment_revision>}`. `items` is ordered by `issued_at DESC, id ASC` and bounded; `control_revision` is the current `DoctorControl.revision` required by `RevokeConfirmationCommand`. No patient identity, reason, policy snapshot, admission-bound revisions, audit history or other Doctors' approvals.
+- The read performs no domain, history, audit, outbox or receipt write, and never issues, consumes or revokes a confirmation.
+
+### Minimal forward-only F-01 database scope (separate SQL approval)
+
+No existing purpose provides this visibility. After separate approval, one forward-only successor to the actual current head would:
+
+1. extend the existing `f01_private.route_purpose(text,text)` with exactly `GET /v1/queue/admission-confirmations/revocable -> QUEUE_CONFIRMATION_DISCOVERY`;
+2. extend the current `public.f01_register_proof(...)` validation only for that GET: exact query grammar/order, canonical date and UUID, `b14_target_id = appointment_id`, and `b14_body` = the exact parsed query command; no mutation fields;
+3. add one branch to `public.f01_b14_authority()` restricted to that purpose and `r.role='DOCTOR_OWNER'`, preserving every existing purpose/role/stage condition verbatim; and
+4. add `public.f01_b14_revocable() RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp`, with `REVOKE ALL ... FROM PUBLIC` and `GRANT EXECUTE ... TO carepulse_api` only.
+
+No new table or column, no table/column grant, no RLS change and no broad SELECT. The existing `f01_b14_valid_case`, `f01_b14_case_projection`, `f01_b14_usable`, `f01_b14_mutate`, revoke writer, receipt validation and published migrations remain unchanged. Exact markers, grants and the successor revision must be reviewed against the actual head; this document names none.
+
+**Migration acceptance (previously required criteria retained):** any successor must prove, against its actual immediate predecessor: PostgreSQL effective privileges (exact metadata/table ACLs, FORCE RLS, PUBLIC and inherited membership, `carepulse_api`-only EXECUTE for the new function and no new table or column grant); fresh and populated upgrade (representative QueueDay, QueueEntry, DoctorAdmissionConfirmation, admission receipt and Visit data preserved across first and second upgrade, with forward-only downgrade refusal); atomic migration failure (an injected failure leaves no partial function, grant or schema change and the predecessor remains usable); and authentic F-01 predecessor receipt replay with published migrations unchanged. If the migration head changes, update the exact CI schema pin(s) (currently `ops/foundation_acceptance.py::ORDINARY_SCHEMA`), inventory, docs and tests together while preserving every predecessor report count and identity digest. Execution remains subject to separate SQL approval.
+
+### Compatibility
+
+- Additive route with no predecessor consumer; older Web builds never call it. The BFF forwards it only after this exact method/path is registered.
+- Its marker pair is mandatory only once the route exists; the seven existing U-05 pairs are covered by the marker amendment above.
+- Current callers discover a real marker; no test bypass. Historical 0040 and bounded Compatibility 0040-to-0046 keep their own source boundary and gain no new purpose.
+
+### Acceptance evidence (after approval)
+
+- Doctor fresh sign-in/reload in Receptionist-only mode and while paused discovers only own stored-ISSUED approvals for the exact visible Waiting case, with current control revision; a case with none returns an empty page.
+- Both Receptionist variants (including Manager) denied 403; foreign/mismatched date/lane/case and terminal targets 404; missing/malformed/duplicate/extra query 422; page bounds and stable ordering.
+- Reasoned revoke from discovery succeeds with the current control revision; stale control revision, already consumed/revoked and non-issuer denial; consume-versus-revoke race yields one lawful outcome.
+- Read-side effect inventory proves no domain/history/audit/outbox/receipt change.
+- **Direct PostgreSQL authorization (separate additive report):** using the actual `carepulse_api` database login in a real bound transaction, a valid signed PRIMARY `QUEUE_CONFIRMATION_DISCOVERY` request for the Doctor's own visible case returns the exact projection. The same login gets no rows and the documented denial for: no F-01 binding; a different signed purpose; a Receptionist (ordinary or Manager) context; and a mismatched target (signed Appointment A with B's ID/date/lane, or another tenant). For non-PRIMARY, register the real PRIMARY discovery request, then attempt to bind that same registered proof at `RECEIPT_RECOVERY` (and another non-PRIMARY stage) through `bound_transaction`; assert the denial arises at that actual binding/activation boundary (SQLSTATE 42501) before any projection, without manufacturing GUCs or an authorized recovery digest. Assert SQLSTATE mapping (42501 for binding/purpose/stage/role denials, P0002 with no rows for a mismatched or foreign target; HTTP remains the existing sanitized 403/404) and zero domain or receipt effects. Execute in the separate additive `w3_discovery_authorization` report of `ordinary-db-core`; preserve every predecessor report count and identity digest and record the new report's exact collected count and digest at implementation.
 
 ## PO-approved U-04 server-authoritative Urgent quotation
 
