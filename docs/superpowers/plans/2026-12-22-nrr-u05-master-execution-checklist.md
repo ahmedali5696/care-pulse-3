@@ -415,3 +415,51 @@ Never declare final acceptance on behalf of the independent reviewer or PO.
 - 2026-12-22 update: `SELFTEST PASS`; Z1, Z2 and S1 PASS in scoped runs; one full run reached 11/12 PASS with Z2 PARTIAL and a cleanup failure, both then corrected (native compositor frame is the readable visual witness at 400%; API-based product-settings restore). Subsequent full attempts were blocked by the Receptionist account login throttle (`NR-E05`), an observed environmental constraint.
 - T010 contract question: the queue projection exposes only the current `routine_cursor`; no per-row historical late-at-check-in flag exists. The implemented cue is current-only ("Missed turn", explicitly not a late check-in record). If the approved display requires historical classification, a PO/owner contract decision is required.
 - 2026-12-22 14:31Z full U-05 profile: **PASS 12/12** (`Z1 Z2 X1 A1 P1 M1 D1 S1 S2 R1 R2 H1`), zero blockers, zero limitations, cleanup `browsers=stopped nvda=stopped speechPoller=stopped runtime=ready settings=restored productSettings=restored`, full lifecycle gate true, packet `.tools/native-review/evidence/u05-app817712ae-run817712ae-20261222T143135Z`.
+- 2026-12-22 final candidate `45dd8cebc7912e57f441cdc60dbf4dbc2041b163` (pushed): runtime refreshed to the exact SHA, then the final cold-start acceptance run **PASS 12/12**, 42 cells, zero blockers/limitations, cleanup all verified, runtime verify/start/status/status-after all exit 0, NVDA launched by the runner and stopped, runner dirty false, 8 runner file hashes, packet `.tools/native-review/evidence/u05-app45dd8ceb-run45dd8ceb-20261222T144434Z`. `applicationDirty=true` is solely the untracked user artifact `apps/web/.impeccable/surfaces/app-clinic-reception-page-tsx.md`.
+- Exact-SHA Full Foundation dispatched at `45dd8ce`: run 51085772951.
+- Full Foundation 51085772951 (attempt 1) **FAILED** only in `ordinary-stack`: the new issue lost-response witness asserted HTTP 200 while the committed issue reply was 201; all PostgreSQL lanes passed, including the extended discovery witnesses. Diagnosed from the failed-step log and corrected to accept any committed 2xx in `b08bcaf`.
+- New candidate `b08bcaf1e0e486a0e7ee79ea5bc22c5a30a5d27f`: runtime refreshed to the exact SHA and the cold-start acceptance run passed **12/12** again, packet `.tools/native-review/evidence/u05-appb08bcaf1-runb08bcaf1-20261222T151200Z`. Full Foundation re-dispatched: run 51092162036.
+
+---
+
+## Final evidence register (2026-12-22)
+
+**Accepted executable candidate:** `b08bcaf1e0e486a0e7ee79ea5bc22c5a30a5d27f`
+
+- Full Foundation run [51092162036](https://github.com/ahmedali5696/care-pulse-3/actions/runs/51092162036) attempt 1: all seven jobs success, five same-attempt receipt ZIPs digest-verified, `FOUNDATION_FULL_ACCEPTED sha=b08bcaf1e0e486a0e7ee79ea5bc22c5a30a5d27f run=51092162036 attempt=1`.
+- Previous accepted baseline `f66e062cf21222c5300ae4ce9c03ded85004b991`, run 50919241628/1, retained as historical evidence with its original scope.
+- Failed intermediate [51085772951](https://github.com/ahmedali5696/care-pulse-3/actions/runs/51085772951) at `45dd8ce`: only `ordinary-stack` failed because the new issue lost-response witness asserted HTTP 200 while the committed reply was 201. All PostgreSQL lanes passed, including the extended discovery witnesses. Corrected in `b08bcaf` to accept any committed 2xx.
+
+**Native Review Runner (final packet):** `.tools/native-review/evidence/u05-appb08bcaf1-runb08bcaf1-20261222T151200Z`
+
+- PASS 12/12 (Z1 Z2 X1 A1 P1 M1 D1 S1 S2 R1 R2 H1), 42 cells, zero blockers, zero limitations.
+- Cleanup: browsers stopped, NVDA stopped, speech poller stopped, runtime Ready, NVDA settings restored, product settings restored.
+- Binding: application SHA requested and runtime-verified `b08bcaf1...`, HEAD `b08bcaf1...`, runner SHA `b08bcaf1...` dirty false, eight runner file hashes, profile SHA-256 `b404521fe541357e41a87c36b1736f010053fa94e72ef6c99e531bbd9d090671`.
+- `applicationDirty=true` is solely the untracked user artifact `apps/web/.impeccable/surfaces/app-clinic-reception-page-tsx.md`; the runtime is built from `git archive` of the exact accepted SHA.
+
+**Retained historical evidence with its original limitations**
+
+- Packet 020928Z at `817712a`: its blanket 12/12 verdict is invalid (blank Receptionist AR 400% frame, DOM-click opening, label-based focus assertion, missing action-level announcements, leftover NVDA). Valid observations are retained: OS zoom metrics for four role/locale cells, 40 action-linked Tab deltas, four named focus returns, 16 Reception renders and the scoped X1/A1/P1/M1/D1 readbacks.
+- The `4b42781` packet and all scoped/diagnostic packets (including today's Z1/Z2 scoped runs and the blocked throttle attempts) are bounded or superseded; none is full acceptance.
+
+**New evidence (this correction round)**
+
+- NRR acceptance packet above; runner self-test `SELFTEST PASS` under Windows PowerShell 5.1.19041.
+- Web unit suites at pinned Node 24.22.1: `signing`, `delivery-material`, `format`, `guarded-recovery`, `discovery-page`, `missed-turn` - all pass; `pnpm typecheck` and `pnpm lint` pass (0 errors).
+- Discovery pagination/total/ordering/complete-page/empty-page witnesses added to the real signed PostgreSQL report and executed green in `ordinary-db-core`.
+- R02 issue/revoke lost-response witnesses, Doctor lane-qualified accessible name assertion and the U-05 E2E suite executed green in `ordinary-stack`.
+- Python unit layer locally: 1312 passed, 6 skipped, 51 failed - every failure is a missing local dev dependency (for example `http_ece`, `alembic`), not a code regression; the CI `unit` job passed.
+
+**Corrected defects**
+
+- NRR: private staging and minimal packet projections, extended privacy scan, owner-only ACL and reparse verification, image-readability validation, process ownership and mandatory cleanup, supported NVDA termination, genuine keyboard-only panel open/close with exact opener identity, per-cell real-zoom evidence, verdict/artifact gates and atomic command publication.
+- Product/UI: Doctor row-control accessible name includes the lane (EN/AR); current Routine missed-turn row cue added and unit-tested.
+
+**Remaining PARTIAL / BLOCKED / UNVERIFIED (T010/T011 stay unchecked)**
+
+- Historical late-at-check-in per-row classification: not derivable from the approved queue projection; the shipped cue is explicitly current-only. A PO/owner contract decision is required if a historical label is wanted.
+- Action-linked EN/AR announcements for Pause, denial, conflict, recovery and Visit receipt are not fully captured by the NRR; only Tab/open/close speech is bound per action.
+- T010/T011 completion, independent final review and PO acceptance remain open.
+- Production gates and Issues #25/#26 remain separate and unmutated; no merge, deployment, release or U-06 work.
+
+Post-acceptance documentation note: this register is documentation-only. The accepted executable SHA remains `b08bcaf1e0e486a0e7ee79ea5bc22c5a30a5d27f`; later documentation commits do not change the tested executable or mandatory acceptance code.
