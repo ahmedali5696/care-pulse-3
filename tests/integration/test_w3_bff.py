@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from threading import Barrier
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 from carepulse.db import transaction
@@ -14,7 +15,7 @@ from test_patients import invited_patients as invited_patients  # noqa: PLC0414
 from test_pricing import _patch as pricing_patch
 from test_schedule import CAIRO, SERVICE_DAY, _config
 from test_schedule import _patch as schedule_patch
-from test_sessions import _database
+from test_sessions import _database, _login
 from test_w3_queue_policy import placement_body
 
 
@@ -409,6 +410,14 @@ def test_independent_browser_sessions_issue_and_retrieve_exact_confirmation(
             }
         ],
     }
+    # Discovery survives a fresh Doctor sign-in: a new session finds the same
+    # stored-ISSUED approval without any read-side effect.
+    fresh_owner = _login(
+        SimpleNamespace(email=sessions.owner_email, password=sessions.owner_password)
+    )
+    status, fresh_discovered = browser_request(fresh_owner, discovery_path)
+    assert status == 200, fresh_discovered
+    assert fresh_discovered["data"] == discovered["data"]
     _denied(browser_request(receptionist, discovery_path), 403, "FORBIDDEN")
     for cookie, candidate in (
         (foreign, discovery_path),

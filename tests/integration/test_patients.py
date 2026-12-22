@@ -1056,7 +1056,11 @@ def invited_patients(disposable_ci):
         status, _, raw = _request("/api/session", cookie=cookie)
         assert status == 200
         return SimpleNamespace(
-            clinic=clinic, cookie=cookie, staff=json.loads(raw)["data"]["id"]
+            clinic=clinic,
+            cookie=cookie,
+            staff=json.loads(raw)["data"]["id"],
+            email=email,
+            password=password,
         )
 
     owner, other = invite_owner(), invite_owner()
@@ -1105,6 +1109,8 @@ def invited_patients(disposable_ci):
     receptionist = _login(SimpleNamespace(email=address, password=password))
     return SimpleNamespace(
         owner=owner.cookie,
+        owner_email=owner.email,
+        owner_password=owner.password,
         receptionist=receptionist,
         other=other.cookie,
         clinic=owner.clinic,
