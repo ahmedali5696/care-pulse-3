@@ -302,6 +302,21 @@ def _deny(clinic, actor, body, expected, *, key=None):
     assert admission_effects(clinic) == before
 
 
+def _routine_cursor(clinic, waiting):
+    with clinic.migration.connect() as connection:
+        return connection.scalar(
+            text("""
+                SELECT q.routine_cursor FROM public.queue_days q
+                JOIN public.queue_entries e ON e.queue_day_id=q.id
+                WHERE e.organization_id=:tenant AND e.appointment_id=:appointment
+            """),
+            {
+                "tenant": clinic.tenant,
+                "appointment": UUID(waiting["appointment_id"]),
+            },
+        )
+
+
 def _admit(clinic, actor, body, *, key=None):
     key = key or str(uuid4())
     before = admission_effects(clinic)
@@ -374,6 +389,57 @@ def test_selected_lane_head_and_explicit_exception(
         )
     _admit(clinic, actor, body)
     _deny(clinic, actor, body, 409)
+
+
+def test_manager_has_exactly_ordinary_receptionist_admission_authority(
+    booking_clinic,
+):
+    import faulthandler
+
+    # Diagnostic: dump every thread's stack after 180 s so a lane deadlock
+    # names its own cause instead of timing out silently.
+    faulthandler.dump_traceback_later(180)
+    clinic = booking_clinic
+    _owner_changes_manager(clinic, True, 0)
+    manager = _fresh_receptionist_session(clinic, 1)
+    _success(clinic, clinic.owner, "capacity", body=_capacity_body(clinic, 3))
+
+    # BOTH: the Manager admits the Waiting MAIN head like a Receptionist.
+    _success(clinic, clinic.owner, "mode", body=_mode_body(clinic, "BOTH"))
+    first = waiting_case(clinic)
+    _admit(
+        clinic,
+        manager,
+        admit_body(clinic, first, physical_presence_confirmed=True),
+    )
+
+    # RECEPTIONIST: the Manager still admits; the additional-case approval is
+    # Doctor-issued because issuing stays Doctor-only.
+    _success(clinic, clinic.owner, "mode", body=_mode_body(clinic, "RECEPTIONIST"))
+    second = waiting_case(clinic)
+    approval = _issue(clinic, second)
+    _admit(
+        clinic,
+        manager,
+        admit_body(
+            clinic,
+            second,
+            physical_presence_confirmed=True,
+            confirmation_id=approval["id"],
+        ),
+    )
+
+    # DOCTOR: no Manager admission authority and no Routine cursor movement.
+    _success(clinic, clinic.owner, "mode", body=_mode_body(clinic, "DOCTOR"))
+    third = waiting_case(clinic)
+    cursor = _routine_cursor(clinic, third)
+    _deny(
+        clinic,
+        manager,
+        admit_body(clinic, third, physical_presence_confirmed=True),
+        403,
+    )
+    assert _routine_cursor(clinic, third) == cursor
 
 
 def test_original_day_presence_archive_and_denial_guards(booking_clinic):
