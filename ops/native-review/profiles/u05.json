@@ -52,7 +52,14 @@
       "role": "OWNER",
       "title": "Doctor Pause/Resume with Receptionist readback",
       "steps": [
-        { "step": "pauseContract" }
+        {
+          "step": "pauseContract",
+          "labels": {
+            "queueControls": { "en": "Queue controls", "ar": "تحكم الطابور" },
+            "pause": { "en": "Pause admission", "ar": "إيقاف القبول" },
+            "resume": { "en": "Resume admission", "ar": "استئناف القبول" }
+          }
+        }
       ]
     },
     {

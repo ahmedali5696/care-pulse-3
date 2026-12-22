@@ -441,6 +441,16 @@ function Send-CorrelatedKeys($Context, $Session, [string]$Keys, [int]$Times = 1,
     return $actions
 }
 
+function Invoke-WithSpeech($Context, [string]$Name, [scriptblock]$Action) {
+    $offset = Get-CurrentSpeechOffset $Context
+    & $Action
+    Start-Sleep -Milliseconds 1200
+    $speech = (Get-SpeechDelta $Context.SpeechFile $offset).Text.Trim()
+    $relative = "speech\$Name.txt"
+    Write-Utf8File (Join-Path $Context.EvidenceRoot $relative) ($speech + "`n")
+    return [pscustomobject]@{ Speech = $speech; Artifact = $relative }
+}
+
 # ---------------------------------------------------------------------------
 # LocalDev, NVDA and packet lifecycle
 # ---------------------------------------------------------------------------
@@ -966,7 +976,7 @@ function Invoke-PauseContract($Step, $Context) {
     $phase = 'pause'
     [void](Send-SessionCommand $owner @{ cmd = 'click'; selector = 'button:has-text("Queue controls")' })
     [void](Send-SessionCommand $owner @{ cmd = 'waitFor'; selector = '#doctor-controls-title' })
-    [void](Send-SessionCommand $owner @{ cmd = 'click'; selector = 'button:has-text("Pause admission")' })
+    $pauseAnnouncement = Invoke-WithSpeech $Context 'P1-pause-en' { [void](Send-SessionCommand $owner @{ cmd = 'click'; selector = 'button:has-text("Pause admission")' }) }
     $paused = Wait-LanePaused $owner $true
     if (-not $paused.paused) { Stop-Failed 'NR-A02' 'Pause did not take effect' @{} }
     Add-Cell $Context 'pause' 'PASS' '' @() @{ paused = $paused.paused; controlRevision = $paused.control_revision } | Out-Null
@@ -985,15 +995,38 @@ function Invoke-PauseContract($Step, $Context) {
     [void](Send-SessionCommand $owner @{ cmd = 'waitFor'; selector = '#lane-MAIN' })
     [void](Send-SessionCommand $owner @{ cmd = 'click'; selector = 'button:has-text("Queue controls")' })
     [void](Send-SessionCommand $owner @{ cmd = 'waitFor'; selector = '#doctor-controls-title' })
-    [void](Send-SessionCommand $owner @{ cmd = 'click'; selector = 'button:has-text("Resume admission")' })
+    $resumeAnnouncement = Invoke-WithSpeech $Context 'P1-resume-en' { [void](Send-SessionCommand $owner @{ cmd = 'click'; selector = 'button:has-text("Resume admission")' }) }
     $resumed = Wait-LanePaused $owner $false
     if ($resumed.paused) { Stop-Failed 'NR-A02' 'Resume did not take effect' @{} }
     Add-Cell $Context 'resume' 'PASS' '' @() @{ paused = $resumed.paused; controlRevision = $resumed.control_revision } | Out-Null
+    $phase = 'pause-ar'
+    [void](Send-SessionCommand $owner @{ cmd = 'setLocale'; locale = 'ar' })
+    [void](Send-SessionCommand $owner @{ cmd = 'goto'; path = '/reception' })
+    [void](Send-SessionCommand $owner @{ cmd = 'waitFor'; selector = '#lane-MAIN' })
+    [void](Send-SessionCommand $owner @{ cmd = 'clickText'; en = $Step.labels.queueControls.en; ar = $Step.labels.queueControls.ar })
+    [void](Send-SessionCommand $owner @{ cmd = 'waitFor'; selector = '#doctor-controls-title' })
+    $pauseAr = Invoke-WithSpeech $Context 'P1-pause-ar' { [void](Send-SessionCommand $owner @{ cmd = 'clickText'; en = $Step.labels.pause.en; ar = $Step.labels.pause.ar }) }
+    [void](Wait-LanePaused $owner $true)
+    $resumeAr = Invoke-WithSpeech $Context 'P1-resume-ar' { [void](Send-SessionCommand $owner @{ cmd = 'clickText'; en = $Step.labels.resume.en; ar = $Step.labels.resume.ar }) }
+    [void](Wait-LanePaused $owner $false)
+    [void](Send-SessionCommand $owner @{ cmd = 'setLocale'; locale = 'en' })
+    $announcements = [ordered]@{
+        pauseEn = $pauseAnnouncement.Speech; resumeEn = $resumeAnnouncement.Speech
+        pauseAr = $pauseAr.Speech; resumeAr = $resumeAr.Speech
+    }
+    $silent = @($announcements.Keys | Where-Object { -not $announcements[$_] })
+    Add-Cell $Context 'announcements' $(if ($silent.Count) { 'PARTIAL' } else { 'PASS' }) $(if ($silent.Count) { 'silent command announcements: ' + ($silent -join ', ') } else { '' }) @(
+        $pauseAnnouncement.Artifact, $resumeAnnouncement.Artifact, $pauseAr.Artifact, $resumeAr.Artifact
+    ) $announcements | Out-Null
     Write-JsonFile (Join-Path $Context.EvidenceRoot 'metrics\P1-pause-contract.json') ([ordered]@{
         paused = $paused.paused; resumedPaused = $resumed.paused
         receptionistAdmitDisabledWhilePaused = @($buttons | ForEach-Object { $_.disabled })
         pausedAlertCount = $pausedAlert.count
+        announcements = $announcements
     })
+    if ($silent.Count) {
+        Stop-Partial 'NR-E07' 'command announcements were not captured in both locales' @{ silent = $silent; announcements = $announcements }
+    }
     } catch {
         Add-Cell $Context $phase (Get-FailureDisposition $_.Exception.Message) $_.Exception.Message @() $_.Exception.Data['Observed'] | Out-Null
         throw
