@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "master": "TEMPLATE",
+  "title": "Annotated starting point for a future Master native review profile",
+  "_notes": [
+    "Copy this file to <master>.json and replace every EXAMPLE value.",
+    "A scenario is a list of steps; the runner executes them in order in the named role session.",
+    "Never put an email, password, session cookie, invitation link or reset link in a profile.",
+    "Use setup steps through product UI/API only; direct SQL and guard bypass are out of scope.",
+    "Set requiredScenarios to the scenario IDs that must PASS for exit code 0.",
+    "H1 is a packet-level hygiene scenario; keep it last and keep its single hygiene step."
+  ],
+  "roles": {
+    "OWNER": { "expectedRole": "DOCTOR_OWNER" },
+    "RECEPTIONIST": { "expectedRole": "RECEPTIONIST", "operationalManager": false }
+  },
+  "defaultViewports": [
+    { "name": "desktop", "width": 1440, "height": 900 },
+    { "name": "tablet", "width": 820, "height": 1180 },
+    { "name": "mobile-320", "width": 320, "height": 800 }
+  ],
+  "requiredScenarios": [ "EXAMPLE", "H1" ],
+  "scenarios": [
+    {
+      "id": "EXAMPLE",
+      "role": "OWNER",
+      "title": "EXAMPLE: navigate, capture, and assert one observable outcome",
+      "steps": [
+        { "step": "goto", "path": "/reception" },
+        { "step": "waitFor", "selector": "#lane-MAIN" },
+        { "step": "setLocale", "locale": "en" },
+        { "step": "metrics", "name": "EXAMPLE-metrics", "assertNoOverflow": true },
+        { "step": "capture", "kind": "shot", "name": "EXAMPLE-screen" },
+        { "step": "capture", "kind": "aria", "name": "EXAMPLE-screen" },
+        { "step": "capture", "kind": "uia", "name": "EXAMPLE-uia" },
+        { "step": "note", "text": "Replace with a real assertion or a Master-specific contract step." }
+      ]
+    },
+    {
+      "id": "H1",
+      "role": "OWNER",
+      "title": "Packet hygiene",
+      "steps": [ { "step": "hygiene" } ]
+    }
+  ]
+}

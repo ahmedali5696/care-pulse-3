@@ -48,6 +48,11 @@ def control_request(
             "/v1/queue/admission-confirmations/usable",
             "QUEUE_CONFIRMATION_USABLE",
         ),
+        "revocable": (
+            "GET",
+            "/v1/queue/admission-confirmations/revocable",
+            "QUEUE_CONFIRMATION_DISCOVERY",
+        ),
     }[operation]
     return queue_request(
         clinic,

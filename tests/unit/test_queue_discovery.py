@@ -76,6 +76,7 @@ def _projection(**changes: object) -> dict:
 
 def test_query_defaults_bounds_and_canonical_decimals() -> None:
     assert (_query().limit, _query().offset) == (50, 0)
+    assert (_query(limit="1").limit, _query(limit="100").limit) == (1, 100)
     assert _query(limit="100", offset="2147483647").limit == 100
     for change in (
         {"limit": "101"},

@@ -386,6 +386,30 @@ def test_replay_revocation_and_bound_revision_reissue_while_paused(booking_clini
     another = _issue(clinic, waiting)
     assert another["id"] not in (issued["id"], fresh["id"])
     assert _confirmation_rows(clinic)[:2] == stale
+    # Doctor-only discovery: one total, deterministic order, complete pages.
+    discovery = _query(waiting)
+    status, full = control_request(clinic, owner, "revocable", query=discovery)
+    assert status == 200 and full["data"]["total"] == 2, full
+    collected = []
+    for offset in ("0", "1"):
+        status, page = control_request(
+            clinic,
+            owner,
+            "revocable",
+            query={**discovery, "limit": "1", "offset": offset},
+        )
+        assert status == 200 and page["data"]["total"] == 2, page
+        assert len(page["data"]["items"]) == 1
+        collected.append(page["data"]["items"][0]["id"])
+    status, beyond = control_request(
+        clinic, owner, "revocable", query={**discovery, "limit": "1", "offset": "2"}
+    )
+    assert (
+        status == 200 and beyond["data"]["items"] == [] and beyond["data"]["total"] == 2
+    )
+    assert [item["id"] for item in full["data"]["items"]] == collected
+    issued_times = [item["issued_at"] for item in full["data"]["items"]]
+    assert issued_times == sorted(issued_times, reverse=True)
     _denied(clinic, clinic.receptionist, "usable", 404, query=_query(waiting))
     _success(
         clinic,
@@ -395,6 +419,17 @@ def test_replay_revocation_and_bound_revision_reissue_while_paused(booking_clini
         confirmation_id=another["id"],
     )
     assert _effects(clinic)[7] == before_revoke[7]
+    _success(
+        clinic,
+        owner,
+        "revoke",
+        body=_revoke_body(clinic),
+        confirmation_id=fresh["id"],
+    )
+    status, empty = control_request(clinic, owner, "revocable", query=discovery)
+    assert (
+        status == 200 and empty["data"]["items"] == [] and empty["data"]["total"] == 0
+    )
 
 
 def test_issue_denies_every_revision_and_ineligible_target(booking_clinic):

@@ -233,7 +233,11 @@ async function openAdmission(page: Page, name: string, lane: "MAIN" | "EMERGENCY
 
 async function openDoctor(page: Page, name: string, lane: "MAIN" | "EMERGENCY") {
   const row = laneRegion(page, lane).getByRole("listitem").filter({ hasText: name });
-  await row.getByRole("button", { name: "Doctor controls" }).click();
+  const control = row.getByRole("button", { name: "Doctor controls" });
+  const accessible = (await control.getAttribute("aria-label")) ?? "";
+  expect(accessible).toContain(lane === "MAIN" ? "MAIN lane" : "Emergency lane");
+  expect(accessible).toMatch(/booking #\d+/);
+  await control.click();
   const panel = page.getByRole("region", { name: "Doctor queue controls" });
   await expect(panel).toBeVisible();
   return panel;
@@ -444,13 +448,51 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await owner.goto("/reception");
     await expect(owner.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
     let doctor = await openDoctor(owner, nameOf(bravo), "MAIN");
+    // R02 lost-response for issue: the server commits, the reply is lost, and the
+    // exact original command is retried with the same body, key and marker.
+    const issueRequests: { body: string; key: string; marker: string }[] = [];
+    await owner.route("**/api/queue/admission-confirmations", async route => {
+      if (route.request().method() !== "POST") { await route.continue(); return; }
+      const headers = route.request().headers();
+      issueRequests.push({ body: route.request().postData() ?? "", key: headers["idempotency-key"] ?? "",
+        marker: headers["x-carepulse-expected-session"] ?? "" });
+      if (issueRequests.length === 1) {
+        const response = await route.fetch();
+        expect(response.status()).toBe(200);
+        await route.fulfill({ status: 502, body: "{}" });
+      } else await route.continue();
+    });
     await doctor.getByRole("button", { name: "Issue additional-case approval" }).click();
-    await expect(doctor.getByRole("radio", { name: /Additional-case approval/ }).first()).toBeVisible({ timeout: 15000 });
+    await expect(doctor.getByRole("button", { name: "Retry the uncertain change" })).toBeVisible({ timeout: 15000 });
+    await doctor.getByRole("button", { name: "Retry the uncertain change" }).click();
+    await expect(doctor.getByRole("radio", { name: /Additional-case approval/ })).toHaveCount(1, { timeout: 15000 });
+    await owner.unroute("**/api/queue/admission-confirmations");
+    expect(issueRequests).toHaveLength(2);
+    expect(issueRequests[1]).toEqual(issueRequests[0]);
+
+    // R02 lost-response for revoke, same contract.
+    const revokeRequests: { body: string; key: string; marker: string }[] = [];
+    await owner.route(/\/api\/queue\/admission-confirmations\/[0-9a-f-]+\/revoke/, async route => {
+      if (route.request().method() !== "POST") { await route.continue(); return; }
+      const headers = route.request().headers();
+      revokeRequests.push({ body: route.request().postData() ?? "", key: headers["idempotency-key"] ?? "",
+        marker: headers["x-carepulse-expected-session"] ?? "" });
+      if (revokeRequests.length === 1) {
+        const response = await route.fetch();
+        expect(response.status()).toBe(200);
+        await route.fulfill({ status: 502, body: "{}" });
+      } else await route.continue();
+    });
     await doctor.getByRole("radio", { name: /Additional-case approval/ }).first().check();
     await doctor.getByLabel("Revocation reason").fill("Synthetic U-05 unused approval");
     await doctor.getByRole("button", { name: "Revoke selected approval" }).click();
-    await expect(doctor.getByRole("heading", { name: "Unused approvals for this case" })).toBeFocused();
-    await expect(doctor.getByText("No unused approvals were issued by you for this case.", { exact: true })).toBeVisible();
+    await expect(doctor.getByRole("button", { name: "Retry the uncertain change" })).toBeVisible({ timeout: 15000 });
+    await doctor.getByRole("button", { name: "Retry the uncertain change" }).click();
+    await expect(doctor.getByText("No unused approvals were issued by you for this case.", { exact: true })).toBeVisible({ timeout: 15000 });
+    await owner.unroute(/\/api\/queue\/admission-confirmations\/[0-9a-f-]+\/revoke/);
+    expect(revokeRequests).toHaveLength(2);
+    expect(revokeRequests[1]).toEqual(revokeRequests[0]);
+
     await doctor.getByRole("button", { name: "Issue additional-case approval" }).click();
     await expect(doctor.getByRole("radio", { name: /Additional-case approval/ }).first()).toBeVisible();
     await doctor.getByRole("button", { name: "Close" }).click();

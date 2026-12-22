@@ -4,6 +4,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { cairoToday } from "../appointments/calendar";
 import { formatCairoDate } from "../../lib/format";
 import type { QueueEntry, QueueLane } from "./queue-model";
+import { missedTurn } from "./missed-turn";
 import styles from "./queue.module.css";
 
 type LaneSectionProps = {
@@ -50,6 +51,8 @@ export function LaneSection({
             <span>{t("bookingNumber")} <span className={styles.numeric}>{entry.booking_number}</span></span>
             {entry.routine_rank !== null &&
               <span>{t("routineRank")} <span className={styles.numeric}>{entry.routine_rank}</span></span>}
+            {missedTurn(entry, lane) &&
+              <span className={styles.badge} title={t("missedTurnDetail", { cursor: lane.routine_cursor })}>{t("missedTurn")}</span>}
             <span>{label(entry.classification)} · {label(entry.service_type)}</span>
             <span>{t("originalDate")} <bdi>{formatCairoDate(entry.service_date, locale)}</bdi></span>
           </div>
@@ -58,7 +61,7 @@ export function LaneSection({
               aria-label={t("admitNamed", { name: entry.patient_name, lane: t(lane.lane === "MAIN" ? "mainLane" : "emergencyLane"), number: entry.booking_number })}
               onClick={event => onAdmit(entry, event.currentTarget)}>{t("admit")}</button>
             {canDoctor && <button type="button" className="button-secondary" disabled={locked}
-              aria-label={t("doctorNamed", { name: entry.patient_name, number: entry.booking_number })}
+              aria-label={t("doctorNamed", { name: entry.patient_name, lane: t(lane.lane === "MAIN" ? "mainLane" : "emergencyLane"), number: entry.booking_number })}
               onClick={event => onDoctor(entry, event.currentTarget)}>{t("doctorControls")}</button>}
           </div>
         </li>)}

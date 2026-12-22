@@ -1,0 +1,135 @@
+{
+  "schemaVersion": 1,
+  "master": "U-05",
+  "title": "U-05 reception queue native accessibility and rendered review",
+  "expectedOrganizationId": "bc7460b8-787a-40b3-9783-b302ca13f1ae",
+  "roles": {
+    "OWNER": { "expectedRole": "DOCTOR_OWNER" },
+    "RECEPTIONIST": { "expectedRole": "RECEPTIONIST", "operationalManager": false }
+  },
+  "defaultViewports": [
+    { "name": "desktop", "width": 1440, "height": 900 },
+    { "name": "tablet", "width": 820, "height": 1180 },
+    { "name": "mobile-320", "width": 320, "height": 800 },
+    { "name": "zoom200-equivalent", "width": 640, "height": 450 }
+  ],
+  "requiredScenarios": [ "Z1", "Z2", "X1", "A1", "P1", "M1", "D1", "S1", "S2", "R1", "R2", "H1" ],
+  "scenarios": [
+    {
+      "id": "Z1",
+      "role": "OWNER",
+      "title": "Actual OS-level zoom for Owner EN/AR at the real window viewport",
+      "steps": [
+        { "step": "zoomMatrix", "session": "OWNER", "locales": [ "en", "ar" ] }
+      ]
+    },
+    {
+      "id": "Z2",
+      "role": "RECEPTIONIST",
+      "title": "Actual OS-level zoom for Receptionist EN/AR at the real window viewport",
+      "steps": [
+        { "step": "zoomMatrix", "session": "RECEPTIONIST", "locales": [ "en", "ar" ] }
+      ]
+    },
+    {
+      "id": "X1",
+      "role": "OWNER",
+      "title": "Ensure enough Waiting and Routine queue cases through supported product actions",
+      "steps": [
+        { "step": "queueFixtures", "minimumWaiting": 3, "minimumRoutine": 2 }
+      ]
+    },
+    {
+      "id": "A1",
+      "role": "OWNER",
+      "title": "Admission-mode permission truth table and role-specific controls",
+      "steps": [
+        { "step": "admissionContract" }
+      ]
+    },
+    {
+      "id": "P1",
+      "role": "OWNER",
+      "title": "Doctor Pause/Resume with Receptionist readback",
+      "steps": [
+        { "step": "pauseContract" }
+      ]
+    },
+    {
+      "id": "M1",
+      "role": "RECEPTIONIST",
+      "title": "Manual Routine placement move, reason, save and server readback",
+      "steps": [
+        { "step": "placementExercise" }
+      ]
+    },
+    {
+      "id": "D1",
+      "role": "OWNER",
+      "title": "Doctor-only approval discovery and revoke while paused in Receptionist-only mode",
+      "steps": [
+        { "step": "discoveryContract" }
+      ]
+    },
+    {
+      "id": "S1",
+      "role": "OWNER",
+      "title": "Action-correlated NVDA announcements and focus restoration for Owner EN/AR",
+      "steps": [
+        { "step": "speechWalk", "session": "OWNER", "locales": [ "en", "ar" ], "tabs": 10 }
+      ]
+    },
+    {
+      "id": "S2",
+      "role": "RECEPTIONIST",
+      "title": "Action-correlated NVDA announcements and focus restoration for Receptionist EN/AR",
+      "steps": [
+        { "step": "speechWalk", "session": "RECEPTIONIST", "locales": [ "en", "ar" ], "tabs": 10 }
+      ]
+    },
+    {
+      "id": "R1",
+      "role": "OWNER",
+      "title": "Owner reception render matrix EN/AR at four widths",
+      "steps": [
+        {
+          "step": "matrix", "session": "OWNER", "kind": "reception",
+          "locales": [ "en", "ar" ],
+          "viewports": [
+            { "name": "desktop", "width": 1440, "height": 900 },
+            { "name": "tablet", "width": 820, "height": 1180 },
+            { "name": "mobile-320", "width": 320, "height": 800 },
+            { "name": "zoom200-equivalent", "width": 640, "height": 450 }
+          ],
+          "paths": [ "/reception" ]
+        }
+      ]
+    },
+    {
+      "id": "R2",
+      "role": "RECEPTIONIST",
+      "title": "Receptionist reception render matrix EN/AR at four widths",
+      "steps": [
+        {
+          "step": "matrix", "session": "RECEPTIONIST", "kind": "reception",
+          "locales": [ "en", "ar" ],
+          "viewports": [
+            { "name": "desktop", "width": 1440, "height": 900 },
+            { "name": "tablet", "width": 820, "height": 1180 },
+            { "name": "mobile-320", "width": 320, "height": 800 },
+            { "name": "zoom200-equivalent", "width": 640, "height": 450 }
+          ],
+          "paths": [ "/reception" ]
+        }
+      ]
+    },
+    {
+      "id": "H1",
+      "role": "OWNER",
+      "title": "Packet hygiene: required scenarios PASS, no console errors, artifacts present",
+      "steps": [
+        { "step": "hygiene" }
+      ]
+    }
+  ]
+}

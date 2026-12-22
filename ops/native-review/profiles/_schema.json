@@ -1,0 +1,69 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Native Review Runner profile",
+  "description": "Declarative, Master-specific native review scenario. Validated by Test-Profile in native-review.ps1; this schema is documentation, not an external dependency.",
+  "type": "object",
+  "required": [ "schemaVersion", "master", "title", "roles", "defaultViewports", "requiredScenarios", "scenarios" ],
+  "additionalProperties": true,
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "master": { "type": "string", "pattern": "^[a-z0-9]+$" },
+    "title": { "type": "string" },
+    "expectedOrganizationId": { "type": "string", "description": "Approved synthetic clinic organization id; rejected when the live session reports a different clinic." },
+    "roles": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "required": [ "expectedRole" ],
+        "properties": {
+          "expectedRole": { "enum": [ "DOCTOR_OWNER", "RECEPTIONIST" ] },
+          "operationalManager": { "type": "boolean" }
+        }
+      }
+    },
+    "defaultViewports": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [ "name", "width", "height" ],
+        "properties": {
+          "name": { "type": "string" },
+          "width": { "type": "integer", "minimum": 320 },
+          "height": { "type": "integer", "minimum": 240 }
+        }
+      }
+    },
+    "requiredScenarios": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+    "scenarios": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [ "id", "role", "steps" ],
+        "properties": {
+          "id": { "type": "string" },
+          "role": { "enum": [ "OWNER", "RECEPTIONIST" ] },
+          "title": { "type": "string" },
+          "steps": { "type": "array", "items": { "$ref": "#/definitions/step" } }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "step": {
+      "type": "object",
+      "required": [ "step" ],
+      "properties": {
+        "step": {
+          "enum": [
+            "goto", "waitFor", "setLocale", "click", "clickText", "fill", "press", "focus",
+            "focusInfo", "osKeys", "capture", "metrics", "speechMark", "assertSpeech", "api",
+            "assertApi", "wait", "note", "elements", "count", "text", "matrix", "zoomMatrix",
+            "speechWalk", "admissionContract", "pauseContract", "placementExercise",
+            "discoveryContract", "queueFixtures", "hygiene"
+          ]
+        }
+      }
+    }
+  }
+}

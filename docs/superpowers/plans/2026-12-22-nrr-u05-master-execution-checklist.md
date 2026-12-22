@@ -1,0 +1,417 @@
+# NRR & U-05 — Master Execution Checklist
+
+## Execution Rules
+
+- Treat the approved **NRR and U-05 correction plan** as the authoritative execution plan.
+- Execute the following phases in order, respecting their dependencies.
+- Update this checklist after every completed task.
+- Use `TODO`, `IN_PROGRESS`, `PASS`, `FAIL`, `BLOCKED`, or `PARTIAL` to track task status.
+- Mark a task complete only when its implementation and required verification are finished.
+- For every completed task, record the changed files, verification command or evidence path, and actual result.
+- Do not confuse implementation, test collection, test execution, or acceptance.
+- Diagnose actual failures before making corrections. After two unsuccessful speculative corrections, stop guessing and escalate with evidence.
+- Continue independent tasks whenever another task is blocked and doing so remains within the approved scope.
+
+---
+
+## Phase 0 — Baseline and Preconditions
+
+- [x] 0.01 — Read repository `AGENTS.md` and applicable engineering, security, testing and UI instructions. **PASS**
+- [x] 0.02 — Read the approved NRR and U-05 correction plan completely. **PASS** (`C:\Users\Ahmed Ali\Desktop\NRR and U-05 correction plan.md`)
+- [ ] 0.03 — Read the applicable PRD, Domain Model, System Design, implementation plan, U-05 specification, tasks and approved contracts. **PARTIAL** — targeted sections read per phase; spec.md/tasks.md/quickstart.md are large.
+- [x] 0.04 — Verify the active branch, HEAD, remote revision and working tree. **PASS** — `feature/wave-5-frontend-and-e2e` at `817712a`, tracking origin, clean except untracked artifacts.
+- [x] 0.05 — Preserve existing user changes and untracked work. **PASS** — `apps/web/.impeccable/...` and `.tools/` evidence left untouched.
+- [x] 0.06 — Inventory the existing NRR implementation and reusable tooling under `ops/native-review/` and `ops/local-dev/`. **PASS** — entrypoint and `lib/NativeReview.ps1` were missing on disk and were recovered from local session history, hash-verified against the 020928Z packet manifest.
+- [x] 0.07 — Verify available Windows PowerShell 5.1, Node, Playwright, Chromium, NVDA and LocalDev capabilities. **PASS** — PS 5.1.19041, Node 24.18 (+ pinned 24.22.1), Playwright `@playwright/test` + Chromium 1248, NVDA 2026.3 with Speech Viewer, LocalDev Ready at `817712a`.
+- [ ] 0.08 — Establish a requirement-to-evidence matrix for all outstanding review findings. **IN_PROGRESS**
+- [x] 0.09 — Preserve the verified Full Foundation baseline: `f66e062cf21222c5300ae4ce9c03ded85004b991`, run `50919241628/1`. **PASS** — retained; no new run yet.
+- [x] 0.10 — Verify the approved migration 0088 blob remains unchanged: `ae13a60cb58d20e7f68a748d3fda3a1d74920b68`. **PASS** — `git hash-object db/migrations/versions/0088_u05_confirmation_discovery.py` matches.
+- [ ] 0.11 — Confirm authorized synthetic accounts, clinic identity and fixture mutation boundaries. **PARTIAL** — accounts from AGENTS.md/credentials.local.json; live clinic identity verified during run.
+
+**Checkpoint:** No implementation against unverified requirements, identities or environment assumptions.
+
+---
+
+## Phase 1 — NRR Security and Privacy
+
+- [ ] 1.01 — Correct credential-file ownership validation.
+- [ ] 1.02 — Correct ACL validation to reject unauthorized effective access and unsafe inheritance.
+- [ ] 1.03 — Apply equivalent protection to staging, evidence, session and NVDA restoration material.
+- [ ] 1.04 — Reject unsafe paths and reparse-point traversal.
+- [ ] 1.05 — Preserve credential precedence: environment variables first, private local credentials file second.
+- [ ] 1.06 — Verify the actual Owner/Doctor identity before scenario actions.
+- [ ] 1.07 — Verify the ordinary Receptionist identity and `operational_manager: false`.
+- [ ] 1.08 — Verify that both accounts belong to the same approved synthetic clinic.
+- [ ] 1.09 — Reject unexpected roles, capabilities or clinic identities before protected actions.
+- [ ] 1.10 — Preserve ephemeral browser sessions and loopback-only origin restrictions.
+- [ ] 1.11 — Replace unrestricted API evidence dumps with minimal allowlisted projections.
+- [ ] 1.12 — Restrict recorded NVDA speech to scenario-relevant observations.
+- [ ] 1.13 — Prevent recording credentials, session cookies, markers, authorization headers, invitation links and reset links.
+- [ ] 1.14 — Validate both text and visual capture surfaces before evidence retention.
+- [ ] 1.15 — Prevent packet finalization when privacy validation fails.
+- [ ] 1.16 — Remove only run-owned unsafe staging and retain a sanitized failure record.
+- [ ] 1.17 — Add focused PowerShell 5.1 self-tests using dummy secrets for successful and rejected security cases.
+- [ ] 1.18 — Execute the security self-tests and inspect their actual results.
+
+**Checkpoint:** Security failures must stop protected execution or unsafe evidence retention. A clean historical packet does not prove the corrected runner is secure.
+
+---
+
+## Phase 2 — Unattended Lifecycle and Cleanup
+
+- [ ] 2.01 — Implement reliable inventory of actual CarePulse browser processes and windows.
+- [ ] 2.02 — Detect NVDA, Speech Viewer, helper processes and existing LocalDev state.
+- [ ] 2.03 — Record the initial inventory.
+- [ ] 2.04 — Verify the requested application SHA through supported LocalDev commands.
+- [ ] 2.05 — Support authorized refresh without database reset or initialization.
+- [ ] 2.06 — Start the runtime automatically and verify Ready status.
+- [ ] 2.07 — Launch NVDA automatically using a supported current-user execution path.
+- [ ] 2.08 — Automatically enable or attach to Speech Viewer.
+- [ ] 2.09 — Verify that genuine NVDA speech text is readable.
+- [ ] 2.10 — Preserve the original NVDA configuration.
+- [ ] 2.11 — Launch isolated headed browser sessions automatically.
+- [ ] 2.12 — Authenticate both synthetic roles automatically.
+- [ ] 2.13 — Verify live identities, clinic, locale and direction.
+- [ ] 2.14 — Track every runner-owned browser, helper, poller and NVDA process.
+- [ ] 2.15 — Ensure partial initialization failures still trigger cleanup.
+- [ ] 2.16 — Implement and verify normal NVDA configuration restoration.
+- [ ] 2.17 — Exercise a real configuration change and restoration on the approved disposable baseline.
+- [ ] 2.18 — Verify crash-recovery behavior using disposable fixtures.
+- [ ] 2.19 — Verify conflict-safe restoration when concurrent configuration changes occur.
+- [ ] 2.20 — Resolve the previously observed NVDA shutdown access-denied problem through a supported execution path.
+- [ ] 2.21 — Verify that every runner-owned process terminates.
+- [ ] 2.22 — Preserve unrelated processes, pre-existing NVDA sessions and user changes.
+- [ ] 2.23 — Restore original scoped product settings, admission mode, Pause state and browser zoom as applicable.
+- [ ] 2.24 — Verify final LocalDev Ready status; leave the runtime running as approved.
+- [ ] 2.25 — Make successful cleanup mandatory for exit code 0.
+
+**Checkpoint:** An operator must not need to launch NVDA, enable Speech Viewer, open browsers, authenticate or finish cleanup during the full acceptance run. If the environment prevents a required action, record the observed blocker rather than claiming PASS.
+
+---
+
+## Phase 3 — NRR Evidence Reliability
+
+### Genuine keyboard and NVDA evidence
+
+- [ ] 3.01 — Remove DOM-click fallback from required keyboard-only scenarios.
+- [ ] 3.02 — Prevent programmatic focus from substituting for required keyboard traversal.
+- [ ] 3.03 — Implement foreground-window verification before OS-level keyboard input.
+- [ ] 3.04 — Record actual starting focus and each keyboard action.
+- [ ] 3.05 — Verify panel opening and closing through genuine keyboard activation.
+- [ ] 3.06 — Bind focus-return assertions to the exact live opener identity or approved fallback, not merely its label.
+- [ ] 3.07 — Record focus before and after each relevant action.
+- [ ] 3.08 — Associate genuine NVDA speech deltas with individual actions.
+- [ ] 3.09 — Capture applicable pending, successful outcome, Pause, denial, conflict/error, recovery and Visit receipt announcements.
+- [ ] 3.10 — Capture close and focus-return announcements.
+- [ ] 3.11 — Verify localized speech expectations for Owner EN, Owner AR, Receptionist EN and Receptionist AR.
+- [ ] 3.12 — Distinguish Speech Viewer text evidence from unverified audio quality and pronunciation.
+
+### Real browser zoom
+
+- [ ] 3.13 — Execute actual OS-level browser zoom at 100%, 200% and 400%.
+- [ ] 3.14 — Verify zoom through observed browser scale, DPR and CSS viewport changes.
+- [ ] 3.15 — Verify horizontal reflow at every required zoom level.
+- [ ] 3.16 — Exercise actual queue rows, controls and panels at zoom.
+- [ ] 3.17 — Verify keyboard reachability and visible focus at zoom.
+- [ ] 3.18 — Capture readable images showing relevant content.
+- [ ] 3.19 — Detect blank, uniform or unusable compositor captures.
+- [ ] 3.20 — Record unusable frames as VOID and the affected evidence cell as PARTIAL unless successfully recaptured.
+- [ ] 3.21 — Complete real zoom verification across all four role/locale cells.
+- [ ] 3.22 — Restore browser zoom to 100%.
+
+**Checkpoint:** DOM metrics alone do not establish visual usability. Cumulative speech history alone does not establish action-specific announcements.
+
+---
+
+## Phase 4 — Evidence Packet and Verdict Engine
+
+- [ ] 4.01 — Validate mandatory scenario definitions and required artifact inventories.
+- [ ] 4.02 — Associate each artifact with its scenario, role, locale and state.
+- [ ] 4.03 — Record explicit dispositions for unexecuted or incomplete scenarios.
+- [ ] 4.04 — Prevent missing artifacts from producing PASS.
+- [ ] 4.05 — Prevent blank required captures from producing PASS.
+- [ ] 4.06 — Prevent unresolved cleanup from producing overall PASS.
+- [ ] 4.07 — Prevent privacy failures from producing a valid packet.
+- [ ] 4.08 — Bind application SHA, HEAD and runner revision separately.
+- [ ] 4.09 — Record actual dirty-tree status and runner/profile file hashes.
+- [ ] 4.10 — Do not present an uncommitted runner as an identified committed revision.
+- [ ] 4.11 — Generate consistent manifests, summaries and scenario-level artifact lists.
+- [ ] 4.12 — Verify every required artifact before finalization.
+- [ ] 4.13 — Compute and verify packet checksums.
+- [ ] 4.14 — Record accurate PASS, PARTIAL, BLOCKED, FAIL and runner-error dispositions.
+- [ ] 4.15 — Verify exit-code behavior for successful, incomplete and failed runs.
+- [ ] 4.16 — Ensure selected-scenario, interactive-fallback and KeepBrowsers runs cannot satisfy the full lifecycle gate.
+- [ ] 4.17 — Preserve previous evidence files and record their superseded or bounded dispositions in the evidence register.
+- [ ] 4.18 — Execute relevant negative self-tests for false-positive PASS conditions.
+
+**Checkpoint:** Overall PASS must be derived from verified results, never from optimistic scenario completion flags.
+
+---
+
+## Phase 5 — T010 Product Corrections
+
+### Missed/Late row-level status
+
+- [ ] 5.01 — Trace the approved Missed/Late requirement through FR-021b, BR-011b, W5-FR-016 and B-12.
+- [ ] 5.02 — Inspect the authorized queue projection and current cursor semantics.
+- [ ] 5.03 — Determine what current missed-turn status can be established reliably.
+- [ ] 5.04 — Do not infer historical lateness at check-in from a later cursor value.
+- [ ] 5.05 — Escalate for a PO contract decision if required historical status cannot be established from authorized fields.
+- [ ] 5.06 — Implement the supported localized row-level cue.
+- [ ] 5.07 — Verify affected and unaffected MAIN Routine rows.
+- [ ] 5.08 — Verify the cursor-advanced, originally on-time control case.
+- [ ] 5.09 — Verify prior Cairo-day behavior.
+- [ ] 5.10 — Verify unaffected Urgent and Emergency rows and unchanged Appointment state.
+- [ ] 5.11 — Verify English and Arabic rendering.
+- [ ] 5.12 — Add and execute a focused regression.
+
+### Independent dated lanes and placement
+
+- [ ] 5.13 — Map Emergency FIFO evidence to E1/E2.
+- [ ] 5.14 — Map MAIN Urgent-before-Routine evidence.
+- [ ] 5.15 — Verify complete revision-bound multi-page lane collection.
+- [ ] 5.16 — Verify booking number remains distinct from mutable rank.
+- [ ] 5.17 — Verify dated isolation and no midnight merge.
+- [ ] 5.18 — Verify reasoned Routine placement and persisted old/new ranks.
+- [ ] 5.19 — Verify unchanged Emergency, Urgent and cursor state.
+- [ ] 5.20 — Verify actor, reason and rank audit evidence.
+- [ ] 5.21 — Verify missing-reason, wrong-date, wrong-class, wrong-state and stale-placement denials.
+- [ ] 5.22 — Verify stale admission from a displaced old head.
+- [ ] 5.23 — Reuse matching existing PostgreSQL and E2E evidence; add only genuinely missing witnesses.
+
+---
+
+## Phase 6 — T011 Product Corrections and Admission Coverage
+
+### Doctor control naming
+
+- [ ] 6.01 — Include localized lane, patient identity and booking number in accessible Doctor control names.
+- [ ] 6.02 — Exercise same-name and same-number patients across MAIN and Emergency.
+- [ ] 6.03 — Verify distinct accessible names in English and Arabic.
+- [ ] 6.04 — Verify correct action target and unchanged authorization.
+- [ ] 6.05 — Verify keyboard panel opening and exact focus return using genuine AT.
+
+### Admission and Visit contracts
+
+- [ ] 6.06 — Map Doctor, ordinary Receptionist and Manager authorization cases.
+- [ ] 6.07 — Map BOTH, DOCTOR and RECEPTIONIST admission modes.
+- [ ] 6.08 — Verify ordinary and justified non-head admission evidence.
+- [ ] 6.09 — Verify missing-reason, wrong-lane, stale-revision and Pause denials.
+- [ ] 6.10 — Verify shared all-date capacity enforcement.
+- [ ] 6.11 — Verify expired and spent confirmation behavior.
+- [ ] 6.12 — Verify positive prior-day presence confirmation.
+- [ ] 6.13 — Verify cursor advance solely for an ordinary MAIN Routine head.
+- [ ] 6.14 — Verify exactly one committed Visit.
+- [ ] 6.15 — Verify visible Visit handoff only after commit.
+- [ ] 6.16 — Verify matching authorized VISIT_READ.
+- [ ] 6.17 — Verify foreign and mismatched Visit denial.
+- [ ] 6.18 — Add focused coverage only where the existing evidence matrix is incomplete.
+
+---
+
+## Phase 7 — Discovery and Revoke Contract Evidence
+
+- [ ] 7.01 — Preserve the approved signed request boundary and API-only SQL function.
+- [ ] 7.02 — Verify canonical query handling through the actual signer.
+- [ ] 7.03 — Verify default limit 50 and offset 0.
+- [ ] 7.04 — Verify valid limit boundaries 1 and 100.
+- [ ] 7.05 — Verify valid offset boundaries 0 and 2147483647.
+- [ ] 7.06 — Verify normalization and UUID value equality.
+- [ ] 7.07 — Verify rejection of invalid numbers, empty values and whitespace.
+- [ ] 7.08 — Verify duplicate and unknown parameter rejection.
+- [ ] 7.09 — Verify noncanonical date and lane rejection.
+- [ ] 7.10 — Verify rejection of an invalid canonical envelope at the defensive API boundary.
+- [ ] 7.11 — Execute exact-count discovery for N=0.
+- [ ] 7.12 — Execute exact-count discovery for N=limit.
+- [ ] 7.13 — Execute exact-count discovery for N=limit+1.
+- [ ] 7.14 — Execute beyond-end pagination.
+- [ ] 7.15 — Verify stable totals across pages.
+- [ ] 7.16 — Verify deterministic issued-at DESC/id ASC ordering.
+- [ ] 7.17 — Verify no duplicates or omissions.
+- [ ] 7.18 — Verify foreign-case and foreign-issuer exclusion.
+- [ ] 7.19 — Verify no read-side domain, audit, outbox or receipt writes.
+- [ ] 7.20 — Issue a genuine approval through the supported flow.
+- [ ] 7.21 — Start a fresh Doctor sign-in after issuance.
+- [ ] 7.22 — Rediscover the stored-ISSUED approval while paused in Receptionist-only mode.
+- [ ] 7.23 — Revoke using the current revision and required reason.
+- [ ] 7.24 — Verify empty post-revoke discovery.
+- [ ] 7.25 — Verify authorized Receptionist HTTP 403.
+- [ ] 7.26 — Verify unchanged `/usable` authorization and scope.
+- [ ] 7.27 — Map stale, consumed, revoked and non-issuer denials.
+- [ ] 7.28 — Map consume-versus-revoke ordered race and receipt replay.
+- [ ] 7.29 — Execute missing PostgreSQL and HTTP proofs using the existing owning reports.
+
+**Checkpoint:** A successful discovery request or one populated approval does not prove pagination, fresh-session rediscovery or the zero-effect contract.
+
+---
+
+## Phase 8 — R02 Command Recovery and Security Boundaries
+
+### Guarded commands
+
+- [ ] 8.01 — Preserve and verify exact admission replay to the committed Visit.
+- [ ] 8.02 — Verify detached placement recovery and original command identity.
+- [ ] 8.03 — Verify one durable placement rank/audit effect.
+- [ ] 8.04 — Preserve Pause recovery through a newer authorized control revision without repeated POST.
+- [ ] 8.05 — Determine whether initial Pause response loss has separate evidence; add the missing witness if required.
+- [ ] 8.06 — Implement genuine post-commit lost-response testing for issue.
+- [ ] 8.07 — Verify original issue key, body and marker identity.
+- [ ] 8.08 — Verify exactly one durable issue effect and truthful recovery.
+- [ ] 8.09 — Implement genuine post-commit lost-response testing for revoke.
+- [ ] 8.10 — Verify original revoke key, body and marker identity.
+- [ ] 8.11 — Verify exactly one durable revoke effect and truthful recovery.
+- [ ] 8.12 — Keep protected values in memory and retain sanitized evidence only.
+
+### Navigation, authority and recovery
+
+- [ ] 8.13 — Map guarded shell, brand and shortcut exits.
+- [ ] 8.14 — Map panel close, date, lane, page, row and refresh exits.
+- [ ] 8.15 — Map locale deferral and programmatic navigation.
+- [ ] 8.16 — Verify Back/Forward behavior while commands are unresolved.
+- [ ] 8.17 — Verify logout, session loss and authority-loss clearing.
+- [ ] 8.18 — Verify pagehide and stale-response suppression.
+- [ ] 8.19 — Verify offline/checking behavior and same-authority recovery.
+- [ ] 8.20 — Distinguish same-layout history navigation from actual document navigation.
+- [ ] 8.21 — Observe actual BFCache behavior and persisted pageshow where available.
+- [ ] 8.22 — Verify reauthorization before restored protected state is usable.
+- [ ] 8.23 — Record honest non-restoration and its safe path when BFCache is not observed.
+- [ ] 8.24 — Keep any required unverified subcase open.
+
+### Marker enforcement
+
+- [ ] 8.25 — Verify all eight approved single-marker route/method pairs.
+- [ ] 8.26 — Preserve missing, forged, duplicate and combined-marker rejection.
+- [ ] 8.27 — Verify sanitized 401, no-store and no marker echo.
+- [ ] 8.28 — Verify zero forwarding and private-request watermark on denied actions.
+- [ ] 8.29 — Verify zero domain and receipt effects on denial.
+- [ ] 8.30 — Verify valid-marker forwarding through the approved flow.
+- [ ] 8.31 — Confirm no authorization, RLS, signer or migration guard was weakened.
+
+---
+
+## Phase 9 — Engineering Verification
+
+- [ ] 9.01 — Review the complete implementation diff against approved scope.
+- [ ] 9.02 — Review cleanup, failure handling and sensitive-data boundaries.
+- [ ] 9.03 — Run applicable PowerShell 5.1 parsing checks.
+- [ ] 9.04 — Execute NRR self-tests.
+- [ ] 9.05 — Validate JSON profiles and scenario schema.
+- [ ] 9.06 — Run applicable TypeScript checks.
+- [ ] 9.07 — Run applicable linting and Python checks.
+- [ ] 9.08 — Execute affected web and acceptance unit tests.
+- [ ] 9.09 — Verify regression test collection and expected case identities.
+- [ ] 9.10 — Execute focused browser and PostgreSQL diagnostics where applicable.
+- [ ] 9.11 — Diagnose every failure from actual logs and assertions.
+- [ ] 9.12 — Fix underlying causes rather than increasing timeouts or weakening tests.
+- [ ] 9.13 — Repeat failed checks after corrections.
+- [ ] 9.14 — Reconfirm unchanged migration 0088 and predecessor migrations.
+- [ ] 9.15 — Reconfirm unchanged security boundaries and mandatory CI enforcement.
+
+**Checkpoint:** Record actual execution counts and exit statuses. Unavailable infrastructure must be classified as BLOCKED, not PASS.
+
+---
+
+## Phase 10 — Full Native Acceptance Run
+
+Execute this phase only after both NRR and application corrections are complete.
+
+- [ ] 10.01 — Identify the final application and runner candidate revisions.
+- [ ] 10.02 — Verify runtime provenance matches the application revision.
+- [ ] 10.03 — Verify initial inventory with NVDA and CarePulse browsers stopped.
+- [ ] 10.04 — Start one complete unattended U-05 profile invocation.
+- [ ] 10.05 — Z1: verify Owner real zoom in EN/AR.
+- [ ] 10.06 — Z2: verify Receptionist real zoom in EN/AR.
+- [ ] 10.07 — X1: verify legitimate fixture prerequisites and applicable populated lanes.
+- [ ] 10.08 — A1: verify current role/mode control truth table.
+- [ ] 10.09 — P1: verify Pause/Resume and authoritative server readback.
+- [ ] 10.10 — M1: verify Manual Routine placement and persisted order.
+- [ ] 10.11 — D1: verify mandatory fresh-session discovery, reasoned revoke and denial.
+- [ ] 10.12 — S1: verify genuine Owner keyboard and NVDA evidence.
+- [ ] 10.13 — S2: verify genuine Receptionist keyboard and NVDA evidence.
+- [ ] 10.14 — R1: verify required Owner render coverage.
+- [ ] 10.15 — R2: verify required Receptionist render coverage.
+- [ ] 10.16 — H1: verify packet hygiene and mandatory artifacts.
+- [ ] 10.17 — Verify affected panels, error states and bilingual reflow.
+- [ ] 10.18 — Verify every required image is readable.
+- [ ] 10.19 — Verify action-specific speech and focus artifacts.
+- [ ] 10.20 — Verify scenario and product-setting restoration.
+- [ ] 10.21 — Verify browser, helper and NVDA cleanup.
+- [ ] 10.22 — Verify final privacy checks and access controls.
+- [ ] 10.23 — Verify manifest consistency and every packet hash.
+- [ ] 10.24 — Confirm all 12 mandatory scenarios genuinely passed.
+
+If a material runner or application correction is required, repeat the affected verification and the complete acceptance run against the final corrected candidate.
+
+**Checkpoint:** No blanket 12/12 PASS when any required cell, capture, announcement, privacy check or cleanup operation is incomplete.
+
+---
+
+## Phase 11 — Exact-SHA Full Foundation
+
+- [ ] 11.01 — Determine whether application or mandatory acceptance code changed.
+- [ ] 11.02 — Preserve the previous verified Full result as historical evidence.
+- [ ] 11.03 — If only runner/documentation changed, prove executable and mandatory acceptance equivalence before retaining the previous result.
+- [ ] 11.04 — If application or mandatory acceptance code changed, prepare the final feature-branch candidate using authorized commit/push operations.
+- [ ] 11.05 — Dispatch Full Foundation at the exact final executable SHA when authorized.
+- [ ] 11.06 — Verify all seven jobs pass in one attempt.
+- [ ] 11.07 — Verify the final FOUNDATION_FULL_ACCEPTED marker.
+- [ ] 11.08 — Verify matching SHA, run ID and attempt.
+- [ ] 11.09 — Verify all five acceptance receipt ZIPs and their published digests.
+- [ ] 11.10 — Verify Ordinary schema 0088, Historical 0040 and bounded Compatibility 0040→0046.
+- [ ] 11.11 — Verify all 104 predecessor report identities, case inventories and lane assignments.
+- [ ] 11.12 — Reconcile any approved additive regression cases with the final mandatory inventory.
+- [ ] 11.13 — Verify zero mandatory failures and skips.
+- [ ] 11.14 — Verify teardown and scoped cleanup.
+- [ ] 11.15 — Record wall time, critical path and aggregate runner-minutes.
+- [ ] 11.16 — Diagnose any CI failure before dispatching another run.
+
+---
+
+## Phase 12 — Final Evidence Register and PO Handoff
+
+- [ ] 12.01 — Reconcile every independent review finding against the final implementation.
+- [ ] 12.02 — Record all corrected code defects and their regressions.
+- [ ] 12.03 — Record all retained historical evidence with its original limitations.
+- [ ] 12.04 — Record all new evidence with verified revisions and artifact references.
+- [ ] 12.05 — Identify every remaining PARTIAL, BLOCKED, FAIL or UNVERIFIED criterion.
+- [ ] 12.06 — Prepare NRR Security, lifecycle and evidence for independent review.
+- [ ] 12.07 — Prepare U-05 Security, database and Integration evidence.
+- [ ] 12.08 — Prepare affected Impeccable and Accessibility evidence.
+- [ ] 12.09 — Keep separate production gates and existing GitHub Issues outside synthetic acceptance.
+- [ ] 12.10 — Report changed files, final SHAs, test results, CI links, packet paths and outstanding risks.
+- [ ] 12.11 — Keep T010 and T011 unchecked until independent review and explicit PO acceptance.
+- [ ] 12.12 — Stop at the PO acceptance gate.
+
+## Definition of Done
+
+The implementation is ready for independent review only when:
+
+- NRR completes an unattended cold-start-to-cleanup execution.
+- All mandatory native scenarios have genuine and complete evidence.
+- Runner privacy, security, identity and cleanup checks pass.
+- All applicable U-05 product defects are corrected.
+- All outstanding mandatory contract proofs are executed or explicitly identified as unresolved.
+- Final executable Full Foundation evidence is valid.
+- Migration 0088 and existing security guarantees remain intact.
+- The evidence register is complete and accurate.
+
+Do not reopen U-04 or proceed to U-06. No merge, deployment, release, unauthorized Issue mutation, database reset, production access or guard bypass.
+
+Never declare final acceptance on behalf of the independent reviewer or PO.
+
+---
+
+## Execution log
+
+**2026-12-22**
+
+- Phase 0: 0.01–0.07, 0.09, 0.10 PASS; 0.03 PARTIAL (targeted spec reading per phase); 0.08 IN_PROGRESS; 0.11 PARTIAL (accounts confirmed, live clinic `bc7460b8-787a-40b3-9783-b302ca13f1ae`).
+- Recovery: `ops/native-review/native-review.ps1` and `lib/NativeReview.ps1` were missing on disk; recovered from local session history and hash-verified against the 020928Z packet manifest, then corrected.
+- Phase 1: 1.01–1.10 PASS (verified owner-only ACL with reparse rejection, credential precedence, live role/capability/clinic checks, ephemeral loopback sessions). 1.11–1.13 PARTIAL: raw session/API archives moved to private staging and deleted after the run; speech retained only as action deltas; privacy scan extended to markers, authorization headers, cookies and invitation/reset links. 1.14–1.18 PASS (`SELFTEST PASS` under PowerShell 5.1).
+- Phase 2: 2.04–2.16 PASS (runtime verify/start/status, NVDA launch and viewer, config backup/restore, automatic browsers and role login, identity readback). 2.17–2.19 PASS on disposable fixtures via self-tests. 2.20 IN_PROGRESS: NVDA shutdown is denied to the runner process shortly after launch; retries and taskkill fallback implemented, root cause being measured. 2.21–2.25 implemented (owned-process check, cleanup mandatory for PASS, settings restore, runtime Ready).
+- Phase 3: 3.01–3.12 PASS/PARTIAL (genuine keyboard-only open/close, exact opener identity, per-action speech deltas; Z1 and S1 PASS for EN and AR in a scoped run). 3.13–3.22 PASS (real OS zoom 100/200/400/reset, DPR/viewport/overflow and control reachability; VOID frames degrade the cell to PARTIAL).
+- Phase 4: 4.01–4.18 implemented (cell-bound artifacts, UNRUN dispositions, missing/blank artifact gates, cleanup and privacy gates, separate SHA binding, checksums, exit codes, full-gate flag, negative verdict self-tests).
+- Track B: T011 Doctor control accessible name now includes the lane (EN/AR) with an E2E assertion. T010 current missed-turn row cue added (`missed-turn.ts`, unit-tested) with an explicit non-historical label; historical late-at-check-in classification remains a contract question.
+- 2026-12-22 update: `SELFTEST PASS`; Z1, Z2 and S1 PASS in scoped runs; one full run reached 11/12 PASS with Z2 PARTIAL and a cleanup failure, both then corrected (native compositor frame is the readable visual witness at 400%; API-based product-settings restore). Subsequent full attempts were blocked by the Receptionist account login throttle (`NR-E05`), an observed environmental constraint.
+- T010 contract question: the queue projection exposes only the current `routine_cursor`; no per-row historical late-at-check-in flag exists. The implemented cue is current-only ("Missed turn", explicitly not a late check-in record). If the approved display requires historical classification, a PO/owner contract decision is required.
+- 2026-12-22 14:31Z full U-05 profile: **PASS 12/12** (`Z1 Z2 X1 A1 P1 M1 D1 S1 S2 R1 R2 H1`), zero blockers, zero limitations, cleanup `browsers=stopped nvda=stopped speechPoller=stopped runtime=ready settings=restored productSettings=restored`, full lifecycle gate true, packet `.tools/native-review/evidence/u05-app817712ae-run817712ae-20261222T143135Z`.
