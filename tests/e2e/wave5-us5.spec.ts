@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { holdMutationDispatch, persistedHistoryReturn } from "./session-continuity";
 
 const origin = "http://127.0.0.1:3000";
 const repository = resolve(__dirname, "../..");
@@ -255,6 +256,68 @@ async function confirmAdmission(page: Page, panel: Locator) {
 async function cursorOf(page: Page) {
   return (await page.locator("dt", { hasText: "Routine missed-turn cursor" })
     .locator("xpath=following-sibling::dd").first().textContent())?.trim();
+}
+
+// Hold one real committed response inside its route so the pending guarded context
+// stays observable; releasing it delivers the same response the server produced.
+async function heldPost(page: Page, pattern: string | RegExp) {
+  const gate = Promise.withResolvers<void>();
+  await page.route(pattern, async route => {
+    if (route.request().method() !== "POST") { await route.continue(); return; }
+    const response = await route.fetch();
+    expect(response.status()).toBe(200);
+    await gate.promise;
+    await route.fulfill({ response });
+  });
+  return () => gate.resolve();
+}
+
+type HeldResponse = { status?: number; body?: string; release: () => Promise<void> };
+type HeldResponseWindow = Window & { __heldQueueResponse?: HeldResponse };
+
+// Hold a completed fetch just before the app receives it, mirroring the U-02 late
+// response technique: the response exists, but authority may change before delivery.
+async function holdQueueResponse(page: Page, path: string, method: "POST" | "PATCH") {
+  await page.evaluate(({ path, method }) => {
+    const host = window as HeldResponseWindow;
+    if (host.__heldQueueResponse) throw new Error("Queue response gate already installed");
+    const nativeFetch = window.fetch;
+    const held = Promise.withResolvers<void>();
+    const delivered = Promise.withResolvers<void>();
+    const gate: HeldResponse = { release: async () => {
+      window.fetch = nativeFetch;
+      delete host.__heldQueueResponse;
+      held.resolve();
+      if (gate.status !== undefined) await delivered.promise;
+    } };
+    host.__heldQueueResponse = gate;
+    window.fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), location.origin);
+      if (url.pathname !== path || init?.method !== method) return nativeFetch.call(window, input, init);
+      window.fetch = nativeFetch;
+      const response = await nativeFetch.call(window, input, init);
+      gate.status = response.status;
+      gate.body = await response.clone().text();
+      await held.promise;
+      delivered.resolve();
+      return response;
+    };
+  }, { path, method });
+  return {
+    committed: async () => {
+      await page.waitForFunction(() => (window as HeldResponseWindow).__heldQueueResponse?.status !== undefined);
+      return page.evaluate(() => {
+        const gate = (window as HeldResponseWindow).__heldQueueResponse;
+        return { status: gate?.status ?? 0, body: gate?.body ?? "" };
+      });
+    },
+    release: async () => {
+      await page.evaluate(async () => {
+        const gate = (window as HeldResponseWindow).__heldQueueResponse;
+        if (gate) await gate.release();
+      }).catch(() => {});
+    },
+  };
 }
 
 test("reception lanes, placement, admission and Doctor controls stay server authoritative", async ({ browser }) => {
@@ -666,6 +729,154 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await expect(reception.getByRole("button", { name: "Review complete — continue" })).toBeVisible();
     await reception.getByRole("button", { name: "Review complete — continue" }).click();
     await expect(reception.getByRole("heading", { name: "Unresolved clinic request" })).toHaveCount(0);
+
+    console.log("US5_PHASE exit-inventory");
+    // Every exit class is exercised while one real Placement is held on its
+    // committed response, so the same guarded context must survive each attempt.
+    await expect(reception.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
+    const routineBeforeExit = (await queueOf(owner, today, "MAIN")).entries
+      .filter(entry => entry.classification === "ROUTINE");
+    expect(routineBeforeExit.length).toBeGreaterThanOrEqual(2);
+    await reception.getByRole("button", { name: "Manual Routine placement" }).click();
+    placement = reception.getByRole("region", { name: "Manual Routine placement" });
+    await expect(placement).toBeVisible();
+    await expect(reception.getByRole("button", { name: "Refresh queues" })).toBeEnabled();
+    await expect(laneRegion(reception, "MAIN").getByRole("button", { name: /^Admit / }).first()).toBeEnabled();
+    await placement.getByRole("button", { name: `Move ${routineBeforeExit[1].patient_name} up` }).click();
+    await placement.getByLabel("Reason").fill("Synthetic U-05 exit inventory");
+    const releasePlacement = await heldPost(reception, "**/api/queue/placement");
+    await placement.getByRole("button", { name: "Save placement" }).click();
+    await expect(recoveryRegion).toBeVisible();
+    await expect(reception.getByLabel("Service date")).toBeDisabled();
+    await expect(reception.getByRole("button", { name: "Refresh queues" })).toBeDisabled();
+    await expect(laneRegion(reception, "MAIN").getByRole("button", { name: "Manual Routine placement" })).toBeDisabled();
+    await expect(laneRegion(reception, "MAIN").getByRole("button", { name: /^Admit / }).first()).toBeDisabled();
+    await expect(placement.getByRole("button", { name: "Close", exact: true })).toBeDisabled();
+    await expect(placement.getByRole("button", { name: `Move ${routineBeforeExit[1].patient_name} down` })).toBeDisabled();
+    await expect(placement.getByRole("button", { name: `Move ${routineBeforeExit[0].patient_name} up` })).toBeDisabled();
+    await expect(placement.getByLabel("Reason")).toBeDisabled();
+    await expect(placement.getByRole("button", { name: "Saving…", exact: true })).toBeDisabled();
+    // Locale switch is a router.refresh exit: defer it rather than replace the pending context.
+    await reception.getByRole("button", { name: "العربية", exact: true }).click();
+    await expect(reception.locator("html")).toHaveAttribute("lang", "en");
+    await expect(reception.locator(".locale-switcher")).toHaveAttribute("aria-busy", "false");
+    expect(await reception.evaluate(() => document.cookie)).not.toContain("NEXT_LOCALE=ar");
+    await expect(recoveryRegion).toBeFocused();
+    // Programmatic activation of an owned shell link is the same exit as a pointer.
+    await reception.getByRole("link", { name: "Patients", exact: true }).evaluate(link => (link as HTMLElement).click());
+    await expect(reception).toHaveURL(/\/reception$/);
+    await expect(recoveryRegion).toBeFocused();
+    releasePlacement();
+    await expect(reception.getByText("The change was confirmed and the queue was refreshed.", { exact: true })).toBeVisible();
+    await expect(placement).toHaveCount(0);
+    await reception.unroute("**/api/queue/placement");
+    const routineAfterExit = (await queueOf(owner, today, "MAIN")).entries
+      .filter(entry => entry.classification === "ROUTINE");
+    expect(routineAfterExit.slice(0, 2).map(entry => entry.appointment_id))
+      .toEqual([routineBeforeExit[1].appointment_id, routineBeforeExit[0].appointment_id]);
+
+    console.log("US5_PHASE late-response-session-loss");
+    privateFixture(["clear-source"]);
+    const originalLate = (await request<Session>(reception, "/api/session")).data;
+    const routineBeforeLoss = (await queueOf(owner, today, "MAIN")).entries
+      .filter(entry => entry.classification === "ROUTINE");
+    await reception.getByRole("button", { name: "Manual Routine placement" }).click();
+    placement = reception.getByRole("region", { name: "Manual Routine placement" });
+    await expect(placement).toBeVisible();
+    await placement.getByRole("button", { name: `Move ${routineBeforeLoss[1].patient_name} up` }).click();
+    await placement.getByLabel("Reason").fill("Synthetic U-05 late response");
+    const lateResponse = await holdQueueResponse(reception, "/api/queue/placement", "POST");
+    await placement.getByRole("button", { name: "Save placement" }).click();
+    const held = await lateResponse.committed();
+    expect(held.status).toBe(200);
+    expect(held.body).toContain(routineBeforeLoss[1].queue_entry_id);
+    await expect(recoveryRegion).toBeVisible();
+    await request(reception, "/api/auth/login", "POST", { email: receptionEmail, password });
+    const replacement = (await request<Session>(reception, "/api/session")).data;
+    expect(replacement.id).toBe(originalLate.id);
+    expect(replacement.session_marker).not.toBe(originalLate.session_marker);
+    await lateResponse.release();
+    await expect(reception.getByRole("heading", { name: "Sign in to your clinic" })).toBeVisible();
+    expect((await request<Session>(reception, "/api/session")).data.session_marker).toBe(replacement.session_marker);
+    // The committed response arrived after authority changed and may not revive state.
+    await expect(recoveryRegion).toHaveCount(0);
+    await expect(reception.getByText("The change was confirmed and the queue was refreshed.", { exact: true })).toHaveCount(0);
+    await expect(reception.getByRole("heading", { name: "Reception queue", exact: true })).toHaveCount(0);
+    await expect(reception.locator("#clinic-content")).toHaveCount(0);
+    const routineAfterLoss = (await queueOf(owner, today, "MAIN")).entries
+      .filter(entry => entry.classification === "ROUTINE");
+    expect(routineAfterLoss.slice(0, 2).map(entry => entry.appointment_id))
+      .toEqual([routineBeforeLoss[1].appointment_id, routineBeforeLoss[0].appointment_id]);
+    await reception.goto("/reception");
+    await expect(reception.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
+
+    console.log("US5_PHASE pagehide-bfcache");
+    const sessionBeforePageExit = (await request<Session>(reception, "/api/session")).data;
+    const routineBeforePageExit = (await queueOf(owner, today, "MAIN")).entries
+      .filter(entry => entry.classification === "ROUTINE");
+    await reception.getByRole("button", { name: "Manual Routine placement" }).click();
+    placement = reception.getByRole("region", { name: "Manual Routine placement" });
+    await expect(placement).toBeVisible();
+    await placement.getByRole("button", { name: `Move ${routineBeforePageExit[1].patient_name} up` }).click();
+    await placement.getByLabel("Reason").fill("Synthetic U-05 page exit");
+    const dispatch = await holdMutationDispatch(reception, "/api/queue/placement");
+    await placement.getByRole("button", { name: "Save placement" }).click();
+    await dispatch.wait();
+    await expect(recoveryRegion).toBeVisible();
+    // Real cross-document exit and return; a persisted pageshow must reauthorize.
+    const persisted = await persistedHistoryReturn(reception);
+    await dispatch.release().catch(() => {});
+    await expect(reception.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
+    await expect(recoveryRegion).toHaveCount(0);
+    await expect(reception.getByText("The change was confirmed and the queue was refreshed.", { exact: true })).toHaveCount(0);
+    const routineAfterPageExit = (await queueOf(owner, today, "MAIN")).entries
+      .filter(entry => entry.classification === "ROUTINE");
+    expect(routineAfterPageExit.map(entry => entry.appointment_id)).toEqual(routineBeforePageExit.map(entry => entry.appointment_id));
+    expect((await request<Session>(reception, "/api/session")).data.session_marker).toBe(sessionBeforePageExit.session_marker);
+    console.log("US5_BFCACHE " + (persisted ? "persisted-pageshow-observed" : "not-restored"));
+
+    console.log("US5_PHASE offline-checking");
+    const sessionBeforeOffline = (await request<Session>(reception, "/api/session")).data;
+    await receptionContext.setOffline(true);
+    try {
+      await expect(reception.getByText("Your session could not be verified. Reconnect or try again.", { exact: true })).toBeVisible();
+      await expect(reception.getByRole("heading", { name: "Reception queue", exact: true })).toBeHidden();
+      await expect(reception.getByRole("button", { name: "Refresh queues" })).toBeHidden();
+    } finally { await receptionContext.setOffline(false); }
+    await expect(reception.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
+    expect((await request<Session>(reception, "/api/session")).data.session_marker).toBe(sessionBeforeOffline.session_marker);
+    const checkGate = Promise.withResolvers<void>();
+    await reception.route("**/api/session", async route => { await checkGate.promise; await route.continue(); }, { times: 1 });
+    await reception.bringToFront();
+    await reception.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(reception.getByRole("heading", { name: "Checking session…", exact: true })).toBeVisible();
+    await expect(reception.getByRole("heading", { name: "Reception queue", exact: true })).toBeHidden();
+    checkGate.resolve();
+    await expect(reception.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
+    await reception.unroute("**/api/session");
+
+    console.log("US5_PHASE doctor-panel-pending");
+    await owner.goto("/reception");
+    await expect(owner.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
+    const doctorEntry = (await queueOf(owner, today, "MAIN")).entries[0];
+    if (!doctorEntry) throw new Error("Missing Doctor control target");
+    const doctorPanel = await openDoctor(owner, doctorEntry.patient_name, "MAIN");
+    await expect(doctorPanel.getByRole("button", { name: "Issue additional-case approval" })).toBeEnabled();
+    await expect(doctorPanel.getByRole("button", { name: "Next", exact: true })).toBeVisible();
+    const releasePause = await heldPost(owner, "**/api/queue/pause");
+    await doctorPanel.getByRole("button", { name: "Pause admission" }).click();
+    await expect(doctorPanel.getByRole("button", { name: "Pause admission" })).toBeDisabled();
+    await expect(doctorPanel.getByRole("button", { name: "Issue additional-case approval" })).toBeDisabled();
+    // Single-page discovery in this fixture: assert the lock leaves both pager controls inert.
+    await expect(doctorPanel.getByRole("button", { name: "Previous", exact: true })).toBeDisabled();
+    await expect(doctorPanel.getByRole("button", { name: "Next", exact: true })).toBeDisabled();
+    await expect(doctorPanel.getByRole("button", { name: "Close", exact: true })).toBeDisabled();
+    releasePause();
+    await expect(doctorPanel.getByRole("button", { name: "Resume admission" })).toBeVisible();
+    await owner.unroute("**/api/queue/pause");
+    await doctorPanel.getByRole("button", { name: "Resume admission" }).click();
+    await expect(doctorPanel.getByRole("button", { name: "Pause admission" })).toBeVisible();
+    await doctorPanel.getByRole("button", { name: "Close", exact: true }).click();
   } finally {
     await ownerContext.close();
     await receptionContext.close();
