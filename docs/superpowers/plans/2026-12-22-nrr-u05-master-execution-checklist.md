@@ -463,3 +463,34 @@ Never declare final acceptance on behalf of the independent reviewer or PO.
 - Production gates and Issues #25/#26 remain separate and unmutated; no merge, deployment, release or U-06 work.
 
 Post-acceptance documentation note: this register is documentation-only. The accepted executable SHA remains `b08bcaf1e0e486a0e7ee79ea5bc22c5a30a5d27f`; later documentation commits do not change the tested executable or mandatory acceptance code.
+
+---
+
+## Open PO decision: Missed/Late historical display (T010)
+
+**Decision needed:** whether the Reception queue must display a *historical* "late at check-in" label per row, or whether the current server facts satisfy W5-FR-016's "missed/late status".
+
+**What the approved data actually provides**
+
+- The approved dated queue entry projection contains `booking_number`, `position` and `routine_rank`; the lane contains `routine_cursor`, `late_depth` and `routine_order`. There is **no per-row historical late flag**.
+- Check-in lateness is decided only inside the check-in transaction: `Late iff routine_cursor > 0 and appointment_number <= routine_cursor` at that moment (`queue/checkin.py`). That value is not part of the dated queue read.
+- A later cursor can pass a row that checked in on time, so deriving a historical label from current values would be wrong and is explicitly forbidden.
+
+**Implemented today:** a current-only row cue "Missed turn" / "فات الدور" shown when a Waiting Routine row's booking number is at or behind the current cursor, with a tooltip stating it is a current queue fact and not a late check-in record. Unit-tested in `apps/web/components/queue/missed-turn.test.ts`.
+
+**Options**
+
+- **A - accept current-only display (recommended).** No contract, schema, API or migration change. T010's row cue is satisfied from approved current fields.
+- **B - historical per-row label.** Requires a new approved contract and a per-row source (a new dated projection field, or a bounded read of the check-in receipt for each row), plus API, UI, owner tests and a new native/Full cycle.
+
+**If B is required:** I need the PO/owner to approve the new field/contract before changing the boundary.
+
+## Explicit dispositions of the remaining witnesses
+
+| Witness | Disposition | Basis |
+|---|---|---|
+| Missed/Late historical per-row classification | **BLOCKED - PO decision** (brief above) | Approved projection has no historical field |
+| Action-linked EN/AR announcements for Pause, denial, conflict, recovery, Visit receipt | **PARTIAL** | NRR captures Tab/open/close speech per action; the command-flow announcements are not captured |
+| Manager admission matrix | **PARTIAL** | Manager mode/control authority and ordinary Receptionist admission are covered; a Manager-specific admission case is not |
+| U-05 exit inventory | **PARTIAL** | Back/Forward while pending, shell/brand exits and document exit/logout/BFCache are covered; shortcut/panel/date/lane/page/row/refresh, session loss, offline/checking and queue pagehide are not |
+| Fresh-session paused rediscovery | **PARTIAL** | D1 performs same-session rediscovery after reload; no fresh Doctor sign-in witness |
