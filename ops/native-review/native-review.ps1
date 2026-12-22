@@ -441,11 +441,21 @@ function Send-CorrelatedKeys($Context, $Session, [string]$Keys, [int]$Times = 1,
     return $actions
 }
 
-function Invoke-WithSpeech($Context, [string]$Name, [scriptblock]$Action) {
+function Invoke-WithSpeech($Context, [string]$Name, [scriptblock]$Action, [int]$TimeoutSeconds = 8) {
+    if ($script:ActiveSession) {
+        try {
+            [void](Send-SessionCommand $script:ActiveSession @{ cmd = 'bringToFront' })
+            Set-ForegroundWindow (Get-BrowserWindow $script:ActiveSession.Marker).Handle
+        } catch { }
+    }
     $offset = Get-CurrentSpeechOffset $Context
     & $Action
-    Start-Sleep -Milliseconds 1200
-    $speech = (Get-SpeechDelta $Context.SpeechFile $offset).Text.Trim()
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    $speech = ''
+    do {
+        Start-Sleep -Milliseconds 400
+        $speech = (Get-SpeechDelta $Context.SpeechFile $offset).Text.Trim()
+    } while (-not $speech -and (Get-Date) -lt $deadline)
     $relative = "speech\$Name.txt"
     Write-Utf8File (Join-Path $Context.EvidenceRoot $relative) ($speech + "`n")
     return [pscustomobject]@{ Speech = $speech; Artifact = $relative }
@@ -1575,6 +1585,7 @@ function Invoke-Step($Step, $Session, $Context, $Scenario) {
 
 function Invoke-Scenario($Scenario, $Context) {
     $session = Get-RoleSession $Context $Scenario.role
+    $script:ActiveSession = $session
     $Context.CurrentScenario = $Scenario.id
     try {
         Add-TimelineEvent $Context.TimelinePath 'scenario-start' @{ scenario = $Scenario.id; role = $Scenario.role }
