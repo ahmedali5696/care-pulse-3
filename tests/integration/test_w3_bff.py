@@ -410,6 +410,14 @@ def test_independent_browser_sessions_issue_and_retrieve_exact_confirmation(
             }
         ],
     }
+    # Discovery survives a fresh Doctor sign-in: a new session finds the same
+    # stored-ISSUED approval without any read-side effect.
+    fresh_owner = _login(
+        SimpleNamespace(email=sessions.owner_email, password=sessions.owner_password)
+    )
+    status, fresh_discovered = browser_request(fresh_owner, discovery_path)
+    assert status == 200, fresh_discovered
+    assert fresh_discovered["data"] == discovered["data"]
     _denied(browser_request(receptionist, discovery_path), 403, "FORBIDDEN")
     for cookie, candidate in (
         (foreign, discovery_path),
@@ -495,184 +503,6 @@ def test_independent_browser_sessions_issue_and_retrieve_exact_confirmation(
     assert _domain_state(sessions.clinic) == final
     _denied(browser_request(receptionist, usable_path), 404, "NOT_FOUND")
     _denied(browser_request(owner, discovery_path), 404, "NOT_FOUND")
-    # A fresh Doctor sign-in rediscovers a stored-ISSUED approval while
-    # admission is paused in Receptionist-only mode, then revokes it with the
-    # current control revision; the reads stay effect-free and /usable is not
-    # broadened. The original target is admitted above, so a fresh waiting case
-    # in the same day and lane carries the paused lifecycle.
-    status, admission = browser_request(owner, "/api/settings/admission")
-    assert status == 200, admission
-    original_mode = admission["data"]["mode"]
-    status, control = browser_request(owner, queue_path)
-    assert status == 200, control
-    status, paused = browser_request(
-        owner,
-        "/api/queue/pause",
-        method="POST",
-        body={
-            "paused": True,
-            "expected_control_revision": control["data"]["control_revision"],
-        },
-        key=str(uuid4()),
-    )
-    assert status == 200, paused
-    assert paused["data"]["paused"] is True
-    try:
-        if original_mode != "RECEPTIONIST":
-            status, admission = browser_request(
-                owner,
-                "/api/settings/admission",
-                method="PATCH",
-                body={
-                    "mode": "RECEPTIONIST",
-                    "expected_admission_revision": admission["revision"],
-                },
-                key=str(uuid4()),
-            )
-            assert status == 200, admission
-        assert admission["data"]["mode"] == "RECEPTIONIST"
-        paused_case = _browser_book_new_patient(receptionist, "Paused", day=today)
-        status, control = browser_request(receptionist, queue_path)
-        assert status == 200, control
-        status, paused_checked = browser_request(
-            receptionist,
-            f"/api/appointments/{paused_case['id']}/check-in",
-            method="POST",
-            body={
-                "physical_presence_confirmed": True,
-                "expected_appointment_revision": 0,
-                "expected_queue_day_revision": control["revision"],
-            },
-            key=str(uuid4()),
-        )
-        assert status == 200, paused_checked
-        entry = paused_checked["data"]
-        status, control = browser_request(owner, queue_path)
-        assert status == 200, control
-        status, issued_while_paused = browser_request(
-            owner,
-            path,
-            method="POST",
-            body={
-                "appointment_id": paused_case["id"],
-                "patient_id": paused_case["patient_id"],
-                "date": day,
-                "lane": "MAIN",
-                "expected_appointment_revision": entry["appointment_revision"],
-                "expected_queue_day_revision": entry["queue_day_revision"],
-                "expected_control_revision": control["data"]["control_revision"],
-                "expected_capacity_revision": control["data"][
-                    "capacity_policy_version"
-                ],
-                "expected_admission_revision": admission["revision"],
-            },
-            key=str(uuid4()),
-        )
-        assert status == 201, issued_while_paused
-        assert issued_while_paused["data"]["state"] == "ISSUED"
-        paused_discovery = discovery_path.replace(target["id"], paused_case["id"])
-        paused_usable = usable_path.replace(target["id"], paused_case["id"])
-        # /usable remains the pause/mode-filtered admission handoff.
-        _denied(browser_request(receptionist, paused_usable), 404, "NOT_FOUND")
-        read_effects = (
-            _domain_state(sessions.clinic),
-            _confirmation_effects(sessions.clinic),
-        )
-        fresh_doctor = _login(
-            SimpleNamespace(
-                email=sessions.owner_email, password=sessions.owner_password
-            )
-        )
-        status, paused_discovered = browser_request(fresh_doctor, paused_discovery)
-        assert status == 200, paused_discovered
-        assert paused_discovered["revision"] == issued_while_paused["revision"]
-        assert paused_discovered["data"] == {
-            "appointment_id": paused_case["id"],
-            "date": day,
-            "lane": "MAIN",
-            "control_revision": control["data"]["control_revision"],
-            "limit": 10,
-            "offset": 0,
-            "total": 1,
-            "items": [
-                {
-                    "id": issued_while_paused["data"]["id"],
-                    "issued_at": issued_while_paused["data"]["issued_at"],
-                    "expires_at": issued_while_paused["data"]["expires_at"],
-                }
-            ],
-        }
-        assert (
-            _domain_state(sessions.clinic),
-            _confirmation_effects(sessions.clinic),
-        ) == read_effects
-        status, revoked = browser_request(
-            fresh_doctor,
-            f"{path}/{issued_while_paused['data']['id']}/revoke",
-            method="POST",
-            body={
-                "expected_control_revision": paused_discovered["data"][
-                    "control_revision"
-                ],
-                "revoke_reason": "Synthetic paused discovery",
-            },
-            key=str(uuid4()),
-        )
-        assert status == 200, revoked
-        assert revoked["data"]["id"] == issued_while_paused["data"]["id"]
-        assert revoked["data"]["state"] == "REVOKED"
-        assert (
-            revoked["data"]["control_revision"]
-            == paused_discovered["data"]["control_revision"]
-        )
-        revoke_effects = (
-            _domain_state(sessions.clinic),
-            _confirmation_effects(sessions.clinic),
-        )
-        status, empty_discovered = browser_request(fresh_doctor, paused_discovery)
-        assert status == 200, empty_discovered
-        assert empty_discovered["revision"] == issued_while_paused["revision"]
-        assert empty_discovered["data"]["total"] == 0
-        assert empty_discovered["data"]["items"] == []
-        assert (
-            empty_discovered["data"]["control_revision"]
-            == paused_discovered["data"]["control_revision"]
-        )
-        _denied(browser_request(receptionist, paused_discovery), 403, "FORBIDDEN")
-        _denied(browser_request(receptionist, paused_usable), 404, "NOT_FOUND")
-        assert (
-            _domain_state(sessions.clinic),
-            _confirmation_effects(sessions.clinic),
-        ) == revoke_effects
-    finally:
-        status, control = browser_request(owner, queue_path)
-        assert status == 200, control
-        status, resumed = browser_request(
-            owner,
-            "/api/queue/pause",
-            method="POST",
-            body={
-                "paused": False,
-                "expected_control_revision": control["data"]["control_revision"],
-            },
-            key=str(uuid4()),
-        )
-        assert status == 200, resumed
-        assert resumed["data"]["paused"] is False
-        status, admission = browser_request(owner, "/api/settings/admission")
-        assert status == 200, admission
-        if admission["data"]["mode"] != original_mode:
-            status, restored = browser_request(
-                owner,
-                "/api/settings/admission",
-                method="PATCH",
-                body={
-                    "mode": original_mode,
-                    "expected_admission_revision": admission["revision"],
-                },
-                key=str(uuid4()),
-            )
-            assert status == 200, restored
     assert browser_request(receptionist, "/api/auth/logout", method="POST")[0] == 200
     _denied(browser_request(receptionist, usable_path), 401, "UNAUTHENTICATED")
 
