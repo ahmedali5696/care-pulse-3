@@ -1072,7 +1072,7 @@ function Invoke-PlacementExercise($Step, $Context) {
     $phase = 'move'
     [void](Send-SessionCommand $session @{ cmd = 'click'; selector = 'section[aria-labelledby="placement-title"] ol li:first-child button:nth-of-type(2)' })
     [void](Send-SessionCommand $session @{ cmd = 'fill'; selector = 'section[aria-labelledby="placement-title"] textarea'; value = 'Synthetic native review placement' })
-    [void](Send-SessionCommand $session @{ cmd = 'click'; selector = 'section[aria-labelledby="placement-title"] button.button-primary' })
+    $placementAnnouncement = Invoke-WithSpeech $Context 'M1-placement-save' { [void](Send-SessionCommand $session @{ cmd = 'click'; selector = 'section[aria-labelledby="placement-title"] button.button-primary' }) }
     $deadline = (Get-Date).AddSeconds(20)
     while ((Get-Date) -lt $deadline) {
         $panel = Send-SessionCommand $session @{ cmd = 'count'; selector = '#placement-title' }
@@ -1088,12 +1088,17 @@ function Invoke-PlacementExercise($Step, $Context) {
     }
     $ranks = @($routineAfter | ForEach-Object { $_.routine_rank })
     if (($ranks | Select-Object -Unique).Count -ne $ranks.Count) { Stop-Failed 'NR-A03' 'Routine ranks are not unique after placement' @{ ranks = $ranks } }
-    Add-Cell $Context 'move' 'PASS' '' @('metrics/M1-placement.json') @{ orderBefore = $beforeOrder; orderAfter = $afterOrder; ranks = $ranks } | Out-Null
+    $moveDisposition = if ($placementAnnouncement.Speech) { 'PASS' } else { 'PARTIAL' }
+    Add-Cell $Context 'move' $moveDisposition $(if ($placementAnnouncement.Speech) { '' } else { 'placement save produced no announcement' }) @('metrics/M1-placement.json', $placementAnnouncement.Artifact) @{ orderBefore = $beforeOrder; orderAfter = $afterOrder; ranks = $ranks; announcement = $placementAnnouncement.Speech } | Out-Null
     Write-JsonFile (Join-Path $Context.EvidenceRoot 'metrics\M1-placement.json') ([ordered]@{
         date = $before.service_date; queueDayRevisionBefore = $before.queue_day_revision
         queueDayRevisionAfter = $after.queue_day_revision
         orderBefore = $beforeOrder; orderAfter = $afterOrder; ranksAfter = $ranks
+        announcement = $placementAnnouncement.Speech
     })
+    if ($moveDisposition -ne 'PASS') {
+        Stop-Partial 'NR-E07' 'placement save announcement was not captured' @{ announcement = $placementAnnouncement.Speech }
+    }
     } catch {
         Add-Cell $Context $phase (Get-FailureDisposition $_.Exception.Message) $_.Exception.Message @() $_.Exception.Data['Observed'] | Out-Null
         throw
@@ -1134,7 +1139,7 @@ function Invoke-DiscoveryContract($Step, $Context) {
         $items = @($read.json.data.items)
         $issuedHere = $false
         if (-not $items.Count) {
-            [void](Send-SessionCommand $owner @{ cmd = 'click'; selector = 'button:has-text("Issue additional-case approval")' })
+            $issueAnnouncement = Invoke-WithSpeech $Context 'D1-issue' { [void](Send-SessionCommand $owner @{ cmd = 'click'; selector = 'button:has-text("Issue additional-case approval")' }) }
             $issuedHere = $true
             Start-Sleep -Seconds 2
             $read = Send-SessionCommand $owner @{ cmd = 'api'; method = 'GET'; path = "/api/queue/admission-confirmations/revocable?$query" }
@@ -1142,15 +1147,16 @@ function Invoke-DiscoveryContract($Step, $Context) {
             if (-not $items.Count) { Stop-Blocked 'NR-E10' 'no revocable approval was discovered after issue' @{ status = $read.status } }
         }
         $issuedId = $items[0].id
-        Add-Cell $Context 'discover' 'PASS' '' @('metrics/D1-discovery.json') @{ discoveredId = $issuedId; issuedHere = $issuedHere } | Out-Null
+        $announcementProblem = $issuedHere -and -not $issueAnnouncement.Speech
+        Add-Cell $Context 'discover' $(if ($announcementProblem) { 'PARTIAL' } else { 'PASS' }) $(if ($announcementProblem) { 'issue produced no announcement' } else { '' }) @('metrics/D1-discovery.json', $(if ($issuedHere) { $issueAnnouncement.Artifact } else { '' })) @{ discoveredId = $issuedId; issuedHere = $issuedHere; announcement = $(if ($issuedHere) { $issueAnnouncement.Speech } else { '' }) } | Out-Null
         $phase = 'revoke'
         [void](Send-SessionCommand $owner @{ cmd = 'click'; selector = 'section[aria-labelledby="doctor-controls-title"] input[type=radio]' })
         [void](Send-SessionCommand $owner @{ cmd = 'fill'; selector = 'section[aria-labelledby="doctor-controls-title"] input:not([type=radio])'; value = 'Synthetic native review revocation' })
-        [void](Send-SessionCommand $owner @{ cmd = 'click'; selector = 'button:has-text("Revoke selected approval")' })
+        $revokeAnnouncement = Invoke-WithSpeech $Context 'D1-revoke' { [void](Send-SessionCommand $owner @{ cmd = 'click'; selector = 'button:has-text("Revoke selected approval")' }) }
         Start-Sleep -Seconds 2
         $afterRead = Send-SessionCommand $owner @{ cmd = 'api'; method = 'GET'; path = "/api/queue/admission-confirmations/revocable?$query" }
         if (@($afterRead.json.data.items).Count -ne 0) { Stop-Failed 'NR-A04' 'revoked approval is still discoverable' @{ items = @($afterRead.json.data.items) } }
-        Add-Cell $Context 'revoke' 'PASS' '' @() @{ remaining = 0 } | Out-Null
+        Add-Cell $Context 'revoke' $(if ($revokeAnnouncement.Speech) { 'PASS' } else { 'PARTIAL' }) $(if ($revokeAnnouncement.Speech) { '' } else { 'revoke produced no announcement' }) @($revokeAnnouncement.Artifact) @{ remaining = 0; announcement = $revokeAnnouncement.Speech } | Out-Null
         $phase = 'receptionist-denial'
         $denied = Send-SessionCommand $receptionist @{ cmd = 'api'; method = 'GET'; path = "/api/queue/admission-confirmations/revocable?$query" }
         if ($denied.status -ne 403) { Stop-Failed 'NR-A04' 'Receptionist discovery is not denied' @{ status = $denied.status } }
