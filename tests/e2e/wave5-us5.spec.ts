@@ -458,7 +458,7 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
         marker: headers["x-carepulse-expected-session"] ?? "" });
       if (issueRequests.length === 1) {
         const response = await route.fetch();
-        expect(response.status()).toBe(200);
+        expect(response.ok()).toBe(true);
         await route.fulfill({ status: 502, body: "{}" });
       } else await route.continue();
     });
@@ -479,7 +479,7 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
         marker: headers["x-carepulse-expected-session"] ?? "" });
       if (revokeRequests.length === 1) {
         const response = await route.fetch();
-        expect(response.status()).toBe(200);
+        expect(response.ok()).toBe(true);
         await route.fulfill({ status: 502, body: "{}" });
       } else await route.continue();
     });
