@@ -581,6 +581,7 @@
     "revokeReason": "Revocation reason",
     "revoke": "Revoke selected approval",
     "admittedTitle": "Admission confirmed",
+    "admitted": "The patient was admitted to the examination queue.",
     "admittedVisit": "Visit",
     "admittedAt": "Admitted at",
     "loadingVisit": "Checking the authorized Visit summary…",
