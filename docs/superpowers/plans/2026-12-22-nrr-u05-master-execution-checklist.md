@@ -419,6 +419,8 @@ Never declare final acceptance on behalf of the independent reviewer or PO.
 - Exact-SHA Full Foundation dispatched at `45dd8ce`: run 51085772951.
 - Full Foundation 51085772951 (attempt 1) **FAILED** only in `ordinary-stack`: the new issue lost-response witness asserted HTTP 200 while the committed issue reply was 201; all PostgreSQL lanes passed, including the extended discovery witnesses. Diagnosed from the failed-step log and corrected to accept any committed 2xx in `b08bcaf`.
 - New candidate `b08bcaf1e0e486a0e7ee79ea5bc22c5a30a5d27f`: runtime refreshed to the exact SHA and the cold-start acceptance run passed **12/12** again, packet `.tools/native-review/evidence/u05-appb08bcaf1-runb08bcaf1-20261222T151200Z`. Full Foundation re-dispatched: run 51092162036.
+- Full Foundation 51092162036 attempt 1 at `b08bcaf`: **PASS** - `FOUNDATION_FULL_ACCEPTED sha=b08bcaf1... run=51092162036 attempt=1`, seven jobs, five digest-verified receipts.
+- Full Foundation 51100787888 at `1209e9a` succeeded (`gh run watch --exit-status` exit 0): the fresh Doctor sign-in discovery witness is verified. Later commits remain unverified until the final repeat.
 
 ---
 
@@ -466,6 +468,17 @@ Post-acceptance documentation note: this register is documentation-only. The acc
 
 ---
 
+## PO operating rule (2026-12-22, effective immediately)
+
+- No CI dispatch or retry without PO authorization. Hosted CI is not an iterative debugging environment.
+- Required sequence before any dispatch: name the exact failing assertion and root cause; reproduce locally wherever the authorized environment supports it; implement the correction and run the affected local regression; run all applicable local quality/unit/browser/integration checks; record the actual commands, results and candidate revision; request CI authorization only after local verification passes.
+- Verified limitation: the PostgreSQL integration suites and the Wave 5 E2E suites require the disposable hosted Compose environment (`CI=true`, `CP_CI_PROJECT`, `CP_COMPOSE_CONFIG_PATH`, `/run/secrets`, port-3000 ingress, private invite inputs). They cannot execute on this workstation; only the smallest authorized hosted diagnostic can, and only with PO authorization.
+- In flight when the rule arrived: Full Foundation 51145041877 at `01e4780` - cancelled; it is not acceptance evidence.
+- Last full acceptance remains `07cb1b7` (NRR 12/12; Full Foundation 51138721301 attempt 1 `FOUNDATION_FULL_ACCEPTED`).
+- Candidate `01e4780` (Manager witness restored with a fault-handler guard) is locally ruff-verified only. The focused `w3-admission` diagnostic at this SHA passed before the rule; no further CI is requested without authorization.
+
+---
+
 ## Open PO decision: Missed/Late historical display (T010)
 
 **Decision needed:** whether the Reception queue must display a *historical* "late at check-in" label per row, or whether the current server facts satisfy W5-FR-016's "missed/late status".
@@ -484,6 +497,8 @@ Post-acceptance documentation note: this register is documentation-only. The acc
 - **B - historical per-row label.** Requires a new approved contract and a per-row source (a new dated projection field, or a bounded read of the check-in receipt for each row), plus API, UI, owner tests and a new native/Full cycle.
 
 **If B is required:** I need the PO/owner to approve the new field/contract before changing the boundary.
+
+**PO decision (2026-12-22): Option A approved.** Display the current Missed Turn status truthfully; do not infer historical late-at-check-in classification. No new contract, API field, schema change or migration is authorized. The implemented current-only cue stands.
 
 ## Explicit dispositions of the remaining witnesses
 
