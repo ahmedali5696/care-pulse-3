@@ -394,11 +394,6 @@ def test_selected_lane_head_and_explicit_exception(
 def test_manager_has_exactly_ordinary_receptionist_admission_authority(
     booking_clinic,
 ):
-    import faulthandler
-
-    # Diagnostic: dump every thread's stack after 180 s so a lane deadlock
-    # names its own cause instead of timing out silently.
-    faulthandler.dump_traceback_later(180)
     clinic = booking_clinic
     _owner_changes_manager(clinic, True, 0)
     manager = _fresh_receptionist_session(clinic, 1)

@@ -1258,7 +1258,7 @@ if [ "$foundation_db_lane" = true ] || { [ "$foundation_lane" = standard ] && [ 
       -v "$CP_MIGRATION_SECRET_FILE:/run/secrets/migration_password:ro" \
       -v "$CP_OPERATOR_SECRET_FILE:/run/secrets/operator_password:ro" \
       "${worker_fixture_args[@]}" \
-      test python -c "import faulthandler,sys; faulthandler.dump_traceback_later(300); import pytest; sys.exit(pytest.main(sys.argv[1:]))" -q -s -ra --tb=short -p no:cacheprovider "--junitxml=/tmp/foundation-results/$suite.xml" "tests/integration/test_$suite.py" | tee "$private/$suite.log"
+      test python -m pytest -q -s -ra --tb=short -p no:cacheprovider "--junitxml=/tmp/foundation-results/$suite.xml" "tests/integration/test_$suite.py" | tee "$private/$suite.log"
     if grep -Eq '[0-9]+ skipped|no tests ran' "$private/$suite.log"; then
       echo "FAIL mandatory Wave 3 evidence skipped: $suite"; exit 1
     fi

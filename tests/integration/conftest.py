@@ -1,6 +1,5 @@
 """D-01 disposable PostgreSQL fixtures; no production database probes."""
 
-import faulthandler
 import json
 import os
 import re
@@ -17,10 +16,6 @@ from sqlalchemy import URL, create_engine, event, text
 from sqlalchemy.engine import Engine
 
 _BOUNDARY_PROFILE = pytest.StashKey[tuple[Counter, Counter]]()
-
-# Diagnostic: the ordinary db lanes have hung silently before. Dump every thread's
-# stack if a suite process runs longer than five minutes so the log names the block.
-faulthandler.dump_traceback_later(300)
 
 
 def _boundary_statement_group(statement):
