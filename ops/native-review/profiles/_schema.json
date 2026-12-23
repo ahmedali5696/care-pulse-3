@@ -60,7 +60,7 @@
             "focusInfo", "osKeys", "capture", "metrics", "speechMark", "assertSpeech", "api",
             "assertApi", "wait", "note", "elements", "count", "text", "matrix", "zoomMatrix",
             "speechWalk", "admissionContract", "pauseContract", "placementExercise",
-            "discoveryContract", "queueFixtures", "hygiene"
+            "discoveryContract", "queueFixtures", "admissionReceipt", "hygiene"
           ]
         }
       }

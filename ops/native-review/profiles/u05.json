@@ -83,7 +83,20 @@
       "role": "OWNER",
       "title": "Action-correlated NVDA announcements and focus restoration for Owner EN/AR",
       "steps": [
-        { "step": "speechWalk", "session": "OWNER", "locales": [ "en", "ar" ], "tabs": 10 }
+        { "step": "speechWalk", "session": "OWNER", "locales": [ "en", "ar" ], "tabs": 10 },
+        { "step": "admissionReceipt", "session": "OWNER", "locales": [ "en", "ar" ],
+          "labels": {
+            "en": {
+              "announcement": "Admission confirmed",
+              "visitStatus": "Visit status",
+              "visitUnavailable": "The admission is confirmed, but the authorized Visit summary could not be read. Do not admit again."
+            },
+            "ar": {
+              "announcement": "تم تأكيد القبول",
+              "visitStatus": "حالة الزيارة",
+              "visitUnavailable": "تم تأكيد القبول، لكن تعذر قراءة ملخص الزيارة المصرح به. لا تقبل المريض مرة أخرى."
+            }
+          } }
       ]
     },
     {

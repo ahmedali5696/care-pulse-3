@@ -104,9 +104,9 @@ function allowedApi(method, path) {
   if (method === "GET") {
     return /^\/api\/(session|queue|settings\/admission|settings\/schedule|settings\/pricing|slots|appointments|visits|patients)(\/|\?|$)/.test(path);
   }
-  if (method === "PATCH") return path === "/api/settings/admission";
+  if (method === "PATCH") return path === "/api/settings/admission" || path === "/api/queue/capacity";
   if (method === "POST") {
-    return path === "/api/appointments" || path === "/api/queue/pause" || /^\/api\/appointments\/[0-9a-f-]{36}\/check-in$/.test(path);
+    return path === "/api/appointments" || path === "/api/patients" || path === "/api/queue/pause" || path === "/api/queue/admission-confirmations" || /^\/api\/appointments\/[0-9a-f-]{36}\/check-in$/.test(path);
   }
   return false;
 }

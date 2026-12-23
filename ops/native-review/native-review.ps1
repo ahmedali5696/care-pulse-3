@@ -131,7 +131,7 @@ function Assert-KnownStep([string]$Name) {
     $known = @('goto', 'waitFor', 'setLocale', 'click', 'clickText', 'fill', 'press', 'focus', 'focusInfo',
         'osKeys', 'capture', 'metrics', 'speechMark', 'assertSpeech', 'api', 'assertApi',
         'wait', 'note', 'elements', 'count', 'text', 'matrix', 'zoomMatrix', 'speechWalk',
-        'admissionContract', 'pauseContract', 'placementExercise', 'discoveryContract', 'queueFixtures', 'hygiene')
+        'admissionContract', 'pauseContract', 'placementExercise', 'discoveryContract', 'queueFixtures', 'admissionReceipt', 'hygiene')
     if ($known -notcontains $Name) { throw "unknown profile step '$Name'" }
 }
 
@@ -441,7 +441,7 @@ function Send-CorrelatedKeys($Context, $Session, [string]$Keys, [int]$Times = 1,
     return $actions
 }
 
-function Invoke-WithSpeech($Context, [string]$Name, [scriptblock]$Action, [int]$TimeoutSeconds = 8) {
+function Invoke-WithSpeech($Context, [string]$Name, [scriptblock]$Action, [int]$TimeoutSeconds = 8, [string[]]$Contains = @()) {
     if ($script:ActiveSession) {
         try {
             [void](Send-SessionCommand $script:ActiveSession @{ cmd = 'bringToFront' })
@@ -452,10 +452,12 @@ function Invoke-WithSpeech($Context, [string]$Name, [scriptblock]$Action, [int]$
     & $Action
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     $speech = ''
+    $missing = @()
     do {
         Start-Sleep -Milliseconds 400
         $speech = (Get-SpeechDelta $Context.SpeechFile $offset).Text.Trim()
-    } while (-not $speech -and (Get-Date) -lt $deadline)
+        $missing = @($Contains | Where-Object { $_ -and -not $speech.Contains($_) })
+    } while ($missing.Count -and (Get-Date) -lt $deadline)
     $relative = "speech\$Name.txt"
     Write-Utf8File (Join-Path $Context.EvidenceRoot $relative) ($speech + "`n")
     return [pscustomobject]@{ Speech = $speech; Artifact = $relative }
@@ -840,11 +842,24 @@ function Add-BookedWaitingCase($Session, [string]$Date, [string]$PatientId) {
 function Add-BookedWaitingCases($Session, [string]$Date, [int]$MinimumWaiting, [int]$MinimumRoutine, $Actions) {
     $usedPatients = @(Get-DayAppointments $Session $Date | ForEach-Object { $_.patient_id })
     $patients = Send-SessionCommand $Session @{ cmd = 'api'; method = 'GET'; path = '/api/patients?archived=false&limit=25' }
-    if ($patients.status -ne 200) { return }
-    foreach ($patient in @($patients.json.data.items)) {
+    if ($patients.status -ne 200) {
+        [void]$Actions.Add([ordered]@{ kind = 'patients-read'; ok = $false; reason = 'patients unavailable'; status = $patients.status })
+        return
+    }
+    $available = @($patients.json.data.items | Where-Object { -not $_.archived -and $usedPatients -notcontains $_.id })
+    if (-not $available.Count) {
+        $counts = Get-LaneCounts $Session $Date
+        $needed = [Math]::Max(1, $MinimumWaiting - [int]$counts.waiting)
+        $stamp = Get-Date -Format 'HHmmss'
+        for ($index = 1; $index -le $needed; $index++) {
+            $created = Send-SessionCommand $Session @{ cmd = 'api'; method = 'POST'; path = '/api/patients'; body = @{ name_parts = @('Synthetic', 'Native', "F$stamp$index"); date_of_birth = '1990-01-01' } }
+            if ($created.status -in @(200, 201)) { $available += $created.json.data }
+            else { [void]$Actions.Add([ordered]@{ kind = 'patient-create'; ok = $false; status = $created.status; response = $created.json }); break }
+        }
+    }
+    foreach ($patient in $available) {
         $counts = Get-LaneCounts $Session $Date
         if ($counts.waiting -ge $MinimumWaiting -and $counts.routine -ge $MinimumRoutine) { return }
-        if ($patient.archived -or $usedPatients -contains $patient.id) { continue }
         [void]$Actions.Add((Add-BookedWaitingCase $Session $Date $patient.id))
         $usedPatients += $patient.id
     }
@@ -1133,6 +1148,21 @@ function Invoke-DiscoveryContract($Step, $Context) {
         [void](Set-AdmissionMode $owner 'RECEPTIONIST')
         [void](Send-SessionCommand $owner @{ cmd = 'goto'; path = '/reception' })
         [void](Send-SessionCommand $owner @{ cmd = 'waitFor'; selector = '#lane-MAIN' })
+        $laneNow = Get-LaneData $owner
+        if ([int]$laneNow.active_in_examination_count -ge [int]$laneNow.examination_capacity) {
+            $raised = Send-SessionCommand $owner @{ cmd = 'api'; method = 'PATCH'; path = '/api/queue/capacity'; body = @{
+                capacity = [int]$laneNow.active_in_examination_count + 1
+                expected_capacity_revision = $laneNow.capacity_policy_version
+                expected_control_revision = $laneNow.control_revision
+            } }
+            $capacityPass = $raised.status -eq 200
+            Add-Cell $Context 'capacity-fixture-discovery' $(if ($capacityPass) { 'PASS' } else { 'BLOCKED' }) $(if ($capacityPass) { '' } else { 'capacity could not be raised for the discovery witness' }) @() @{
+                previous = [int]$laneNow.examination_capacity; active = [int]$laneNow.active_in_examination_count; status = $raised.status
+            } | Out-Null
+            if (-not $capacityPass) { Stop-Blocked 'NR-E10' 'capacity could not be raised for the discovery witness' @{ status = $raised.status } }
+            [void](Send-SessionCommand $owner @{ cmd = 'goto'; path = '/reception' })
+            [void](Send-SessionCommand $owner @{ cmd = 'waitFor'; selector = '#lane-MAIN' })
+        }
         [void](Send-SessionCommand $owner @{ cmd = 'click'; selector = 'button:has-text("Queue controls")' })
         [void](Send-SessionCommand $owner @{ cmd = 'waitFor'; selector = '#doctor-controls-title' })
         if (-not (Get-LaneData $owner).paused) {
@@ -1496,6 +1526,145 @@ function Invoke-HygieneStep($Step, $Context) {
     if ($problems.Count) { Stop-Failed 'NR-A10' 'packet hygiene failed' @{ problems = @($problems) } }
 }
 
+function Invoke-AdmissionReceipt($Step, $Context) {
+    $session = Get-RoleSession $Context $Step.session
+    $owner = Get-RoleSession $Context 'OWNER'
+    $locales = if ($Step.locales) { @($Step.locales) } else { @('en') }
+    foreach ($locale in $locales) {
+        $labels = $Step.labels.$locale
+        if (-not $labels -or -not $labels.announcement -or -not $labels.visitStatus -or -not $labels.visitUnavailable) {
+            Stop-Blocked 'NR-E10' 'Visit receipt labels are missing from the profile' @{ locale = $locale }
+        }
+    }
+    $lane = Get-LaneData $owner
+    $originalMode = $lane.admission_mode
+    $wasPaused = [bool]$lane.paused
+    $restoreErrors = New-Object System.Collections.ArrayList
+    $bodyFailed = $false
+    try {
+    foreach ($locale in $locales) {
+        $labels = $Step.labels.$locale
+        [void](Send-SessionCommand $session @{ cmd = 'setLocale'; locale = $locale })
+        if ($lane.admission_mode -ne 'BOTH') { [void](Set-AdmissionMode $owner 'BOTH') }
+        if ($lane.paused) { [void](Set-LanePaused $owner $false) }
+        [void](Send-SessionCommand $session @{ cmd = 'goto'; path = '/reception' })
+        [void](Send-SessionCommand $session @{ cmd = 'waitFor'; selector = '#lane-MAIN' })
+        $lane = Get-LaneData $session
+        if ([int]$lane.active_in_examination_count -ge [int]$lane.examination_capacity) {
+            $previousCapacity = [int]$lane.examination_capacity
+            $raised = Send-SessionCommand $session @{ cmd = 'api'; method = 'PATCH'; path = '/api/queue/capacity'; body = @{
+                capacity = [int]$lane.active_in_examination_count + 1
+                expected_capacity_revision = $lane.capacity_policy_version
+                expected_control_revision = $lane.control_revision
+            } }
+            $capacityPass = $raised.status -eq 200
+            Add-Cell $Context "capacity-fixture-$locale" $(if ($capacityPass) { 'PASS' } else { 'BLOCKED' }) $(if ($capacityPass) { '' } else { 'capacity could not be raised for the receipt admission' }) @() @{
+                previous = $previousCapacity; active = [int]$lane.active_in_examination_count; status = $raised.status
+            } | Out-Null
+            if (-not $capacityPass) { Stop-Blocked 'NR-E10' 'capacity could not be raised for the receipt admission' @{ status = $raised.status; capacity = $previousCapacity; active = [int]$lane.active_in_examination_count } }
+            $lane = Get-LaneData $session
+        }
+        if ([int]$lane.active_in_examination_count -gt 0) {
+            $head = @($lane.entries)[0]
+            if (-not $head) { Stop-Blocked 'NR-E10' 'no Waiting case exists to issue the required approval' @{} }
+            $usableQuery = "appointment_id=$($head.appointment_id)&date=$($lane.service_date)&lane=MAIN"
+            $usable = Send-SessionCommand $session @{ cmd = 'api'; method = 'GET'; path = "/api/queue/admission-confirmations/usable?$usableQuery" }
+            if ($usable.status -ne 200 -or -not $usable.json.data.id) {
+                $issue = Send-SessionCommand $session @{ cmd = 'api'; method = 'POST'; path = '/api/queue/admission-confirmations'; body = @{
+                    appointment_id = $head.appointment_id
+                    patient_id = $head.patient_id
+                    date = $lane.service_date
+                    lane = 'MAIN'
+                    expected_appointment_revision = $head.appointment_revision
+                    expected_queue_day_revision = $lane.queue_day_revision
+                    expected_control_revision = $lane.control_revision
+                    expected_capacity_revision = $lane.capacity_policy_version
+                    expected_admission_revision = $lane.admission_policy_version
+                } }
+                $issueCode = if ($issue.json.error) { $issue.json.error.code } else { '' }
+                Start-Sleep -Milliseconds 500
+                $usable = Send-SessionCommand $session @{ cmd = 'api'; method = 'GET'; path = "/api/queue/admission-confirmations/usable?$usableQuery" }
+                $issued = $usable.status -eq 200 -and $usable.json.data.id
+                Write-JsonFile (Join-Path $Context.EvidenceRoot "metrics\V1-approval-$locale.json") ([ordered]@{
+                    issueStatus = $issue.status; issueCode = $issueCode; issueBody = $issue.json; usableStatus = $usable.status
+                })
+                Add-Cell $Context "approval-$locale" $(if ($issued) { 'PASS' } else { 'BLOCKED' }) $(if ($issued) { '' } else { 'no usable approval after issue' }) $(if ($issued) { @() } else { @("metrics/V1-approval-$locale.json") }) @{ issueStatus = $issue.status; issueCode = $issueCode; usableStatus = $usable.status } | Out-Null
+                if (-not $issued) { Stop-Blocked 'NR-E10' 'no usable approval could be issued for the Visit receipt admission' @{ issueStatus = $issue.status; issueCode = $issueCode; usableStatus = $usable.status } }
+            }
+        }
+        [void](Send-SessionCommand $session @{ cmd = 'goto'; path = '/reception' })
+        [void](Send-SessionCommand $session @{ cmd = 'waitFor'; selector = '#lane-MAIN' })
+        $admitSelector = 'section[aria-labelledby="lane-MAIN"] ol li button.button-primary:enabled'
+        $admitButtons = Send-SessionCommand $session @{ cmd = 'elements'; selector = $admitSelector }
+        $enabled = @($admitButtons.items)
+        if (-not $enabled.Count) {
+            Add-Cell $Context "visit-receipt-$locale" 'BLOCKED' 'no admission-enabled Waiting case exists' @() @{ buttons = $enabled.Count; locale = $locale } | Out-Null
+            Stop-Blocked 'NR-E10' 'no admission-enabled Waiting case exists for the Visit receipt' @{ buttons = $enabled.Count; locale = $locale }
+        }
+        [void](Send-SessionCommand $session @{ cmd = 'click'; selector = $admitSelector })
+        [void](Send-SessionCommand $session @{ cmd = 'waitFor'; selector = '#admission-title' })
+        $presence = Send-SessionCommand $session @{ cmd = 'count'; selector = 'section[aria-labelledby="admission-title"] input[type=checkbox]' }
+        if ($presence.count) { [void](Send-SessionCommand $session @{ cmd = 'click'; selector = 'section[aria-labelledby="admission-title"] input[type=checkbox]' }) }
+        $reasonField = Send-SessionCommand $session @{ cmd = 'count'; selector = 'section[aria-labelledby="admission-title"] textarea' }
+        if ($reasonField.count) { [void](Send-SessionCommand $session @{ cmd = 'fill'; selector = 'section[aria-labelledby="admission-title"] textarea'; value = 'Synthetic native review admission' }) }
+        $confirmSelector = 'section[aria-labelledby="admission-title"] button.button-primary'
+        $confirmState = Send-SessionCommand $session @{ cmd = 'elements'; selector = $confirmSelector }
+        $confirmItem = @($confirmState.items)[0]
+        if (-not $confirmItem -or $confirmItem.disabled -ne $false) {
+            $panelText = (Send-SessionCommand $session @{ cmd = 'text'; selector = 'section[aria-labelledby="admission-title"]' }).text
+            $boundedPanel = $panelText.Substring(0, [Math]::Min(400, $panelText.Length))
+            Add-Cell $Context "visit-receipt-$locale" 'BLOCKED' 'Confirm admission is disabled by the panel prerequisites' @() @{ panel = $boundedPanel; locale = $locale } | Out-Null
+            Stop-Blocked 'NR-E10' 'Confirm admission is disabled by the panel prerequisites' @{ panel = $boundedPanel; locale = $locale }
+        }
+        $receiptAnnouncement = Invoke-WithSpeech $Context "V1-visit-receipt-$locale" { [void](Send-SessionCommand $session @{ cmd = 'click'; selector = $confirmSelector }) } 20 @($labels.announcement)
+        [void](Send-SessionCommand $session @{ cmd = 'waitFor'; selector = '#admitted-title'; timeout = 30000 } 60)
+        $receiptSelector = 'section[aria-labelledby="admitted-title"]'
+        $receiptText = (Send-SessionCommand $session @{ cmd = 'text'; selector = $receiptSelector }).text
+        $readbackSelector = 'section[aria-labelledby="admitted-title"] p[role="status"]'
+        [void](Send-SessionCommand $session @{ cmd = 'waitFor'; selector = $readbackSelector })
+        $readback = ''
+        $deadline = (Get-Date).AddSeconds(20)
+        do {
+            Start-Sleep -Milliseconds 500
+            $readback = (Send-SessionCommand $session @{ cmd = 'text'; selector = $readbackSelector }).text
+        } while ($readback -and -not $readback.Contains($labels.visitStatus) -and -not $readback.Contains($labels.visitUnavailable) -and (Get-Date) -lt $deadline)
+        $problems = New-Object System.Collections.ArrayList
+        if (-not $receiptAnnouncement.Speech -or -not $receiptAnnouncement.Speech.Contains($labels.announcement)) {
+            [void]$problems.Add('the localized receipt announcement was not captured')
+        }
+        if (-not $readback -or -not $readback.Contains($labels.visitStatus)) {
+            [void]$problems.Add('the authorized Visit readback was not shown')
+        }
+        $disposition = if ($problems.Count) { 'PARTIAL' } else { 'PASS' }
+        Write-JsonFile (Join-Path $Context.EvidenceRoot "metrics\V1-visit-receipt-$locale.json") ([ordered]@{
+            locale = $locale
+            announcement = $receiptAnnouncement.Speech
+            readback = $readback
+            receiptLength = $receiptText.Length
+        })
+        Add-Cell $Context "visit-receipt-$locale" $disposition ($problems -join '; ') @("metrics/V1-visit-receipt-$locale.json", $receiptAnnouncement.Artifact) @{
+            locale = $locale
+            announcement = $receiptAnnouncement.Speech
+            readback = $readback
+            receiptLength = $receiptText.Length
+        } | Out-Null
+        if ($problems.Count) {
+            Stop-Partial 'NR-E07' ('Visit receipt evidence incomplete: ' + ($problems -join '; ')) @{ announcement = $receiptAnnouncement.Speech; readback = $readback; locale = $locale }
+        }
+    }
+    } catch {
+        $bodyFailed = $true
+        throw
+    } finally {
+        try { if ($wasPaused) { [void](Set-LanePaused $owner $true) } } catch { [void]$restoreErrors.Add("pause: $($_.Exception.Message)") }
+        try { if ($originalMode -ne 'BOTH') { [void](Set-AdmissionMode $owner $originalMode) } } catch { [void]$restoreErrors.Add("mode: $($_.Exception.Message)") }
+        if ($restoreErrors.Count -and -not $bodyFailed) {
+            Add-Cell $Context "visit-receipt-$locale" 'FAIL' ('admission controls were not restored: ' + ($restoreErrors -join '; ')) | Out-Null
+            Stop-Blocked 'NR-E01' 'admission controls were not restored after the Visit receipt' @{ errors = @($restoreErrors) }
+        }
+    }
+}
+
 function Invoke-Step($Step, $Session, $Context, $Scenario) {
     switch ($Step.step) {
         'note' { }
@@ -1579,6 +1748,7 @@ function Invoke-Step($Step, $Session, $Context, $Scenario) {
         'speechWalk' { Invoke-SpeechWalk $Step $Context }
         'matrix' { Invoke-RenderMatrix $Step $Context }
         'hygiene' { Invoke-HygieneStep $Step $Context }
+        'admissionReceipt' { Invoke-AdmissionReceipt $Step $Context }
         default { throw "unknown step '$($Step.step)'" }
     }
 }
