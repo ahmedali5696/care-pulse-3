@@ -219,8 +219,11 @@ async function urgent(page: Page, record: Patient) {
   }, 201)).data;
 }
 
-function laneRegion(page: Page, lane: "MAIN" | "EMERGENCY") {
-  return page.getByRole("region", { name: lane === "MAIN" ? "MAIN lane" : "Emergency lane" });
+function laneRegion(page: Page, lane: "MAIN" | "EMERGENCY", locale: "en" | "ar" = "en") {
+  const name = lane === "MAIN"
+    ? (locale === "ar" ? "المسار الرئيسي" : "MAIN lane")
+    : (locale === "ar" ? "مسار الطوارئ" : "Emergency lane");
+  return page.getByRole("region", { name });
 }
 
 async function openAdmission(page: Page, name: string, lane: "MAIN" | "EMERGENCY") {
@@ -635,7 +638,8 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     expect(passedDetail.status).toBe("Waiting");
     await reception.getByRole("button", { name: "العربية", exact: true }).click();
     await expect(reception.locator("html")).toHaveAttribute("lang", "ar");
-    await expect(passedRow.getByText("فات الدور", { exact: true })).toBeVisible();
+    const passedRowAr = laneRegion(reception, "MAIN", "ar").getByRole("listitem").filter({ hasText: passedRoutine!.patient_name });
+    await expect(passedRowAr.getByText("فات الدور", { exact: true })).toBeVisible();
     await reception.getByRole("button", { name: "English", exact: true }).click();
     await expect(reception.locator("html")).toHaveAttribute("lang", "en");
 
@@ -695,8 +699,10 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await owner.unroute("**/api/queue/admission-confirmations/revocable?*");
     await owner.getByRole("button", { name: "العربية", exact: true }).click();
     await expect(owner.locator("html")).toHaveAttribute("lang", "ar");
-    const mainArName = (await mainCollisionRow.getByRole("button", { name: "تحكم الطبيب" }).getAttribute("aria-label")) ?? "";
-    const emergencyArName = (await emergencyCollisionRow.getByRole("button", { name: "تحكم الطبيب" }).getAttribute("aria-label")) ?? "";
+    const mainCollisionRowAr = laneRegion(owner, "MAIN", "ar").getByRole("listitem").filter({ hasText: collisionText });
+    const emergencyCollisionRowAr = laneRegion(owner, "EMERGENCY", "ar").getByRole("listitem").filter({ hasText: collisionText });
+    const mainArName = (await mainCollisionRowAr.getByRole("button", { name: "تحكم الطبيب" }).getAttribute("aria-label")) ?? "";
+    const emergencyArName = (await emergencyCollisionRowAr.getByRole("button", { name: "تحكم الطبيب" }).getAttribute("aria-label")) ?? "";
     expect(mainArName).toContain("المسار الرئيسي");
     expect(emergencyArName).toContain("مسار الطوارئ");
     expect(mainArName).not.toBe(emergencyArName);
