@@ -20,7 +20,8 @@
       "role": "OWNER",
       "title": "Actual OS-level zoom for Owner EN/AR at the real window viewport",
       "steps": [
-        { "step": "zoomMatrix", "session": "OWNER", "locales": [ "en", "ar" ] }
+        { "step": "zoomMatrix", "session": "OWNER", "locales": [ "en", "ar" ],
+          "labels": { "close": { "en": "Close", "ar": "إغلاق" } } }
       ]
     },
     {
@@ -28,7 +29,8 @@
       "role": "RECEPTIONIST",
       "title": "Actual OS-level zoom for Receptionist EN/AR at the real window viewport",
       "steps": [
-        { "step": "zoomMatrix", "session": "RECEPTIONIST", "locales": [ "en", "ar" ] }
+        { "step": "zoomMatrix", "session": "RECEPTIONIST", "locales": [ "en", "ar" ],
+          "labels": { "close": { "en": "Close", "ar": "إغلاق" } } }
       ]
     },
     {
@@ -83,7 +85,11 @@
       "role": "OWNER",
       "title": "Action-correlated NVDA announcements and focus restoration for Owner EN/AR",
       "steps": [
-        { "step": "speechWalk", "session": "OWNER", "locales": [ "en", "ar" ], "tabs": 10 },
+        { "step": "speechWalk", "session": "OWNER", "locales": [ "en", "ar" ], "tabs": 10,
+          "labels": {
+            "close": { "en": "Close", "ar": "إغلاق" },
+            "retryUnknown": { "en": "Retry the uncertain change", "ar": "أعد محاولة التغيير غير المؤكد" }
+          } },
         { "step": "admissionReceipt", "session": "OWNER", "locales": [ "en", "ar" ],
           "labels": {
             "en": {
@@ -104,7 +110,11 @@
       "role": "RECEPTIONIST",
       "title": "Action-correlated NVDA announcements and focus restoration for Receptionist EN/AR",
       "steps": [
-        { "step": "speechWalk", "session": "RECEPTIONIST", "locales": [ "en", "ar" ], "tabs": 10 }
+        { "step": "speechWalk", "session": "RECEPTIONIST", "locales": [ "en", "ar" ], "tabs": 10,
+          "labels": {
+            "close": { "en": "Close", "ar": "إغلاق" },
+            "retryUnknown": { "en": "Retry the uncertain change", "ar": "أعد محاولة التغيير غير المؤكد" }
+          } }
       ]
     },
     {

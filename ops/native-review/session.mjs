@@ -2,7 +2,7 @@
 // Commands are JSON files dropped into <workDir>/cmd; results land in <workDir>/out.
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync, appendFileSync } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 const require = createRequire(new URL("../../apps/web/package.json", import.meta.url));
 const { chromium } = require("@playwright/test");
@@ -186,8 +186,17 @@ for (;;) {
           const element = document.activeElement;
           if (!element) return { tag: null };
           const text = value => (value ?? "").replace(/\s+/g, " ").trim().slice(0, 240);
+          const domPath = node => {
+            const parts = [];
+            for (let current = node; current && current.nodeType === 1 && current !== document.documentElement; current = current.parentElement) {
+              const index = current.parentElement ? Array.prototype.indexOf.call(current.parentElement.children, current) + 1 : 1;
+              parts.unshift(current.tagName.toLowerCase() + ":nth-child(" + index + ")");
+            }
+            return parts.join(">").slice(0, 400);
+          };
           return {
             tag: element.tagName, id: element.id || null, role: element.getAttribute("role"),
+            domPath: domPath(element),
             ariaLabel: element.getAttribute("aria-label"), type: element.getAttribute("type") || null,
             value: "value" in element ? text(element.value) : null, text: text(element.textContent),
             headingLevel: element.getAttribute("aria-level") ||
@@ -205,9 +214,19 @@ for (;;) {
         const items = [];
         for (let index = 0; index < total; index++) {
           const element = locator.nth(index);
-          const meta = await element.evaluate(node => ({ tag: node.tagName, id: node.id || null })).catch(() => ({ tag: null, id: null }));
+          const meta = await element.evaluate(node => {
+            const domPath = current => {
+              const parts = [];
+              for (let cursor = current; cursor && cursor.nodeType === 1 && cursor !== document.documentElement; cursor = cursor.parentElement) {
+                const position = cursor.parentElement ? Array.prototype.indexOf.call(cursor.parentElement.children, cursor) + 1 : 1;
+                parts.unshift(cursor.tagName.toLowerCase() + ":nth-child(" + position + ")");
+              }
+              return parts.join(">").slice(0, 400);
+            };
+            return { tag: node.tagName, id: node.id || null, domPath: domPath(node) };
+          }).catch(() => ({ tag: null, id: null, domPath: null }));
           items.push({
-            tag: meta.tag, id: meta.id,
+            tag: meta.tag, id: meta.id, domPath: meta.domPath,
             text: (await element.innerText().catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 200),
             disabled: await element.isDisabled().catch(() => null),
             ariaLabel: await element.getAttribute("aria-label"),
@@ -233,6 +252,48 @@ for (;;) {
       case "sessionInfo":
         result = await sessionInfo();
         break;
+      case "sessionIdentity": {
+        const identity = await page.evaluate(async () => {
+          const response = await fetch("/api/session", { cache: "no-store" });
+          if (!response.ok) return { status: response.status };
+          const body = await response.json();
+          const data = body.data ?? {};
+          return {
+            status: response.status, staffId: data.id, organizationId: data.organization_id,
+            role: data.role, operationalManager: data.operational_manager, marker: data.session_marker,
+          };
+        });
+        let markerFingerprint = null;
+        if (typeof identity.marker === "string") {
+          markerFingerprint = createHash("sha256").update("carepulse:nrr:" + identity.marker).digest("hex");
+        }
+        delete identity.marker;
+        result = { ...identity, markerFingerprint };
+        break;
+      }
+      case "privacySurface":
+        result = await page.evaluate(() => {
+          const values = selector => [...document.querySelectorAll(selector)].map(element => element.value).filter(value => value);
+          return {
+            url: location.href, path: location.pathname,
+            text: (document.body?.innerText ?? "").slice(0, 200000),
+            passwordValues: values("input[type=password]"), emailValues: values("input[type=email]"),
+          };
+        });
+        break;
+      case "failNext": {
+        const pattern = "**" + command.pathContains;
+        let armed = true;
+        const handler = async route => {
+          if (!armed || route.request().method() !== command.method) { await route.continue(); return; }
+          armed = false;
+          await page.unroute(pattern, handler);
+          await route.fulfill({ status: command.status ?? 502, contentType: "application/json", body: "{}" });
+        };
+        await page.route(pattern, handler);
+        result = { armed: pattern, method: command.method };
+        break;
+      }
       case "login": {
         if (!process.env.CP_NR_EMAIL || !process.env.CP_NR_PASSWORD) throw new Error("credential environment missing");
         await page.goto(origin + "/auth/login", { waitUntil: "load" });
@@ -242,7 +303,7 @@ for (;;) {
         try {
           await page.waitForURL(url => !url.pathname.startsWith("/auth/login"), { timeout: 25000 });
         } catch (error) {
-          await page.screenshot({ path: workDir + "/login-failure.png" }).catch(() => {});
+          // No screenshot here: a failed login may still show typed credential material.
           const bodyText = (await page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 600);
           throw new Error(redact(error?.message ?? error) + " | page: " + redact(bodyText));
         }

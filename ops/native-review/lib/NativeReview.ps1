@@ -438,25 +438,6 @@ function Save-WindowCapture([IntPtr]$Handle, [string]$Path) {
     return [pscustomobject]@{ Path = $Path; Width = $width; Height = $height; Method = 'PrintWindow' }
 }
 
-function Save-RegionCapture([IntPtr]$Handle, [string]$Path) {
-    Add-Type -AssemblyName System.Drawing
-    Set-ForegroundWindow $Handle | Out-Null
-    Start-Sleep -Milliseconds 500
-    $rect = New-Object NativeReviewWindow+RECT
-    [void][NativeReviewWindow]::GetWindowRect($Handle, [ref]$rect)
-    $width = $rect.Right - $rect.Left
-    $height = $rect.Bottom - $rect.Top
-    $bitmap = New-Object System.Drawing.Bitmap $width, $height
-    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-    $graphics.CopyFromScreen($rect.Left, $rect.Top, 0, 0, (New-Object System.Drawing.Size($width, $height)))
-    $graphics.Dispose()
-    $parent = Split-Path -Parent $Path
-    if ($parent -and -not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
-    $bitmap.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
-    $bitmap.Dispose()
-    return [pscustomobject]@{ Path = $Path; Width = $width; Height = $height; Method = 'ScreenRegion' }
-}
-
 # ---------------------------------------------------------------------------
 # NVDA: viewer discovery, speech text, config preservation
 # ---------------------------------------------------------------------------
