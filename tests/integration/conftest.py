@@ -20,8 +20,7 @@ _BOUNDARY_PROFILE = pytest.StashKey[tuple[Counter, Counter]]()
 
 # Diagnostic: the ordinary db lanes have hung silently before. Dump every thread's
 # stack if a suite process runs longer than ten minutes so the log names the block.
-if os.environ.get("CP_FOUNDATION_LANE") in ("ordinary-db-core", "ordinary-db-clinical"):
-    faulthandler.dump_traceback_later(600)
+faulthandler.dump_traceback_later(600)
 
 
 def _boundary_statement_group(statement):
