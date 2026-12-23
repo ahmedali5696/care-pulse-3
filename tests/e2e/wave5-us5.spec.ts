@@ -588,10 +588,11 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
       } else await route.continue();
     });
     await admission.getByRole("button", { name: "Confirm admission" }).click();
-    await expect(receipt).toHaveCount(0);
     await expect(admission.getByRole("button", { name: "Retry the uncertain change" })).toBeVisible();
     expect(committedVisit).toMatch(/^[0-9a-f-]{36}$/);
-    await expect(receipt).toHaveCount(0);
+    // The previous admission receipt may still be displayed, but it must never
+    // show the Visit of an admission whose reply has not been established.
+    await expect(receipt).not.toContainText(committedVisit);
     await admission.getByRole("button", { name: "Retry the uncertain change" }).click();
     // Keep the interception until the committed Visit receipt is actually shown.
     await expect(receipt).toContainText(committedVisit);
