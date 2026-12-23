@@ -64,6 +64,15 @@ def _upgrade(engine, revision, scripts=None):
         command.upgrade(config, revision)
 
 
+def _downgrade(engine, revision, scripts=None):
+    config = Config(str(ROOT / "alembic.ini"))
+    if scripts is not None:
+        config.set_main_option("script_location", str(scripts))
+    with engine.connect() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, revision)
+
+
 def _snapshot(connection):
     return (
         connection.scalar(text("SELECT version_num FROM public.alembic_version")),

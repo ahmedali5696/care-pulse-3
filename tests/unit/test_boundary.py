@@ -191,6 +191,18 @@ def test_signed_golden_vectors_preserve_raw_bytes_and_every_field(
     assert signature == vector["signature"]
 
 
+def test_noncanonical_signed_query_is_rejected_at_the_api_boundary(signing_vectors):
+    vector = signing_vectors["vectors"][0]
+    envelope = CanonicalEnvelope(*vector["canonical_fields"])
+    noncanonical = replace(envelope, query="zz=2&zz=1")
+    assert canonical_query(noncanonical.query) == "zz=1&zz=2"
+    with pytest.raises(ValueError, match="Noncanonical signed envelope"):
+        canonical_payload(noncanonical)
+    assert canonical_payload(envelope) == canonical_payload(
+        CanonicalEnvelope(*vector["canonical_fields"])
+    )
+
+
 @pytest.mark.parametrize(
     "path",
     [

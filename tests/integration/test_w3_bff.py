@@ -427,8 +427,45 @@ def test_independent_browser_sessions_issue_and_retrieve_exact_confirmation(
         discovery_path.replace("lane=MAIN", "lane=main"),
         discovery_path.replace("limit=10", "limit=101"),
         discovery_path.replace("offset=0", "offset=2147483648"),
+        discovery_path.replace("limit=10", "limit=01"),
+        discovery_path.replace("limit=10", "limit=1.0"),
+        discovery_path.replace("limit=10", "limit=1e2"),
+        discovery_path.replace("limit=10", "limit=-1"),
+        discovery_path.replace("limit=10", "limit="),
+        discovery_path.replace("offset=0", "offset=%20"),
+        discovery_path + "&unknown=1",
     ):
         _denied(browser_request(owner, candidate), 422, "INVALID_INPUT")
+    # The signer canonicalizes the query; the API consumes those canonical pairs.
+    base_discovery = discovery_path.split("&limit=10&offset=0")[0]
+    for query, expected in (
+        ("", (50, 0)),
+        ("&limit=1", (1, 0)),
+        ("&limit=100", (100, 0)),
+        ("&offset=7", (50, 7)),
+        ("&offset=2147483647", (50, 2147483647)),
+    ):
+        status, page = browser_request(owner, base_discovery + query)
+        assert status == 200, page
+        assert (page["data"]["limit"], page["data"]["offset"]) == expected, page
+        assert page["data"]["total"] == 1, page
+        if expected[1]:
+            assert page["data"]["items"] == [], page
+    for candidate in (
+        base_discovery + "&limit=%31&offset=0",
+        base_discovery + "&offset=0&limit=1",
+        f"{base_discovery.replace(target['id'], target['id'].upper())}&limit=1&offset=0",
+    ):
+        status, page = browser_request(owner, candidate)
+        assert status == 200, page
+    status, full_page = browser_request(owner, base_discovery + "&limit=1&offset=0")
+    assert status == 200 and len(full_page["data"]["items"]) == 1, full_page
+    status, empty_page = browser_request(owner, base_discovery + "&limit=1&offset=1")
+    assert (
+        status == 200
+        and empty_page["data"]["items"] == []
+        and empty_page["data"]["total"] == 1
+    ), empty_page
     assert (
         _domain_state(sessions.clinic),
         _confirmation_effects(sessions.clinic),

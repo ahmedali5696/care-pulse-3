@@ -514,16 +514,16 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     // R02 lost-response for issue: the server commits, the reply is lost, and the
     // exact original command is retried with the same body, key and marker.
     const issueRequests: { body: string; key: string; marker: string }[] = [];
+    const issueBodies: string[] = [];
     await owner.route("**/api/queue/admission-confirmations", async route => {
       if (route.request().method() !== "POST") { await route.continue(); return; }
       const headers = route.request().headers();
       issueRequests.push({ body: route.request().postData() ?? "", key: headers["idempotency-key"] ?? "",
         marker: headers["x-carepulse-expected-session"] ?? "" });
-      if (issueRequests.length === 1) {
-        const response = await route.fetch();
-        expect(response.ok()).toBe(true);
-        await route.fulfill({ status: 502, body: "{}" });
-      } else await route.continue();
+      const response = await route.fetch();
+      issueBodies.push(await response.text());
+      if (issueRequests.length === 1) await route.fulfill({ status: 502, body: "{}" });
+      else await route.fulfill({ response });
     });
     await doctor.getByRole("button", { name: "Issue additional-case approval" }).click();
     await expect(doctor.getByRole("button", { name: "Retry the uncertain change" })).toBeVisible({ timeout: 15000 });
@@ -532,19 +532,23 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await owner.unroute("**/api/queue/admission-confirmations");
     expect(issueRequests).toHaveLength(2);
     expect(issueRequests[1]).toEqual(issueRequests[0]);
+    expect(issueBodies[1]).toBe(issueBodies[0]);
+    const issuedDiscoveryPath = `/api/queue/admission-confirmations/revocable?appointment_id=${bravoBooked.id}&date=${today}&lane=MAIN&limit=10&offset=0`;
+    const issuedDiscovery = await request<{ total: number }>(owner, issuedDiscoveryPath);
+    expect(issuedDiscovery.data.total).toBe(1);
 
     // R02 lost-response for revoke, same contract.
     const revokeRequests: { body: string; key: string; marker: string }[] = [];
+    const revokeBodies: string[] = [];
     await owner.route(/\/api\/queue\/admission-confirmations\/[0-9a-f-]+\/revoke/, async route => {
       if (route.request().method() !== "POST") { await route.continue(); return; }
       const headers = route.request().headers();
       revokeRequests.push({ body: route.request().postData() ?? "", key: headers["idempotency-key"] ?? "",
         marker: headers["x-carepulse-expected-session"] ?? "" });
-      if (revokeRequests.length === 1) {
-        const response = await route.fetch();
-        expect(response.ok()).toBe(true);
-        await route.fulfill({ status: 502, body: "{}" });
-      } else await route.continue();
+      const response = await route.fetch();
+      revokeBodies.push(await response.text());
+      if (revokeRequests.length === 1) await route.fulfill({ status: 502, body: "{}" });
+      else await route.fulfill({ response });
     });
     await doctor.getByRole("radio", { name: /Additional-case approval/ }).first().check();
     await doctor.getByLabel("Revocation reason").fill("Synthetic U-05 unused approval");
@@ -555,6 +559,9 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await owner.unroute(/\/api\/queue\/admission-confirmations\/[0-9a-f-]+\/revoke/);
     expect(revokeRequests).toHaveLength(2);
     expect(revokeRequests[1]).toEqual(revokeRequests[0]);
+    expect(revokeBodies[1]).toBe(revokeBodies[0]);
+    const revokedDiscovery = await request<{ total: number }>(owner, issuedDiscoveryPath);
+    expect(revokedDiscovery.data.total).toBe(0);
 
     await doctor.getByRole("button", { name: "Issue additional-case approval" }).click();
     await expect(doctor.getByRole("radio", { name: /Additional-case approval/ }).first()).toBeVisible();
@@ -581,8 +588,10 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
       } else await route.continue();
     });
     await admission.getByRole("button", { name: "Confirm admission" }).click();
+    await expect(receipt).toHaveCount(0);
     await expect(admission.getByRole("button", { name: "Retry the uncertain change" })).toBeVisible();
     expect(committedVisit).toMatch(/^[0-9a-f-]{36}$/);
+    await expect(receipt).toHaveCount(0);
     await admission.getByRole("button", { name: "Retry the uncertain change" }).click();
     // Keep the interception until the committed Visit receipt is actually shown.
     await expect(receipt).toContainText(committedVisit);
@@ -596,6 +605,102 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await expect(laneRegion(reception, "MAIN").getByRole("listitem").filter({ hasText: nameOf(bravo) })).toHaveCount(0);
     await expect.poll(async () => Number(await cursorOf(reception)))
       .toBeGreaterThan(Number(cursorBefore));
+
+    console.log("US5_PHASE missed-turn");
+    // T010: the cue is a current cursor fact, not a late-at-check-in classification.
+    // The placed-before admission advanced the cursor past an on-time-checked-in row.
+    const mainAfterCursor = await queueOf(owner, today, "MAIN");
+    const cursorAfterAdmission = Number(mainAfterCursor.routine_cursor);
+    const passedRoutine = mainAfterCursor.entries.find(entry =>
+      entry.classification === "ROUTINE" && entry.booking_number <= cursorAfterAdmission);
+    const aheadRoutine = mainAfterCursor.entries.find(entry =>
+      entry.classification === "ROUTINE" && entry.booking_number > cursorAfterAdmission);
+    expect(passedRoutine, "no Waiting Routine row behind the advanced cursor").toBeTruthy();
+    expect(aheadRoutine, "no Waiting Routine control row ahead of the cursor").toBeTruthy();
+    const passedRow = laneRegion(reception, "MAIN").getByRole("listitem").filter({ hasText: passedRoutine!.patient_name });
+    const passedBadge = passedRow.getByText("Missed turn", { exact: true });
+    await expect(passedBadge).toBeVisible();
+    await expect(passedBadge).toHaveAttribute("title", /not a record of a late check-in/);
+    const aheadRow = laneRegion(reception, "MAIN").getByRole("listitem").filter({ hasText: aheadRoutine!.patient_name });
+    await expect(aheadRow.getByText("Missed turn", { exact: true })).toHaveCount(0);
+    const urgentWaiting = mainAfterCursor.entries.find(entry => entry.classification === "URGENT");
+    if (urgentWaiting) {
+      await expect(laneRegion(reception, "MAIN").getByRole("listitem")
+        .filter({ hasText: urgentWaiting.patient_name }).getByText("Missed turn", { exact: true })).toHaveCount(0);
+    }
+    await expect(laneRegion(reception, "EMERGENCY").getByText("Missed turn", { exact: true })).toHaveCount(0);
+    // The row stays Waiting: the current cue must not rewrite the Appointment state.
+    const passedDetail = (await request<Appointment>(owner, "/api/appointments/" + passedRoutine!.appointment_id)).data;
+    expect(passedDetail.status).toBe("Waiting");
+    await reception.getByRole("button", { name: "العربية", exact: true }).click();
+    await expect(reception.locator("html")).toHaveAttribute("lang", "ar");
+    await expect(passedRow.getByText("فات الدور", { exact: true })).toBeVisible();
+    await reception.getByRole("button", { name: "English", exact: true }).click();
+    await expect(reception.locator("html")).toHaveAttribute("lang", "en");
+
+    console.log("US5_PHASE doctor-targeting");
+    // T011: identical patient names in both lanes must still produce distinct,
+    // lane-qualified accessible names and act on the exact selected row.
+    const collisionName = ["Synthetic", "US5", "Same Name"];
+    const collisionMainPatient = (await request<Patient>(owner, "/api/patients", "POST", {
+      name_parts: collisionName, phone_raw: "01012345671", date_of_birth: "1990-01-01" }, 201)).data;
+    const collisionEmergencyPatient = (await request<Patient>(owner, "/api/patients", "POST", {
+      name_parts: collisionName, phone_raw: "01012345672", date_of_birth: "1990-01-01" }, 201)).data;
+    const collisionMainBooked = await apiBook(owner, collisionMainPatient, today);
+    await checkIn(owner, collisionMainBooked, "MAIN");
+    const collisionEmergencyBooked = await emergency(owner, collisionEmergencyPatient);
+    await owner.goto("/reception");
+    await expect(owner.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
+    const collisionText = collisionName.join(" ");
+    const mainCollisionRow = laneRegion(owner, "MAIN").getByRole("listitem").filter({ hasText: collisionText });
+    const emergencyCollisionRow = laneRegion(owner, "EMERGENCY").getByRole("listitem").filter({ hasText: collisionText });
+    await expect(mainCollisionRow).toHaveCount(1);
+    await expect(emergencyCollisionRow).toHaveCount(1);
+    const mainControl = mainCollisionRow.getByRole("button", { name: "Doctor controls" });
+    const emergencyControl = emergencyCollisionRow.getByRole("button", { name: "Doctor controls" });
+    const mainName = (await mainControl.getAttribute("aria-label")) ?? "";
+    const emergencyName = (await emergencyControl.getAttribute("aria-label")) ?? "";
+    expect(mainName).toContain("MAIN lane");
+    expect(emergencyName).toContain("Emergency lane");
+    expect(mainName).not.toBe(emergencyName);
+    const discoveryUrls: string[] = [];
+    await owner.route("**/api/queue/admission-confirmations/revocable?*", route => {
+      discoveryUrls.push(route.request().url());
+      return route.continue();
+    });
+    await mainControl.focus();
+    await owner.keyboard.press("Enter");
+    let collisionPanel = owner.getByRole("region", { name: "Doctor queue controls" });
+    await expect(collisionPanel).toBeVisible();
+    await expect.poll(() => discoveryUrls.length).toBeGreaterThan(0);
+    let lastDiscovery = new URL(discoveryUrls[discoveryUrls.length - 1]);
+    expect(lastDiscovery.searchParams.get("appointment_id")).toBe(collisionMainBooked.id);
+    expect(lastDiscovery.searchParams.get("lane")).toBe("MAIN");
+    await collisionPanel.getByRole("button", { name: "Close", exact: true }).focus();
+    await owner.keyboard.press("Enter");
+    await expect(mainControl).toBeFocused();
+    discoveryUrls.length = 0;
+    await emergencyControl.focus();
+    await owner.keyboard.press("Enter");
+    collisionPanel = owner.getByRole("region", { name: "Doctor queue controls" });
+    await expect(collisionPanel).toBeVisible();
+    await expect.poll(() => discoveryUrls.length).toBeGreaterThan(0);
+    lastDiscovery = new URL(discoveryUrls[discoveryUrls.length - 1]);
+    expect(lastDiscovery.searchParams.get("appointment_id")).toBe(collisionEmergencyBooked.id);
+    expect(lastDiscovery.searchParams.get("lane")).toBe("EMERGENCY");
+    await collisionPanel.getByRole("button", { name: "Close", exact: true }).focus();
+    await owner.keyboard.press("Enter");
+    await expect(emergencyControl).toBeFocused();
+    await owner.unroute("**/api/queue/admission-confirmations/revocable?*");
+    await owner.getByRole("button", { name: "العربية", exact: true }).click();
+    await expect(owner.locator("html")).toHaveAttribute("lang", "ar");
+    const mainArName = (await mainCollisionRow.getByRole("button", { name: "تحكم الطبيب" }).getAttribute("aria-label")) ?? "";
+    const emergencyArName = (await emergencyCollisionRow.getByRole("button", { name: "تحكم الطبيب" }).getAttribute("aria-label")) ?? "";
+    expect(mainArName).toContain("المسار الرئيسي");
+    expect(emergencyArName).toContain("مسار الطوارئ");
+    expect(mainArName).not.toBe(emergencyArName);
+    await owner.getByRole("button", { name: "English", exact: true }).click();
+    await expect(owner.locator("html")).toHaveAttribute("lang", "en");
 
     console.log("US5_PHASE pause-resume");
     // Hold the genuine Refresh responses: no queue control may act on a loading snapshot.
@@ -698,8 +803,12 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await expect(reception).toHaveURL(/\/patients$/);
     await reception.getByRole("link", { name: "Reception", exact: true }).click();
     await expect(reception.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
+    const detachedRequests: { body: string; key: string; marker: string }[] = [];
     await reception.route("**/api/queue/placement", async route => {
       if (route.request().method() !== "POST") { await route.continue(); return; }
+      const headers = route.request().headers();
+      detachedRequests.push({ body: route.request().postData() ?? "", key: headers["idempotency-key"] ?? "",
+        marker: headers["x-carepulse-expected-session"] ?? "" });
       const response = await route.fetch();
       expect(response.status()).toBe(200);
       await route.fulfill({ status: 502, body: "{}" });
@@ -729,6 +838,16 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await expect(reception.getByRole("button", { name: "Review complete — continue" })).toBeVisible();
     await reception.getByRole("button", { name: "Review complete — continue" }).click();
     await expect(reception.getByRole("heading", { name: "Unresolved clinic request" })).toHaveCount(0);
+    // Recovery reconciles through authorized reads: the committed placement is
+    // never blindly resent, so exactly one rank/audit effect exists.
+    expect(detachedRequests).toHaveLength(1);
+    expect(detachedRequests[0].key).toBeTruthy();
+    expect(detachedRequests[0].marker).toBeTruthy();
+    const detachedRoutine = (await queueOf(owner, today, "MAIN")).entries
+      .filter(entry => entry.classification === "ROUTINE");
+    expect(detachedRoutine.slice(0, 2).map(entry => entry.appointment_id)).toEqual([alphaBooked.id, foxtrotBooked.id]);
+    const detachedRanks = detachedRoutine.map(entry => entry.routine_rank);
+    expect(new Set(detachedRanks).size).toBe(detachedRanks.length);
 
     console.log("US5_PHASE exit-inventory");
     // Every exit class is exercised while one real Placement is held on its
@@ -867,6 +986,8 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await doctorPanel.getByRole("button", { name: "Pause admission" }).click();
     await expect(doctorPanel.getByRole("button", { name: "Pause admission" })).toBeDisabled();
     await expect(doctorPanel.getByRole("button", { name: "Issue additional-case approval" })).toBeDisabled();
+    // The Owner's own lane-level control is part of the same guarded context.
+    await expect(owner.getByRole("button", { name: "Queue controls" })).toBeDisabled();
     // Single-page discovery in this fixture: assert the lock leaves both pager controls inert.
     await expect(doctorPanel.getByRole("button", { name: "Previous", exact: true })).toBeDisabled();
     await expect(doctorPanel.getByRole("button", { name: "Next", exact: true })).toBeDisabled();
@@ -874,6 +995,7 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     releasePause();
     await expect(doctorPanel.getByRole("button", { name: "Resume admission" })).toBeVisible();
     await owner.unroute("**/api/queue/pause");
+    await expect(owner.getByRole("button", { name: "Queue controls" })).toBeEnabled();
     await doctorPanel.getByRole("button", { name: "Resume admission" }).click();
     await expect(doctorPanel.getByRole("button", { name: "Pause admission" })).toBeVisible();
     await doctorPanel.getByRole("button", { name: "Close", exact: true }).click();

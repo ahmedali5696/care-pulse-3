@@ -408,6 +408,25 @@ def test_replay_revocation_and_bound_revision_reissue_while_paused(booking_clini
         status == 200 and beyond["data"]["items"] == [] and beyond["data"]["total"] == 2
     )
     assert [item["id"] for item in full["data"]["items"]] == collected
+    # N == limit: one complete page, then an empty page with the total unchanged.
+    status, exact = control_request(
+        clinic, owner, "revocable", query={**discovery, "limit": "2", "offset": "0"}
+    )
+    assert status == 200 and len(exact["data"]["items"]) == 2, exact
+    status, exact_empty = control_request(
+        clinic, owner, "revocable", query={**discovery, "limit": "2", "offset": "2"}
+    )
+    assert (
+        status == 200
+        and exact_empty["data"]["items"] == []
+        and exact_empty["data"]["total"] == 2
+    )
+    # Deterministic order: issued_at DESC, then id ASC for equal instants.
+    expected_order = sorted(full["data"]["items"], key=lambda item: item["id"])
+    expected_order = sorted(
+        expected_order, key=lambda item: item["issued_at"], reverse=True
+    )
+    assert full["data"]["items"] == expected_order
     issued_times = [item["issued_at"] for item in full["data"]["items"]]
     assert issued_times == sorted(issued_times, reverse=True)
     _denied(clinic, clinic.receptionist, "usable", 404, query=_query(waiting))

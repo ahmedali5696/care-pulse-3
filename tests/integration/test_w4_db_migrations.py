@@ -12,7 +12,7 @@ from test_database import ROOT
 from test_database import admin as admin  # noqa: PLC0414
 from test_database import disposable_project as disposable_project  # noqa: PLC0414
 from test_database import empty_database as empty_database  # noqa: PLC0414
-from test_f01_grants_migration import _historic_rows, _snapshot, _upgrade
+from test_f01_grants_migration import _downgrade, _historic_rows, _snapshot, _upgrade
 from test_f01_runtime_identity import _assert_f7_malformed_context
 from test_followups_races import followup_clinic as followup_clinic  # noqa: PLC0414
 from test_patients import patient_backend as patient_backend  # noqa: PLC0414
@@ -905,6 +905,13 @@ def _assert_u05_successor(migration, scripts, before, retained):
         _assert_u05_snapshot(before, upgraded)
     _upgrade(migration, HEAD)
     with migration.connect() as connection:
+        assert _snapshot(connection) == upgraded
+        assert _retained_rows(connection) == retained
+    # Forward-only: the successor refuses a downgrade and leaves no partial DDL.
+    with pytest.raises(RuntimeError, match="forward-only"):
+        _downgrade(migration, F7_HEAD)
+    with migration.connect() as connection:
+        assert _version(connection) == [HEAD]
         assert _snapshot(connection) == upgraded
         assert _retained_rows(connection) == retained
 
