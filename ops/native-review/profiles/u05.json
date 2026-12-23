@@ -88,7 +88,12 @@
         { "step": "speechWalk", "session": "OWNER", "locales": [ "en", "ar" ], "tabs": 10,
           "labels": {
             "close": { "en": "Close", "ar": "إغلاق" },
-            "retryUnknown": { "en": "Retry the uncertain change", "ar": "أعد محاولة التغيير غير المؤكد" }
+            "retryUnknown": { "en": "Retry the uncertain change", "ar": "أعد محاولة التغيير غير المؤكد" },
+            "queueControls": { "en": "Queue controls", "ar": "تحكم الطابور" },
+            "pause": { "en": "Pause admission", "ar": "إيقاف القبول" },
+            "resume": { "en": "Resume admission", "ar": "استئناف القبول" },
+            "conflict": { "en": "The queue changed. The current facts were refreshed; review them before trying again.", "ar": "تغيّر الطابور. تم تحديث الحالة الحالية؛ راجعها قبل إعادة المحاولة." },
+            "conflictCue": { "en": "The queue changed", "ar": "تغيّر الطابور" }
           } },
         { "step": "admissionReceipt", "session": "OWNER", "locales": [ "en", "ar" ],
           "labels": {

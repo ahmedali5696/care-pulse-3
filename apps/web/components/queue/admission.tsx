@@ -91,7 +91,7 @@ export function AdmissionPanel({ lane, entry, head, stale, onClose, onAdmitted, 
       verify: async (receipt, scope, protectedRequest) => {
         const [fresh, visit] = await Promise.all([
           fetchLane(protectedRequest, lane.service_date, lane.lane, 0, scope),
-          fetchVisit(protectedRequest, receipt.visit_id, scope),
+          fetchVisit(protectedRequest, receipt, scope),
         ]);
         if (fresh.queue_day_revision < receipt.queue_day_revision) throw new ApiError(409, "STALE_REVISION");
         if (visit.visit_id !== receipt.visit_id || visit.appointment_id !== receipt.appointment_id ||

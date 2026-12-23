@@ -1,6 +1,7 @@
 import { ApiError, type ApiEnvelope, type Command } from "../../lib/api";
 import { validDiscoveryPage } from "./discovery-page";
 import { completeLaneEntries, sameLanePage, validFirstLanePage } from "./lane-pages";
+import { matchesVisitIdentity, type VisitIdentity } from "./visit-identity";
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -189,9 +190,10 @@ export function readRevoke(value: unknown): RevokeProjection {
   };
 }
 
-export function readVisit(value: unknown, visitId: string): VisitSummary {
-  if (!record(value) || value.visit_id !== visitId || !uuid(value.appointment_id) ||
-    !uuid(value.patient_id) || !text(value.status) || !revision(value.visit_revision) ||
+export function readVisit(value: unknown, expected: VisitIdentity): VisitSummary {
+  if (!record(value) || !matchesVisitIdentity(value, expected) || !text(value.visit_id) ||
+    !uuid(value.appointment_id) || !uuid(value.patient_id) || !text(value.status) ||
+    !revision(value.visit_revision) ||
     !instant(value.admitted_at)) throw unavailable();
   return {
     visit_id: value.visit_id, appointment_id: value.appointment_id,
@@ -251,10 +253,10 @@ export async function fetchLaneSnapshot(
 
 export async function fetchVisit(
   request: <T>(path: string, options?: { signal?: AbortSignal }) => Promise<T>,
-  visitId: string, signal: AbortSignal,
+  expected: VisitIdentity, signal: AbortSignal,
 ): Promise<VisitSummary> {
-  const { data } = await request<ApiEnvelope<unknown>>(`/api/visits/${visitId}`, { signal });
-  return readVisit(data, visitId);
+  const { data } = await request<ApiEnvelope<unknown>>(`/api/visits/${expected.visit_id}`, { signal });
+  return readVisit(data, expected);
 }
 
 export function queueCommand(path: string, body: object): Command & { method: "POST" } {

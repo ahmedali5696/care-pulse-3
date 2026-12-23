@@ -90,7 +90,7 @@ export default function ReceptionPage() {
       try {
         const { data } = await request<ApiEnvelope<unknown>>(`/api/visits/${admitted.visit_id}`, { signal: scope });
         scope.throwIfAborted();
-        setVisit(readVisit(data, admitted.visit_id));
+        setVisit(readVisit(data, admitted));
         setVisitPhase("ready");
       } catch {
         if (!scope.aborted) setVisitPhase("unavailable");

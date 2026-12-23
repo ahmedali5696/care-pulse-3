@@ -272,12 +272,15 @@ for (;;) {
         break;
       }
       case "privacySurface":
+        // Only presence flags leave the page: a raw field value would reach the
+        // archived command replies even when the capture itself is refused.
         result = await page.evaluate(() => {
-          const values = selector => [...document.querySelectorAll(selector)].map(element => element.value).filter(value => value);
+          const present = selector => [...document.querySelectorAll(selector)].some(element => element.value);
           return {
             url: location.href, path: location.pathname,
             text: (document.body?.innerText ?? "").slice(0, 200000),
-            passwordValues: values("input[type=password]"), emailValues: values("input[type=email]"),
+            passwordPresent: present("input[type=password]"),
+            emailPresent: present("input[type=email]"),
           };
         });
         break;
