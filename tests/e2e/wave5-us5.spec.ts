@@ -652,7 +652,7 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     const collisionEmergencyPatient = (await request<Patient>(owner, "/api/patients", "POST", {
       name_parts: collisionName, phone_raw: "01012345672", date_of_birth: "1990-01-01" }, 201)).data;
     // Urgent keeps the Routine count of the later placement assertions unchanged.
-    const collisionMainBooked = await urgent(owner, collisionMainPatient);
+    const collisionMainBooked = await urgent(reception, collisionMainPatient);
     const collisionEmergencyBooked = await emergency(owner, collisionEmergencyPatient);
     await owner.goto("/reception");
     await expect(owner.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
