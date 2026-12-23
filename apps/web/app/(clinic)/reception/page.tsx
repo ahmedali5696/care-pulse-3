@@ -227,7 +227,15 @@ export default function ReceptionPage() {
       if (target && !entry) return null;
       return <DoctorControlsPanel key={`doctor:${entry?.queue_entry_id ?? "lane"}`} stale={phase !== "ready"}
         lane={lane} entry={entry} onClose={closePanel}
-        onRefresh={() => { setPhase("loading"); setGeneration(previous => previous + 1); }} />;
+        onRefresh={result => {
+          // Doctor commands keep their panel open; the page announcement
+          // region still publishes the localized confirmed/conflict outcome
+          // once the refreshed lanes apply, exactly as placement does.
+          pendingAnnouncement.current = result ?? null;
+          setAnnouncement(null);
+          setPhase("loading");
+          setGeneration(previous => previous + 1);
+        }} />;
     })()}
     {admitted && <section className={styles.receipt} aria-labelledby="admitted-title">
       <h2 id="admitted-title" ref={receiptHeading} tabIndex={-1}>{t("admittedTitle")}</h2>

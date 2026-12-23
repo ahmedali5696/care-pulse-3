@@ -572,6 +572,7 @@
     "resume": "استئناف القبول",
     "issueApproval": "إصدار موافقة حالة إضافية",
     "approvalIssued": "تم إصدار الموافقة",
+    "approvalRevoked": "تم إلغاء الموافقة",
     "approvalOption": "موافقة الحالة الإضافية {id}",
     "retryUnknown": "أعد محاولة التغيير غير المؤكد",
     "revokeTitle": "الموافقات غير المستخدمة لهذه الحالة",

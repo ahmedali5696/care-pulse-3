@@ -59,7 +59,10 @@
           "labels": {
             "queueControls": { "en": "Queue controls", "ar": "تحكم الطابور" },
             "pause": { "en": "Pause admission", "ar": "إيقاف القبول" },
-            "resume": { "en": "Resume admission", "ar": "استئناف القبول" }
+            "resume": { "en": "Resume admission", "ar": "استئناف القبول" },
+            "committed": { "en": "Requested change committed", "ar": "تم تنفيذ التغيير المطلوب" },
+            "paused": { "en": "Paused", "ar": "متوقف" },
+            "open": { "en": "Open", "ar": "مفتوح" }
           }
         }
       ]
@@ -69,7 +72,10 @@
       "role": "RECEPTIONIST",
       "title": "Manual Routine placement move, reason, save and server readback",
       "steps": [
-        { "step": "placementExercise" }
+        { "step": "placementExercise",
+          "labels": {
+            "changeSaved": { "en": "The change was confirmed and the queue was refreshed.", "ar": "تم تأكيد التغيير وتحديث الطابور." }
+          } }
       ]
     },
     {
@@ -77,7 +83,11 @@
       "role": "OWNER",
       "title": "Doctor-only approval discovery and revoke while paused in Receptionist-only mode",
       "steps": [
-        { "step": "discoveryContract" }
+        { "step": "discoveryContract",
+          "labels": {
+            "approvalIssued": { "en": "Approval issued", "ar": "تم إصدار الموافقة" },
+            "approvalRevoked": { "en": "Approval revoked", "ar": "تم إلغاء الموافقة" }
+          } }
       ]
     },
     {
@@ -93,7 +103,9 @@
             "pause": { "en": "Pause admission", "ar": "إيقاف القبول" },
             "resume": { "en": "Resume admission", "ar": "استئناف القبول" },
             "conflict": { "en": "The queue changed. The current facts were refreshed; review them before trying again.", "ar": "تغيّر الطابور. تم تحديث الحالة الحالية؛ راجعها قبل إعادة المحاولة." },
-            "conflictCue": { "en": "The queue changed", "ar": "تغيّر الطابور" }
+            "conflictCue": { "en": "The queue changed", "ar": "تغيّر الطابور" },
+            "recoveryCue": { "en": "The outcome is unknown", "ar": "النتيجة غير معروفة" },
+            "retryCue": { "en": "Requested change committed", "ar": "تم تنفيذ التغيير المطلوب" }
           } },
         { "step": "admissionReceipt", "session": "OWNER", "locales": [ "en", "ar" ],
           "labels": {
@@ -118,7 +130,11 @@
         { "step": "speechWalk", "session": "RECEPTIONIST", "locales": [ "en", "ar" ], "tabs": 10,
           "labels": {
             "close": { "en": "Close", "ar": "إغلاق" },
-            "retryUnknown": { "en": "Retry the uncertain change", "ar": "أعد محاولة التغيير غير المؤكد" }
+            "retryUnknown": { "en": "Retry the uncertain change", "ar": "أعد محاولة التغيير غير المؤكد" },
+            "conflict": { "en": "The queue changed. The current facts were refreshed; review them before trying again.", "ar": "تغيّر الطابور. تم تحديث الحالة الحالية؛ راجعها قبل إعادة المحاولة." },
+            "conflictCue": { "en": "The queue changed", "ar": "تغيّر الطابور" },
+            "recoveryCue": { "en": "The outcome is unknown", "ar": "النتيجة غير معروفة" },
+            "retryCue": { "en": "The change was confirmed and the queue was refreshed.", "ar": "تم تأكيد التغيير وتحديث الطابور." }
           } }
       ]
     },

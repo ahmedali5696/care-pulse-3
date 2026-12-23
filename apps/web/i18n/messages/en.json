@@ -572,6 +572,7 @@
     "resume": "Resume admission",
     "issueApproval": "Issue additional-case approval",
     "approvalIssued": "Approval issued",
+    "approvalRevoked": "Approval revoked",
     "approvalOption": "Additional-case approval {id}",
     "retryUnknown": "Retry the uncertain change",
     "revokeTitle": "Unused approvals for this case",

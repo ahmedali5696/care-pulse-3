@@ -453,15 +453,63 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     }
     const afterDenials = markerState();
     expect(afterDenials).toEqual(beforeDenials);
-    // Control: one legitimate marker request must actually reach F-01, proving
-    // the watermark can observe forwarding rather than being silently inert.
-    expect(await reception.evaluate(async ({ path, marker }) => (await fetch(path, {
-      headers: { "X-Requested-With": "XMLHttpRequest", "X-CarePulse-Expected-Session": marker },
-      cache: "no-store",
-    })).status, { path: markerPairs[0].path, marker })).toBe(200);
-    const afterPositive = markerState();
-    expect(afterPositive.watermark).toBeGreaterThan(afterDenials.watermark);
-    expect(afterPositive.effects).toEqual(afterDenials.effects);
+    // Positive forwarding per pair: one valid-marker request from the eligible
+    // actor, schema-valid but domain-denied, so the watermark delta in a
+    // one-request window attributes forwarding to exactly that pair with zero
+    // domain, receipt, audit or outbox effect.
+    const positiveProbes: { page: Page; marker: string; method: "GET" | "POST"; path: string;
+      body?: object; status: number; codes: string[] }[] = [
+      { page: reception, marker, method: "GET", path: markerPairs[0].path, status: 200, codes: [] },
+      { page: reception, marker, method: "POST", path: "/api/queue/placement", status: 409,
+        codes: ["CONFLICT", "STALE_REVISION"], body: { date: today,
+          entries: routineEntries.map((entry, index) => ({ queue_entry_id: entry.queue_entry_id,
+            expected_queue_entry_revision: entry.queue_entry_revision + (index === 0 ? 1 : 0) })),
+          expected_queue_day_revision: mainQueue.queue_day_revision,
+          reason: "Synthetic marker positive" } },
+      { page: reception, marker, method: "POST", path: "/api/queue/admit", status: 409,
+        codes: ["CONFLICT", "STALE_REVISION"], body: {
+          ...(markerPairs[2].body as object),
+          expected_queue_day_revision: mainQueue.queue_day_revision + 1 } },
+      { page: owner, marker: otherMarker, method: "POST", path: "/api/queue/pause", status: 409,
+        codes: ["STALE_REVISION"], body: {
+          paused: true, expected_control_revision: mainQueue.control_revision + 1 } },
+      { page: owner, marker: otherMarker, method: "POST",
+        path: "/api/queue/admission-confirmations", status: 409,
+        codes: ["CONFLICT", "STALE_REVISION"], body: markerPairs[4].body },
+      { page: reception, marker, method: "GET", path: markerPairs[5].path, status: 404,
+        codes: ["NOT_FOUND"] },
+      { page: owner, marker: otherMarker, method: "POST", path: markerPairs[6].path,
+        status: 404, codes: ["NOT_FOUND"], body: markerPairs[6].body },
+      { page: owner, marker: otherMarker, method: "GET", path: markerPairs[7].path,
+        status: 200, codes: [] },
+    ];
+    let probeState = afterDenials;
+    for (const [index, probe] of positiveProbes.entries()) {
+      const reply = await probe.page.evaluate(async ({ method, path, body, marker }) => {
+        const headers = new Headers({ "X-Requested-With": "XMLHttpRequest",
+          "X-CarePulse-Expected-Session": marker });
+        if (body) {
+          headers.set("Content-Type", "application/json");
+          headers.set("Idempotency-Key", crypto.randomUUID());
+        }
+        const response = await fetch(path, { method, headers, credentials: "same-origin",
+          cache: "no-store", ...(body ? { body } : {}) });
+        return { status: response.status,
+          echoed: response.headers.get("x-carepulse-expected-session"),
+          text: await response.text() };
+      }, { method: probe.method, path: probe.path,
+        body: probe.body ? JSON.stringify(probe.body) : null, marker: probe.marker });
+      const label = `positive pair ${index} ${probe.method} ${probe.path}`;
+      expect(reply.status, label).toBe(probe.status);
+      expect(reply.echoed, label).toBeNull();
+      expect(reply.text, label).not.toContain(probe.marker);
+      if (probe.codes.length) expect(probe.codes, label).toContain(JSON.parse(reply.text).error.code);
+      const nextState = markerState();
+      expect(nextState.watermark, label).toBeGreaterThan(probeState.watermark);
+      expect(nextState.requests, label).toBe(probeState.requests + 1);
+      expect(nextState.effects, label).toEqual(probeState.effects);
+      probeState = nextState;
+    }
 
     console.log("US5_PHASE placement");
     const cursorBefore = await cursorOf(reception);
@@ -495,8 +543,35 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
       .toEqual([bravoBooked.id, alphaBooked.id, foxtrotBooked.id]);
 
     console.log("US5_PHASE admission-and-visit");
+    // Rendered Visit mismatch, verification branch: the first Visit read (the
+    // guarded verification) returns another patient's identity, so the receipt
+    // is retained for recovery and no handoff is rendered; the exact retry
+    // re-verifies without a second admit POST and then hands off.
+    let visitReads = 0;
+    let admitPosts = 0;
+    await reception.route("**/api/queue/admit", async route => {
+      if (route.request().method() === "POST") admitPosts += 1;
+      await route.continue();
+    });
+    await reception.route("**/api/visits/*", async route => {
+      if (route.request().method() !== "GET") { await route.continue(); return; }
+      visitReads += 1;
+      if (visitReads > 1) { await route.continue(); return; }
+      const response = await route.fetch();
+      const payload = await response.json() as Envelope<{ patient_id: string }>;
+      payload.data.patient_id = bravo.id;
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(payload) });
+    });
     let admission = await openAdmission(reception, nameOf(charlie), "MAIN");
     let admitted = await confirmAdmission(reception, admission);
+    await expect(admission.getByRole("button", { name: "Retry the uncertain change" })).toBeVisible();
+    await expect(admission.getByText(/The outcome is unknown/)).toBeVisible();
+    await expect(reception.getByRole("region", { name: "Admission confirmed" })).toHaveCount(0);
+    await expect(reception.getByRole("region", { name: "Unresolved clinic request" })).toBeVisible();
+    await admission.getByRole("button", { name: "Retry the uncertain change" }).click();
+    await reception.unroute("**/api/visits/*");
+    await reception.unroute("**/api/queue/admit");
+    expect(admitPosts).toBe(1);
     const receipt = reception.getByRole("region", { name: "Admission confirmed" });
     await expect(receipt).toBeVisible();
     await expect(receipt.getByRole("heading", { name: "Admission confirmed" })).toBeFocused();
@@ -559,6 +634,7 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await expect(doctor.getByRole("button", { name: "Retry the uncertain change" })).toBeVisible({ timeout: 15000 });
     await doctor.getByRole("button", { name: "Retry the uncertain change" }).click();
     await expect(doctor.getByText("No unused approvals were issued by you for this case.", { exact: true })).toBeVisible({ timeout: 15000 });
+    await expect(doctor.getByText(/Approval revoked/)).toBeVisible();
     await owner.unroute(/\/api\/queue\/admission-confirmations\/[0-9a-f-]+\/revoke/);
     expect(revokeRequests).toHaveLength(2);
     expect(revokeRequests[1]).toEqual(revokeRequests[0]);
@@ -590,6 +666,20 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
         await route.fulfill({ status: 502, body: "{}" });
       } else await route.continue();
     });
+    // Rendered Visit mismatch, summary branch: verification passes and the
+    // receipt hands off, but the page summary read returns another
+    // appointment's identity, so the confirmed receipt renders the
+    // unavailable summary instead of a Visit status.
+    let summaryReads = 0;
+    await reception.route("**/api/visits/*", async route => {
+      if (route.request().method() !== "GET") { await route.continue(); return; }
+      summaryReads += 1;
+      if (summaryReads === 1) { await route.continue(); return; }
+      const response = await route.fetch();
+      const payload = await response.json() as Envelope<{ appointment_id: string }>;
+      payload.data.appointment_id = urgentAppointment.id;
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(payload) });
+    });
     await admission.getByRole("button", { name: "Confirm admission" }).click();
     await expect(admission.getByRole("button", { name: "Retry the uncertain change" })).toBeVisible();
     expect(committedVisit).toMatch(/^[0-9a-f-]{36}$/);
@@ -599,6 +689,12 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await admission.getByRole("button", { name: "Retry the uncertain change" }).click();
     // Keep the interception until the committed Visit receipt is actually shown.
     await expect(receipt).toContainText(committedVisit);
+    await expect(receipt.getByText(
+      "The admission is confirmed, but the authorized Visit summary could not be read. Do not admit again.",
+      { exact: true })).toBeVisible();
+    await expect(receipt).not.toContainText("Visit status");
+    await expect(admission).toHaveCount(0);
+    await reception.unroute("**/api/visits/*");
     await reception.unroute("**/api/queue/admit");
     expect(admitRequests).toHaveLength(2);
     expect(admitRequests[1]).toEqual(admitRequests[0]);
@@ -736,16 +832,53 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
       .locator("xpath=following-sibling::dd").first().innerText()).trim());
     expect((await controlOf()).revision).toBe(await shownRevision());
 
+    // Committed initial Pause reply loss: the server commits, the reply is
+    // lost as a 502, and the exact original command (body, key, marker) is
+    // replayed for one durable effect. Distinct from the verified-receipt
+    // recovery below, where no repeat POST may occur.
+    const beforePauseLoss = await controlOf();
+    const pauseLossRequests: { body: string; key: string; marker: string }[] = [];
+    const pauseLossBodies: string[] = [];
+    await owner.route("**/api/queue/pause", async route => {
+      if (route.request().method() !== "POST") { await route.continue(); return; }
+      const headers = route.request().headers();
+      pauseLossRequests.push({ body: route.request().postData() ?? "",
+        key: headers["idempotency-key"] ?? "", marker: headers["x-carepulse-expected-session"] ?? "" });
+      const response = await route.fetch();
+      pauseLossBodies.push(await response.text());
+      if (pauseLossRequests.length === 1) await route.fulfill({ status: 502, body: "{}" });
+      else await route.fulfill({ response });
+    });
     await doctor.getByRole("button", { name: "Pause admission" }).click();
+    await expect(doctor.getByRole("button", { name: "Retry the uncertain change" })).toBeVisible();
+    const committedPause = await controlOf();
+    expect(committedPause).toEqual({ paused: true, revision: beforePauseLoss.revision + 1 });
+    await doctor.getByRole("button", { name: "Retry the uncertain change" }).click();
     await expect(doctor.getByRole("button", { name: "Resume admission" })).toBeVisible();
+    await owner.unroute("**/api/queue/pause");
+    expect(pauseLossRequests).toHaveLength(2);
+    expect(pauseLossRequests[1]).toEqual(pauseLossRequests[0]);
+    expect(pauseLossBodies[1]).toBe(pauseLossBodies[0]);
+    await expect(doctor.getByText(/Requested change committed: Paused/)).toBeVisible();
+    await expect(doctor.getByText(/Current state after a newer authorized change/)).toHaveCount(0);
     const pausedState = await controlOf();
+    expect(pausedState.revision).toBe(beforePauseLoss.revision + 1);
     expect(pausedState.paused).toBe(true);
     expect(pausedState.revision).toBe(await shownRevision());
     await reception.getByRole("button", { name: "Refresh queues" }).click();
     await expect(reception.getByText(/Admission is paused by the Doctor/)).toBeVisible();
     await expect(laneRegion(reception, "MAIN").getByRole("button", { name: "Admit" }).first()).toBeDisabled();
 
+    // Stale Doctor Pause: an intervening authorized change makes the open
+    // panel stale; submitting it must publish the localized conflict alert
+    // (the S1 native witness) and refresh to the current facts.
+    const staleBase = await controlOf();
+    await request(owner, "/api/queue/pause", "POST", {
+      paused: false, expected_control_revision: staleBase.revision });
     await doctor.getByRole("button", { name: "Resume admission" }).click();
+    await expect(owner.getByRole("alert").filter({
+      hasText: "The queue changed. The current facts were refreshed; review them before trying again.",
+    })).toBeVisible();
     await expect(doctor.getByRole("button", { name: "Pause admission" })).toBeVisible();
     const resumedState = await controlOf();
     expect(resumedState.paused).toBe(false);
@@ -1006,6 +1139,49 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await doctorPanel.getByRole("button", { name: "Resume admission" }).click();
     await expect(doctorPanel.getByRole("button", { name: "Pause admission" })).toBeVisible();
     await doctorPanel.getByRole("button", { name: "Close", exact: true }).click();
+
+    console.log("US5_PHASE explicit-sign-out");
+    // Explicit Sign out with queue state and an unresolved recovery present:
+    // protected content unmounts immediately, before the held logout reply.
+    await reception.goto("/reception");
+    await expect(reception.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
+    const signOutRoutine = (await queueOf(owner, today, "MAIN")).entries
+      .filter(entry => entry.classification === "ROUTINE");
+    expect(signOutRoutine.length).toBeGreaterThanOrEqual(2);
+    await expect(laneRegion(reception, "MAIN").getByText(signOutRoutine[0].patient_name).first()).toBeVisible();
+    await reception.route("**/api/queue/placement", async route => {
+      if (route.request().method() !== "POST") { await route.continue(); return; }
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
+      await route.fulfill({ status: 502, body: "{}" });
+    });
+    await reception.getByRole("button", { name: "Manual Routine placement" }).click();
+    placement = reception.getByRole("region", { name: "Manual Routine placement" });
+    await expect(placement).toBeVisible();
+    await placement.getByRole("button", { name: `Move ${signOutRoutine[1].patient_name} up` }).click();
+    await placement.getByLabel("Reason").fill("Synthetic U-05 sign out clearing");
+    await placement.getByRole("button", { name: "Save placement" }).click();
+    await expect(placement.getByRole("button", { name: "Retry the uncertain change" })).toBeVisible();
+    await expect(recoveryRegion).toBeVisible();
+    const releaseLogout = await heldPost(reception, "**/api/auth/logout");
+    await reception.getByRole("button", { name: "Sign out", exact: true }).click();
+    await expect(reception.getByRole("heading", { name: "Signing out…", exact: true })).toBeVisible();
+    await expect(reception.getByRole("heading", { name: "Reception queue", exact: true })).toHaveCount(0);
+    await expect(reception.locator("#clinic-content")).toHaveCount(0);
+    await expect(recoveryRegion).toHaveCount(0);
+    await expect(reception.getByText(signOutRoutine[0].patient_name)).toHaveCount(0);
+    await expect(reception.getByRole("button", { name: "Sign out", exact: true })).toHaveCount(0);
+    await expect(reception).toHaveURL(/\/reception$/);
+    releaseLogout();
+    await expect(reception.getByRole("heading", { name: "Sign in to your clinic" })).toBeVisible();
+    await request(reception, "/api/session", "GET", undefined, 401);
+    await reception.unroute("**/api/queue/placement");
+    await reception.unroute("**/api/auth/logout");
+    // The committed placement effect exists exactly once after sign out.
+    const routineAfterSignOut = (await queueOf(owner, today, "MAIN")).entries
+      .filter(entry => entry.classification === "ROUTINE");
+    expect(routineAfterSignOut.slice(0, 2).map(entry => entry.appointment_id))
+      .toEqual([signOutRoutine[1].appointment_id, signOutRoutine[0].appointment_id]);
   } finally {
     await ownerContext.close();
     await receptionContext.close();

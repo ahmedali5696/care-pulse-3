@@ -144,7 +144,25 @@ function Test-Profile($Profile) {
     foreach ($scenario in (Get-RequiredProperty $Profile 'scenarios')) {
         [void](Get-RequiredProperty $scenario 'id')
         [void](Get-RequiredProperty $scenario 'role')
-        foreach ($step in $scenario.steps) { Assert-KnownStep $step.step }
+        foreach ($step in $scenario.steps) {
+            Assert-KnownStep $step.step
+            # Announcement witnesses must fail fast on missing localized labels
+            # instead of silently skipping the action they were meant to prove.
+            $requiredLabels = switch ($step.step) {
+                'speechWalk' { @('conflict', 'conflictCue', 'recoveryCue', 'retryCue', 'retryUnknown') }
+                'pauseContract' { @('committed', 'paused', 'open') }
+                'placementExercise' { @('changeSaved') }
+                'discoveryContract' { @('approvalIssued', 'approvalRevoked') }
+                default { @() }
+            }
+            foreach ($label in $requiredLabels) {
+                foreach ($locale in @('en', 'ar')) {
+                    if (-not $step.labels.$label.$locale) {
+                        throw "scenario '$($scenario.id)' step '$($step.step)' is missing the $locale '$label' announcement label"
+                    }
+                }
+            }
+        }
     }
     foreach ($required in $Profile.requiredScenarios) {
         if (-not ($Profile.scenarios | Where-Object { $_.id -eq $required })) {
@@ -217,23 +235,25 @@ function Get-PacketSecretLeaks([string]$Root, $Credentials, [string]$Marker = ''
     return @($leaks)
 }
 
-function Get-CaptureSurfaceProblems($Surface, $Credentials, [string]$Marker) {
+# The session sanitizes the surface before serialization (only flags reach
+# staging), so this gate consumes classifications, never raw URL or text.
+function Get-CaptureSurfaceProblems($Surface) {
     $problems = New-Object System.Collections.ArrayList
-    $leak = Find-SecretLeak ([string]$Surface.text) $Credentials $Marker
-    if ($leak) { [void]$problems.Add("visible text contains $leak") }
+    if ($Surface.visibleSecretKind) { [void]$problems.Add("visible text contains $($Surface.visibleSecretKind)") }
     if ($Surface.passwordPresent) { [void]$problems.Add('a password field holds a value') }
-    if ($Surface.path -match '^/auth' -and $Surface.emailPresent) { [void]$problems.Add('an email field holds a value on an auth surface') }
-    if ($Surface.url -match '(?i)/(invite|invitation|reset-password|password-reset)') { [void]$problems.Add('the captured URL is an invitation or reset link') }
-    if ($Surface.url -match '(?i)[?#].*(token|code|key|secret)=') { [void]$problems.Add('the captured URL carries a token-like parameter') }
+    if ($Surface.authPath -and $Surface.emailPresent) { [void]$problems.Add('an email field holds a value on an auth surface') }
+    if ($Surface.inviteOrResetPath) { [void]$problems.Add('the captured URL is an invitation or reset link') }
+    if ($Surface.tokenParamPresent) { [void]$problems.Add('the captured URL carries a token-like parameter') }
     return @($problems)
 }
 
 function Test-CaptureSurface($Context, $Session) {
     $surface = Send-SessionCommand $Session @{ cmd = 'privacySurface' }
+    $problems = @(Get-CaptureSurfaceProblems $surface)
     return [pscustomobject]@{
-        Ok = (@(Get-CaptureSurfaceProblems $surface $Context.Credentials $Context.RunId).Count -eq 0)
-        Problems = @(Get-CaptureSurfaceProblems $surface $Context.Credentials $Context.RunId)
-        Path = $surface.path
+        Ok = ($problems.Count -eq 0)
+        Problems = $problems
+        PathClass = $surface.pathClass
     }
 }
 
@@ -241,11 +261,11 @@ function Assert-CaptureSurface($Context, $Session, [string]$Kind, [string]$Name)
     $surface = Test-CaptureSurface $Context $Session
     if ($surface.Ok) { return }
     $record = [ordered]@{
-        at = (Get-Timestamp); kind = $Kind; name = $Name; path = $surface.Path
+        at = (Get-Timestamp); kind = $Kind; name = $Name; pathClass = $surface.PathClass
         refused = $true; problems = $surface.Problems; surfaceWithheld = $true
     }
     Write-JsonFile (Join-Path $Context.EvidenceRoot ("privacy-refused-" + ($Name -replace '[^A-Za-z0-9._-]', '_') + ".json")) $record
-    Stop-Blocked 'NR-E11' 'capture surface failed privacy validation' @{ kind = $Kind; name = $Name; problems = $surface.Problems; path = $surface.Path }
+    Stop-Blocked 'NR-E11' 'capture surface failed privacy validation' @{ kind = $Kind; name = $Name; problems = $surface.Problems; pathClass = $surface.PathClass }
 }
 
 function Write-SanitizedPrivacyFailure([string]$Root, [string]$PacketName, $Leaks) {
@@ -368,6 +388,7 @@ function Save-SessionCapture($Context, $Session, [string]$Kind, [string]$Name) {
     if ($Kind -in @('shot', 'aria')) { Assert-CaptureSurface $Context $Session $Kind $Name }
     $result = Send-SessionCommand $Session $command
     if ($Kind -eq 'aria') {
+        if ($result.snapshotRefused) { Stop-Blocked 'NR-E11' 'accessibility snapshot failed privacy validation' @{ name = $Name; kind = $result.snapshotRefused } }
         $leak = Find-SecretLeak ([string]$result.snapshot) $Context.Credentials $Context.RunId
         if ($leak) { Stop-Blocked 'NR-E11' 'accessibility snapshot failed privacy validation' @{ name = $Name; kind = $leak } }
         if (-not "$($result.snapshot)".Trim()) {
@@ -1056,7 +1077,7 @@ function Invoke-PauseContract($Step, $Context) {
     $phase = 'pause'
     [void](Send-SessionCommand $owner @{ cmd = 'click'; selector = 'button:has-text("Queue controls")' })
     [void](Send-SessionCommand $owner @{ cmd = 'waitFor'; selector = '#doctor-controls-title' })
-    $pauseAnnouncement = Invoke-WithSpeech $Context 'P1-pause-en' { [void](Send-SessionCommand $owner @{ cmd = 'click'; selector = 'button:has-text("Pause admission")' }) }
+    $pauseAnnouncement = Invoke-WithSpeech $Context 'P1-pause-en' { [void](Send-SessionCommand $owner @{ cmd = 'click'; selector = 'button:has-text("Pause admission")' }) } 15 @($Step.labels.committed.en, $Step.labels.paused.en)
     $paused = Wait-LanePaused $owner $true
     if (-not $paused.paused) { Stop-Failed 'NR-A02' 'Pause did not take effect' @{} }
     Add-Cell $Context 'pause' 'PASS' '' @() @{ paused = $paused.paused; controlRevision = $paused.control_revision } | Out-Null
@@ -1075,7 +1096,7 @@ function Invoke-PauseContract($Step, $Context) {
     [void](Send-SessionCommand $owner @{ cmd = 'waitFor'; selector = '#lane-MAIN' })
     [void](Send-SessionCommand $owner @{ cmd = 'click'; selector = 'button:has-text("Queue controls")' })
     [void](Send-SessionCommand $owner @{ cmd = 'waitFor'; selector = '#doctor-controls-title' })
-    $resumeAnnouncement = Invoke-WithSpeech $Context 'P1-resume-en' { [void](Send-SessionCommand $owner @{ cmd = 'click'; selector = 'button:has-text("Resume admission")' }) }
+    $resumeAnnouncement = Invoke-WithSpeech $Context 'P1-resume-en' { [void](Send-SessionCommand $owner @{ cmd = 'click'; selector = 'button:has-text("Resume admission")' }) } 15 @($Step.labels.committed.en, $Step.labels.open.en)
     $resumed = Wait-LanePaused $owner $false
     if ($resumed.paused) { Stop-Failed 'NR-A02' 'Resume did not take effect' @{} }
     Add-Cell $Context 'resume' 'PASS' '' @() @{ paused = $resumed.paused; controlRevision = $resumed.control_revision } | Out-Null
@@ -1085,17 +1106,26 @@ function Invoke-PauseContract($Step, $Context) {
     [void](Send-SessionCommand $owner @{ cmd = 'waitFor'; selector = '#lane-MAIN' })
     [void](Send-SessionCommand $owner @{ cmd = 'clickText'; en = $Step.labels.queueControls.en; ar = $Step.labels.queueControls.ar })
     [void](Send-SessionCommand $owner @{ cmd = 'waitFor'; selector = '#doctor-controls-title' })
-    $pauseAr = Invoke-WithSpeech $Context 'P1-pause-ar' { [void](Send-SessionCommand $owner @{ cmd = 'clickText'; en = $Step.labels.pause.en; ar = $Step.labels.pause.ar }) }
+    $pauseAr = Invoke-WithSpeech $Context 'P1-pause-ar' { [void](Send-SessionCommand $owner @{ cmd = 'clickText'; en = $Step.labels.pause.en; ar = $Step.labels.pause.ar }) } 15 @($Step.labels.committed.ar, $Step.labels.paused.ar)
     [void](Wait-LanePaused $owner $true)
-    $resumeAr = Invoke-WithSpeech $Context 'P1-resume-ar' { [void](Send-SessionCommand $owner @{ cmd = 'clickText'; en = $Step.labels.resume.en; ar = $Step.labels.resume.ar }) }
+    $resumeAr = Invoke-WithSpeech $Context 'P1-resume-ar' { [void](Send-SessionCommand $owner @{ cmd = 'clickText'; en = $Step.labels.resume.en; ar = $Step.labels.resume.ar }) } 15 @($Step.labels.committed.ar, $Step.labels.open.ar)
     [void](Wait-LanePaused $owner $false)
     [void](Send-SessionCommand $owner @{ cmd = 'setLocale'; locale = 'en' })
     $announcements = [ordered]@{
         pauseEn = $pauseAnnouncement.Speech; resumeEn = $resumeAnnouncement.Speech
         pauseAr = $pauseAr.Speech; resumeAr = $resumeAr.Speech
     }
-    $silent = @($announcements.Keys | Where-Object { -not $announcements[$_] })
-    Add-Cell $Context 'announcements' $(if ($silent.Count) { 'PARTIAL' } else { 'PASS' }) $(if ($silent.Count) { 'silent command announcements: ' + ($silent -join ', ') } else { '' }) @(
+    $expectedCues = [ordered]@{
+        pauseEn = @($Step.labels.committed.en, $Step.labels.paused.en)
+        resumeEn = @($Step.labels.committed.en, $Step.labels.open.en)
+        pauseAr = @($Step.labels.committed.ar, $Step.labels.paused.ar)
+        resumeAr = @($Step.labels.committed.ar, $Step.labels.open.ar)
+    }
+    $silent = @($announcements.Keys | Where-Object {
+        $announcementKey = $_
+        @($expectedCues[$announcementKey] | Where-Object { -not $announcements[$announcementKey].Contains($_) }).Count -gt 0
+    })
+    Add-Cell $Context 'announcements' $(if ($silent.Count) { 'PARTIAL' } else { 'PASS' }) $(if ($silent.Count) { 'expected command announcements not captured: ' + ($silent -join ', ') } else { '' }) @(
         $pauseAnnouncement.Artifact, $resumeAnnouncement.Artifact, $pauseAr.Artifact, $resumeAr.Artifact
     ) $announcements | Out-Null
     Write-JsonFile (Join-Path $Context.EvidenceRoot 'metrics\P1-pause-contract.json') ([ordered]@{
@@ -1105,7 +1135,7 @@ function Invoke-PauseContract($Step, $Context) {
         announcements = $announcements
     })
     if ($silent.Count) {
-        Stop-Partial 'NR-E07' 'command announcements were not captured in both locales' @{ silent = $silent; announcements = $announcements }
+        Stop-Partial 'NR-E07' 'expected command announcements were not captured in both locales' @{ silent = $silent; announcements = $announcements }
     }
     } catch {
         Add-Cell $Context $phase (Get-FailureDisposition $_.Exception.Message) $_.Exception.Message @() $_.Exception.Data['Observed'] | Out-Null
@@ -1152,7 +1182,7 @@ function Invoke-PlacementExercise($Step, $Context) {
     $phase = 'move'
     [void](Send-SessionCommand $session @{ cmd = 'click'; selector = 'section[aria-labelledby="placement-title"] ol li:first-child button:nth-of-type(2)' })
     [void](Send-SessionCommand $session @{ cmd = 'fill'; selector = 'section[aria-labelledby="placement-title"] textarea'; value = 'Synthetic native review placement' })
-    $placementAnnouncement = Invoke-WithSpeech $Context 'M1-placement-save' { [void](Send-SessionCommand $session @{ cmd = 'click'; selector = 'section[aria-labelledby="placement-title"] button.button-primary' }) }
+    $placementAnnouncement = Invoke-WithSpeech $Context 'M1-placement-save' { [void](Send-SessionCommand $session @{ cmd = 'click'; selector = 'section[aria-labelledby="placement-title"] button.button-primary' }) } 15 @($Step.labels.changeSaved.en)
     $deadline = (Get-Date).AddSeconds(20)
     while ((Get-Date) -lt $deadline) {
         $panel = Send-SessionCommand $session @{ cmd = 'count'; selector = '#placement-title' }
@@ -1168,8 +1198,9 @@ function Invoke-PlacementExercise($Step, $Context) {
     }
     $ranks = @($routineAfter | ForEach-Object { $_.routine_rank })
     if (($ranks | Select-Object -Unique).Count -ne $ranks.Count) { Stop-Failed 'NR-A03' 'Routine ranks are not unique after placement' @{ ranks = $ranks } }
-    $moveDisposition = if ($placementAnnouncement.Speech) { 'PASS' } else { 'PARTIAL' }
-    Add-Cell $Context 'move' $moveDisposition $(if ($placementAnnouncement.Speech) { '' } else { 'placement save produced no announcement' }) @('metrics/M1-placement.json', $placementAnnouncement.Artifact) @{ orderBefore = $beforeOrder; orderAfter = $afterOrder; ranks = $ranks; announcement = $placementAnnouncement.Speech } | Out-Null
+    $placementAnnounced = $placementAnnouncement.Speech.Contains($Step.labels.changeSaved.en)
+    $moveDisposition = if ($placementAnnounced) { 'PASS' } else { 'PARTIAL' }
+    Add-Cell $Context 'move' $moveDisposition $(if ($placementAnnounced) { '' } else { 'placement save did not announce the expected confirmation' }) @('metrics/M1-placement.json', $placementAnnouncement.Artifact) @{ orderBefore = $beforeOrder; orderAfter = $afterOrder; ranks = $ranks; announcement = $placementAnnouncement.Speech } | Out-Null
     Write-JsonFile (Join-Path $Context.EvidenceRoot 'metrics\M1-placement.json') ([ordered]@{
         date = $before.service_date; queueDayRevisionBefore = $before.queue_day_revision
         queueDayRevisionAfter = $after.queue_day_revision
@@ -1177,7 +1208,7 @@ function Invoke-PlacementExercise($Step, $Context) {
         announcement = $placementAnnouncement.Speech
     })
     if ($moveDisposition -ne 'PASS') {
-        Stop-Partial 'NR-E07' 'placement save announcement was not captured' @{ announcement = $placementAnnouncement.Speech }
+        Stop-Partial 'NR-E07' 'expected placement save announcement was not captured' @{ announcement = $placementAnnouncement.Speech }
     }
     } catch {
         Add-Cell $Context $phase (Get-FailureDisposition $_.Exception.Message) $_.Exception.Message @() $_.Exception.Data['Observed'] | Out-Null
@@ -1231,7 +1262,7 @@ function Invoke-DiscoveryContract($Step, $Context) {
         [void](Send-SessionCommand $owner @{ cmd = 'waitFor'; selector = '#lane-MAIN' })
         [void](Send-SessionCommand $owner @{ cmd = 'click'; selector = 'section[aria-labelledby="lane-MAIN"] ol li:first-child button.button-secondary' })
         [void](Send-SessionCommand $owner @{ cmd = 'waitFor'; selector = '#doctor-controls-title' })
-        $issueAnnouncement = Invoke-WithSpeech $Context 'D1-issue' { [void](Send-SessionCommand $owner @{ cmd = 'click'; selector = 'button:has-text("Issue additional-case approval")' }) }
+        $issueAnnouncement = Invoke-WithSpeech $Context 'D1-issue' { [void](Send-SessionCommand $owner @{ cmd = 'click'; selector = 'button:has-text("Issue additional-case approval")' }) } 15 @($Step.labels.approvalIssued.en)
         Start-Sleep -Seconds 2
         $issuedRead = Send-SessionCommand $owner @{ cmd = 'api'; method = 'GET'; path = "/api/queue/admission-confirmations/revocable?$query" }
         $issuedItems = @($issuedRead.json.data.items)
@@ -1241,7 +1272,7 @@ function Invoke-DiscoveryContract($Step, $Context) {
             }
         }
         $issuedId = $issuedItems[0].id
-        Add-Cell $Context 'issue' $(if ($issueAnnouncement.Speech) { 'PASS' } else { 'PARTIAL' }) $(if ($issueAnnouncement.Speech) { '' } else { 'issue produced no announcement' }) @($issueAnnouncement.Artifact) @{ discoveredId = $issuedId; announcement = $issueAnnouncement.Speech } | Out-Null
+        Add-Cell $Context 'issue' $(if ($issueAnnouncement.Speech.Contains($Step.labels.approvalIssued.en)) { 'PASS' } else { 'PARTIAL' }) $(if ($issueAnnouncement.Speech.Contains($Step.labels.approvalIssued.en)) { '' } else { 'issue did not announce the expected outcome' }) @($issueAnnouncement.Artifact) @{ discoveredId = $issuedId; announcement = $issueAnnouncement.Speech } | Out-Null
         $phase = 'fresh-sign-in'
         [void](Stop-RoleSession $owner)
         $fresh = Start-RoleSession 'OWNER-FRESH' $Credentials['OWNER'] $Context.RunId $Context
@@ -1282,11 +1313,11 @@ function Invoke-DiscoveryContract($Step, $Context) {
         $phase = 'revoke'
         [void](Send-SessionCommand $owner @{ cmd = 'click'; selector = 'section[aria-labelledby="doctor-controls-title"] input[type=radio]' })
         [void](Send-SessionCommand $owner @{ cmd = 'fill'; selector = 'section[aria-labelledby="doctor-controls-title"] input:not([type=radio])'; value = 'Synthetic native review revocation' })
-        $revokeAnnouncement = Invoke-WithSpeech $Context 'D1-revoke' { [void](Send-SessionCommand $owner @{ cmd = 'click'; selector = 'button:has-text("Revoke selected approval")' }) }
+        $revokeAnnouncement = Invoke-WithSpeech $Context 'D1-revoke' { [void](Send-SessionCommand $owner @{ cmd = 'click'; selector = 'button:has-text("Revoke selected approval")' }) } 15 @($Step.labels.approvalRevoked.en)
         Start-Sleep -Seconds 2
         $afterRead = Send-SessionCommand $owner @{ cmd = 'api'; method = 'GET'; path = "/api/queue/admission-confirmations/revocable?$query" }
         if ($afterRead.status -ne 200 -or @($afterRead.json.data.items).Count -ne 0) { Stop-Failed 'NR-A04' 'revoked approval is still discoverable' @{ status = $afterRead.status; items = @($afterRead.json.data.items) } }
-        Add-Cell $Context 'revoke' $(if ($revokeAnnouncement.Speech) { 'PASS' } else { 'PARTIAL' }) $(if ($revokeAnnouncement.Speech) { '' } else { 'revoke produced no announcement' }) @($revokeAnnouncement.Artifact) @{ remaining = 0; announcement = $revokeAnnouncement.Speech } | Out-Null
+        Add-Cell $Context 'revoke' $(if ($revokeAnnouncement.Speech.Contains($Step.labels.approvalRevoked.en)) { 'PASS' } else { 'PARTIAL' }) $(if ($revokeAnnouncement.Speech.Contains($Step.labels.approvalRevoked.en)) { '' } else { 'revoke did not announce the expected outcome' }) @($revokeAnnouncement.Artifact) @{ remaining = 0; announcement = $revokeAnnouncement.Speech } | Out-Null
         $phase = 'receptionist-denial'
         $denied = Send-SessionCommand $receptionist @{ cmd = 'api'; method = 'GET'; path = "/api/queue/admission-confirmations/revocable?$query" }
         if ($denied.status -ne 403) { Stop-Failed 'NR-A04' 'Receptionist discovery is not denied' @{ status = $denied.status } }
@@ -1492,13 +1523,13 @@ function Find-ByKeyboard($Session, $Element, [int]$MaxTabs = 120) {
     return [pscustomobject]@{ Reached = $false; Tabs = $MaxTabs; Start = $start; Actions = @($actions) }
 }
 
-function Invoke-LostResponseWitness($Context, $Session, [string]$Name, [string]$PathContains, [string]$Method, [scriptblock]$Action, [string]$RetryText) {
+function Invoke-LostResponseWitness($Context, $Session, [string]$Name, [string]$PathContains, [string]$Method, [scriptblock]$Action, [string]$RetryText, [string]$RecoveryCue, [string]$RetryCue) {
     [void](Send-SessionCommand $Session @{ cmd = 'failNext'; pathContains = $PathContains; method = $Method })
-    $recovery = Invoke-WithSpeech $Context "$Name-recovery" $Action 12
+    $recovery = Invoke-WithSpeech $Context "$Name-recovery" $Action 12 @($RecoveryCue)
     $retryItems = Send-SessionCommand $Session @{ cmd = 'elements'; selector = "button:has-text(`"$RetryText`")" }
     $retry = $null
     if (@($retryItems.items).Count) {
-        $retry = Invoke-WithSpeech $Context "$Name-retry" { [void](Send-SessionCommand $Session @{ cmd = 'click'; selector = "button:has-text(`"$RetryText`")" }) } 15
+        $retry = Invoke-WithSpeech $Context "$Name-retry" { [void](Send-SessionCommand $Session @{ cmd = 'click'; selector = "button:has-text(`"$RetryText`")" }) } 15 @($RetryCue)
     }
     return [pscustomobject]@{
         Recovery = $recovery.Speech
@@ -1555,7 +1586,7 @@ function Invoke-SpeechWalk($Step, $Context) {
         }
         if (-not $opened) { Stop-Failed 'NR-A06' 'the panel did not open from the keyboard-activated opener' @{ opener = $openerElement } }
         $panelHeading = (Send-SessionCommand $session @{ cmd = 'text'; selector = $panelSelector }).text
-        if ($openSpeech -and $panelHeading -and -not $openSpeech.Contains($panelHeading)) {
+        if (-not $panelHeading -or -not $openSpeech.Contains($panelHeading)) {
             [void]$localeProblems.Add("open speech did not announce the panel heading '$panelHeading'")
         }
         [void]$actions.Add([ordered]@{ locale = $locale; phase = 'open'; method = 'os-enter'; tabs = $openTraversal.Tabs
@@ -1589,14 +1620,15 @@ function Invoke-SpeechWalk($Step, $Context) {
         if (-not (Test-FocusIdentity $restored $openerElement)) {
             Stop-Failed 'NR-A06' 'focus was not restored to the exact live opener' @{ opener = $openerElement; restored = $restored }
         }
-        if (-not $openSpeech) { [void]$localeProblems.Add('no speech captured for opener activation') }
-        if (-not $closeSpeech) { [void]$localeProblems.Add('no speech captured for panel close') }
+        if (-not $closeSpeech -or ($openerElement.text -and -not $closeSpeech.Contains([string]$openerElement.text))) {
+            [void]$localeProblems.Add('close speech did not announce the restored opener')
+        }
 
         # A real server denial, captured as an action-linked announcement. Each
         # role performs a command it is offered, then submits a stale panel so the
         # server (not a disabled control) decides the denial.
         $denialSpeech = ''; $denialObserved = ''; $denialAlert = ''
-        $control = $null
+        $control = $null; $denialMode = $null; $denialApproval = $null; $denialHead = $null
         $conflictLabel = $Step.labels.conflict.$locale
         $conflictCue = $Step.labels.conflictCue.$locale
         if (-not $conflictLabel -or -not $conflictCue) { $denialObserved = 'the conflict labels are missing from the profile' }
@@ -1615,6 +1647,43 @@ function Invoke-SpeechWalk($Step, $Context) {
                     $denial = Invoke-WithSpeech $Context "S-$($Step.session)-$locale-denial" {
                         [void](Send-SessionCommand $session @{ cmd = 'click'; selector = "button:has-text(`"$pauseLabel`")" }) } 12 @($conflictCue)
                 } else {
+                    $owner = Get-RoleSession $Context 'OWNER'
+                    # Admission prerequisites are part of the witness: a mode
+                    # that offers Receptionist admission, unpaused, and a
+                    # usable Doctor approval while another Visit is in
+                    # examination. Originals are restored in finally.
+                    $denialMode = $control.admission_mode
+                    if ($denialMode -ne 'BOTH') { [void](Set-AdmissionMode $owner 'BOTH') }
+                    if ($control.paused) { [void](Set-LanePaused $owner $false) }
+                    $lane = Get-LaneData $session
+                    $denialHead = @($lane.entries)[0]
+                    if (-not $denialHead) { throw 'no Waiting case exists for the admission denial' }
+                    if ([int]$lane.active_in_examination_count -gt 0) {
+                        [void](Ensure-CapacityHeadroom $Context $owner "s2-denial-$locale" 1)
+                        $lane = Get-LaneData $session
+                        $denialHead = @($lane.entries)[0]
+                        $usableQuery = "appointment_id=$($denialHead.appointment_id)&date=$($lane.service_date)&lane=MAIN"
+                        $usable = Send-SessionCommand $session @{ cmd = 'api'; method = 'GET'; path = "/api/queue/admission-confirmations/usable?$usableQuery" }
+                        if ($usable.status -ne 200 -or -not $usable.json.data.id) {
+                            $issue = Send-SessionCommand $owner @{ cmd = 'api'; method = 'POST'; path = '/api/queue/admission-confirmations'; body = @{
+                                appointment_id = $denialHead.appointment_id
+                                patient_id = $denialHead.patient_id
+                                date = $lane.service_date
+                                lane = 'MAIN'
+                                expected_appointment_revision = $denialHead.appointment_revision
+                                expected_queue_day_revision = $lane.queue_day_revision
+                                expected_control_revision = $lane.control_revision
+                                expected_capacity_revision = $lane.capacity_policy_version
+                                expected_admission_revision = $lane.admission_policy_version
+                            } }
+                            if ($issue.status -ne 201) { throw "the usable-approval prerequisite could not be issued (status $($issue.status))" }
+                            $denialApproval = $issue.json.data.id
+                            $usable = Send-SessionCommand $session @{ cmd = 'api'; method = 'GET'; path = "/api/queue/admission-confirmations/usable?$usableQuery" }
+                            if ($usable.status -ne 200 -or -not $usable.json.data.id) { throw 'no usable approval after issue for the admission denial' }
+                        }
+                    }
+                    [void](Send-SessionCommand $session @{ cmd = 'goto'; path = '/reception' })
+                    [void](Send-SessionCommand $session @{ cmd = 'waitFor'; selector = '#lane-MAIN' })
                     $admitSelector = 'section[aria-labelledby="lane-MAIN"] ol li button.button-primary:enabled'
                     $admitButtons = Send-SessionCommand $session @{ cmd = 'elements'; selector = $admitSelector }
                     if (-not @($admitButtons.items).Count) { throw 'no admission-enabled Waiting case exists' }
@@ -1622,9 +1691,17 @@ function Invoke-SpeechWalk($Step, $Context) {
                     [void](Send-SessionCommand $session @{ cmd = 'waitFor'; selector = '#admission-title' })
                     $reasonField = Send-SessionCommand $session @{ cmd = 'count'; selector = 'section[aria-labelledby="admission-title"] textarea' }
                     if ($reasonField.count) { [void](Send-SessionCommand $session @{ cmd = 'fill'; selector = 'section[aria-labelledby="admission-title"] textarea'; value = 'Synthetic native review denial' }) }
-                    $confirmItem = @((Send-SessionCommand $session @{ cmd = 'elements'; selector = 'section[aria-labelledby="admission-title"] button.button-primary' }).items)[0]
+                    $presenceField = Send-SessionCommand $session @{ cmd = 'count'; selector = 'section[aria-labelledby="admission-title"] input[type=checkbox]' }
+                    if ($presenceField.count) { [void](Send-SessionCommand $session @{ cmd = 'click'; selector = 'section[aria-labelledby="admission-title"] input[type=checkbox]' }) }
+                    # The usable-approval read is asynchronous; poll Confirm.
+                    $confirmItem = $null
+                    $confirmDeadline = (Get-Date).AddSeconds(15)
+                    while ((Get-Date) -lt $confirmDeadline) {
+                        $confirmItem = @((Send-SessionCommand $session @{ cmd = 'elements'; selector = 'section[aria-labelledby="admission-title"] button.button-primary' }).items)[0]
+                        if ($confirmItem -and -not $confirmItem.disabled) { break }
+                        Start-Sleep -Milliseconds 500
+                    }
                     if (-not $confirmItem -or $confirmItem.disabled) { throw 'Confirm admission is disabled by the panel prerequisites' }
-                    $owner = Get-RoleSession $Context 'OWNER'
                     $ownerLane = Get-LaneData $owner
                     $changed = Send-SessionCommand $owner @{ cmd = 'api'; method = 'POST'; path = '/api/queue/pause'; body = @{
                         paused = (-not [bool]$ownerLane.paused); expected_control_revision = [int]$ownerLane.control_revision } }
@@ -1642,12 +1719,18 @@ function Invoke-SpeechWalk($Step, $Context) {
                 if ($control) {
                     try {
                         $owner = Get-RoleSession $Context 'OWNER'
+                        if ($denialApproval) {
+                            $now = Get-LaneData $owner
+                            [void](Send-SessionCommand $owner @{ cmd = 'api'; method = 'POST'; path = "/api/queue/admission-confirmations/$denialApproval/revoke"; body = @{
+                                expected_control_revision = [int]$now.control_revision; revoke_reason = 'Synthetic native review denial cleanup' } })
+                        }
                         $now = Get-LaneData $owner
                         if ([bool]$now.paused -ne [bool]$control.paused) {
                             [void](Send-SessionCommand $owner @{ cmd = 'api'; method = 'POST'; path = '/api/queue/pause'; body = @{
                                 paused = [bool]$control.paused; expected_control_revision = [int]$now.control_revision } })
                         }
-                    } catch { [void]$localeProblems.Add("Pause state was not restored after the denial: $($_.Exception.Message)") }
+                        if ($denialMode -and $denialMode -ne 'BOTH') { [void](Set-AdmissionMode $owner $denialMode) }
+                    } catch { [void]$localeProblems.Add("denial prerequisites were not restored: $($_.Exception.Message)") }
                 }
             }
         }
@@ -1668,7 +1751,7 @@ function Invoke-SpeechWalk($Step, $Context) {
                 $recoveryLabel = if ($recoveryLane.paused) { $Step.labels.resume.$locale } else { $Step.labels.pause.$locale }
                 $witness = Invoke-LostResponseWitness $Context $session "S-OWNER-$locale" '/api/queue/pause' 'POST' {
                     [void](Send-SessionCommand $session @{ cmd = 'click'; selector = "button:has-text(`"$recoveryLabel`")" })
-                } $Step.labels.retryUnknown.$locale
+                } $Step.labels.retryUnknown.$locale $Step.labels.recoveryCue.$locale $Step.labels.retryCue.$locale
             } else {
                 $placeSelector = 'section[aria-labelledby="lane-MAIN"] header button.button-secondary'
                 $placeItems = Send-SessionCommand $session @{ cmd = 'elements'; selector = $placeSelector }
@@ -1681,13 +1764,13 @@ function Invoke-SpeechWalk($Step, $Context) {
                 [void](Send-SessionCommand $session @{ cmd = 'fill'; selector = 'section[aria-labelledby="placement-title"] textarea'; value = 'Synthetic native review recovery' })
                 $witness = Invoke-LostResponseWitness $Context $session "S-RECEPTIONIST-$locale" '/api/queue/placement' 'POST' {
                     [void](Send-SessionCommand $session @{ cmd = 'click'; selector = 'section[aria-labelledby="placement-title"] button.button-primary' })
-                } $Step.labels.retryUnknown.$locale
+                } $Step.labels.retryUnknown.$locale $Step.labels.recoveryCue.$locale $Step.labels.retryCue.$locale
             }
             $recoverySpeech = $witness.Recovery
             if (-not $witness.RetryOffered) { $recoveryObserved = 'the uncertain state offered no retry control' }
             else {
                 $retrySpeech = $witness.Retry
-                if (-not $recoverySpeech -or -not $retrySpeech) { $recoveryObserved = 'recovery or retry announcement was not captured' }
+                if (-not $recoverySpeech.Contains($Step.labels.recoveryCue.$locale) -or -not $retrySpeech.Contains($Step.labels.retryCue.$locale)) { $recoveryObserved = 'expected recovery or retry announcement was not captured' }
             }
         } catch {
             $recoveryObserved = $_.Exception.Message
@@ -2135,20 +2218,24 @@ function Invoke-SelfTest {
         & $check (Test-FocusIdentity @{ domPath = 'body:nth-child(2)>button:nth-child(1)'; tag = 'BUTTON'; ariaLabel = 'different'; text = 'different' } $focusOpener) 'equal DOM paths were not treated as the same element'
         & $check (-not (Test-FocusIdentity @{ domPath = 'body:nth-child(2)>button:nth-child(2)'; tag = 'BUTTON'; ariaLabel = 'Admit A'; text = 'Admit' } $focusOpener)) 'colliding label/text was accepted as the same element'
 
-        # Capture privacy decisions with dummy surfaces.
-        $surfaceCredentials = @{ OWNER = [pscustomobject]@{ Email = 'owner@example.invalid'; Password = 'Synthetic-Secret-Value' } }
-        $cleanSurface = @{ url = 'http://127.0.0.1:3000/reception'; path = '/reception'; text = 'Reception queue'; passwordPresent = $false; emailPresent = $false }
-        & $check (-not @(Get-CaptureSurfaceProblems $cleanSurface $surfaceCredentials '20260101T000000Z-abcdef12').Count) 'clean capture surface was refused'
+        # Capture privacy decisions consume sanitized flags only; the Node
+        # witness proves refused dummy material is absent from the exact
+        # serialization that reaches private staging.
+        $cleanSurface = @{ passwordPresent = $false; emailPresent = $false; authPath = $false; inviteOrResetPath = $false; tokenParamPresent = $false; visibleSecretKind = $null; pathClass = 'other' }
+        & $check (-not @(Get-CaptureSurfaceProblems $cleanSurface).Count) 'clean capture surface was refused'
         $surfaceWithPassword = $cleanSurface.Clone(); $surfaceWithPassword.passwordPresent = $true
-        & $check ([bool]@(Get-CaptureSurfaceProblems $surfaceWithPassword $surfaceCredentials '').Count) 'a filled password field was accepted'
-        $surfaceWithEmail = $cleanSurface.Clone(); $surfaceWithEmail.path = '/auth/login'; $surfaceWithEmail.emailPresent = $true
-        & $check ([bool]@(Get-CaptureSurfaceProblems $surfaceWithEmail $surfaceCredentials '').Count) 'a filled auth email field was accepted'
-        $surfaceWithSecret = $cleanSurface.Clone(); $surfaceWithSecret.text = 'Synthetic-Secret-Value'
-        & $check ([bool]@(Get-CaptureSurfaceProblems $surfaceWithSecret $surfaceCredentials '').Count) 'a visible credential was accepted'
-        $surfaceWithReset = $cleanSurface.Clone(); $surfaceWithReset.url = 'http://127.0.0.1:3000/auth/reset-password?token=abc'
-        & $check ([bool]@(Get-CaptureSurfaceProblems $surfaceWithReset $surfaceCredentials '').Count) 'a reset link surface was accepted'
-        $surfaceWithToken = $cleanSurface.Clone(); $surfaceWithToken.url = 'http://127.0.0.1:3000/x?token=abc'
-        & $check ([bool]@(Get-CaptureSurfaceProblems $surfaceWithToken $surfaceCredentials '').Count) 'a token-bearing URL was accepted'
+        & $check ([bool]@(Get-CaptureSurfaceProblems $surfaceWithPassword).Count) 'a filled password field was accepted'
+        $surfaceWithEmail = $cleanSurface.Clone(); $surfaceWithEmail.authPath = $true; $surfaceWithEmail.emailPresent = $true
+        & $check ([bool]@(Get-CaptureSurfaceProblems $surfaceWithEmail).Count) 'a filled auth email field was accepted'
+        $surfaceWithSecret = $cleanSurface.Clone(); $surfaceWithSecret.visibleSecretKind = 'password'
+        & $check ([bool]@(Get-CaptureSurfaceProblems $surfaceWithSecret).Count) 'a visible credential was accepted'
+        $surfaceWithReset = $cleanSurface.Clone(); $surfaceWithReset.inviteOrResetPath = $true
+        & $check ([bool]@(Get-CaptureSurfaceProblems $surfaceWithReset).Count) 'a reset link surface was accepted'
+        $surfaceWithToken = $cleanSurface.Clone(); $surfaceWithToken.tokenParamPresent = $true
+        & $check ([bool]@(Get-CaptureSurfaceProblems $surfaceWithToken).Count) 'a token-bearing URL was accepted'
+        $privacyTest = Join-Path $RepoRoot 'ops\native-review\privacy-surface.test.mjs'
+        & $NodeExe --test $privacyTest | Out-Null
+        & $check ($LASTEXITCODE -eq 0) 'privacy sanitization Node witness failed'
 
         # Run-owned cleanup removes exactly its own path and refuses a foreign one.
         $ownedRoot = Join-Path $temp 'owned'
@@ -2175,8 +2262,10 @@ function Invoke-SelfTest {
 
         # Windows PowerShell 5.1 reads a BOM-less script as ANSI, so the runner
         # must stay ASCII-only; localized copy belongs in the profile JSON.
-        $runnerText = [System.IO.File]::ReadAllText($PSCommandPath)
-        & $check (-not ($runnerText -match '[^\x00-\x7F]')) 'runner source contains non-ASCII characters that Windows PowerShell 5.1 would misread'
+        foreach ($scriptPath in @($PSCommandPath) + @(Get-ChildItem -LiteralPath (Join-Path (Split-Path $PSCommandPath) 'lib') -Filter '*.ps1' | ForEach-Object { $_.FullName })) {
+            $runnerText = [System.IO.File]::ReadAllText($scriptPath)
+            & $check (-not ($runnerText -match '[^\x00-\x7F]')) "runner source $scriptPath contains non-ASCII characters that Windows PowerShell 5.1 would misread"
+        }
 
         $verdict = [pscustomobject]@{
             PrivacyFailure = $null
@@ -2196,8 +2285,51 @@ function Invoke-SelfTest {
         $verdict.Cleanup.browsers = 'failed'
         & $check ((Get-OverallDisposition $verdict) -eq 'BLOCKED') 'failed cleanup produced PASS'
         $verdict.Cleanup.browsers = 'stopped'
+        $verdict.Cleanup.productSettings = 'not-reached'
+        & $check ((Get-OverallDisposition $verdict) -eq 'BLOCKED') 'unverified restoration produced PASS'
+        $verdict.Cleanup.productSettings = 'restored'
+        # Owner exited after baseline: restoration must fail closed.
+        $exitedContext = [pscustomobject]@{
+            Settings = [ordered]@{ admissionMode = 'BOTH'; paused = $false; capacity = 8; zoom = [ordered]@{} }
+            Sessions = @{ OWNER = [pscustomobject]@{ Role = 'OWNER'; Process = [pscustomobject]@{ HasExited = $true } } }
+            Cleanup = [ordered]@{ productSettings = 'unknown'; capacity = 'unknown'; zoom = 'unknown' }
+            Blockers = New-Object System.Collections.ArrayList
+            TimelinePath = Join-Path $temp 'timeline.jsonl'
+        }
+        Restore-ProductSettings $exitedContext
+        & $check ($exitedContext.Cleanup.productSettings -eq 'failed') 'exited Owner session did not fail product-settings cleanup'
+        & $check ($exitedContext.Cleanup.capacity -eq 'failed') 'exited Owner session did not fail capacity cleanup'
+        & $check (@($exitedContext.Blockers | Where-Object { $_.code -eq 'NR-E12' }).Count -eq 1) 'exited Owner session produced no NR-E12 cleanup blocker'
         $verdict.PrivacyFailure = @([ordered]@{ file = 'x'; kind = 'run marker' })
         & $check ((Get-OverallDisposition $verdict) -eq 'FAIL') 'privacy failure did not produce FAIL'
+
+        # Announcement labels must equal the product catalog strings, so a
+        # profile/catalog drift cannot silently weaken a speech witness.
+        $catalogs = @{}
+        foreach ($locale in @('en', 'ar')) {
+            $catalogs[$locale] = (Read-JsonFile (Join-Path $RepoRoot "apps\web\i18n\messages\$locale.json")).queue
+        }
+        $labelCatalogKeys = @{
+            conflict = 'conflict'; changeSaved = 'changeSaved'; committed = 'recoveryCommitted'
+            paused = 'paused'; open = 'open'; approvalIssued = 'approvalIssued'; approvalRevoked = 'approvalRevoked'
+        }
+        foreach ($scenario in $profile.scenarios) {
+            foreach ($step in $scenario.steps) {
+                if (-not $step.labels) { continue }
+                foreach ($label in $labelCatalogKeys.Keys) {
+                    if (-not $step.labels.$label) { continue }
+                    foreach ($locale in @('en', 'ar')) {
+                        & $check ($step.labels.$label.$locale -eq $catalogs[$locale].($labelCatalogKeys[$label])) "profile label '$label' ($locale) drifted from the product catalog"
+                    }
+                }
+                if ($step.labels.conflictCue) {
+                    foreach ($locale in @('en', 'ar')) {
+                        & $check ($catalogs[$locale].conflict.StartsWith($step.labels.conflictCue.$locale)) "conflict cue ($locale) is not a prefix of the product conflict announcement"
+                        & $check ($catalogs[$locale].unknownOutcome.StartsWith($step.labels.recoveryCue.$locale)) "recovery cue ($locale) is not a prefix of the product unknown-outcome announcement"
+                    }
+                }
+            }
+        }
 
         $hashFile = Join-Path $temp 'hash.txt'
         Write-Utf8File $hashFile 'abc'
@@ -2244,7 +2376,7 @@ function Get-OverallDisposition($Context) {
     if (@($Context.Results | Where-Object { $_.disposition -in @('BLOCKED', 'PARTIAL', 'UNRUN') }).Count -gt 0) { return 'BLOCKED' }
     if (@($Context.Blockers).Count -gt 0) { return 'BLOCKED' }
     foreach ($state in $Context.Cleanup.Values) {
-        if ($state -in @('failed', 'unknown', 'kept-by-request')) { return 'BLOCKED' }
+        if ($state -in @('failed', 'unknown', 'kept-by-request', 'not-reached')) { return 'BLOCKED' }
     }
     return 'PASS'
 }
@@ -2392,11 +2524,17 @@ function Restore-ProductSettings($Context) {
             Add-Blocker $Context 'NR-E12' 'product settings restoration failed' @{ error = $_.Exception.Message } 'cleanup'
         }
     } elseif ($Context.Cleanup.productSettings -eq 'unknown') {
-        $Context.Cleanup.productSettings = 'not-reached'
-        $Context.Cleanup.capacity = 'not-reached'
+        # Baseline was captured but the Owner session exited, so restoration
+        # cannot be verified: fail closed exactly like a rejected restore.
+        $Context.Cleanup.productSettings = 'failed'
+        $Context.Cleanup.capacity = 'failed'
+        Add-Blocker $Context 'NR-E12' 'product settings restoration could not be verified: Owner session exited after baseline' @{} 'cleanup'
     }
     $zoomProblems = New-Object System.Collections.ArrayList
     foreach ($session in @($Context.Sessions.Values)) {
+        if ($session -and $session.Process.HasExited -and $null -ne $Context.Settings.zoom[$session.Role]) {
+            [void]$zoomProblems.Add("$($session.Role): session exited before zoom restoration could be verified")
+        }
         if ($session -and -not $session.Process.HasExited) {
             try {
                 [void](Send-NativeKeys $session.Marker '^0' 1)

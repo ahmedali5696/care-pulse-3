@@ -3,6 +3,7 @@
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync, appendFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
+import { sanitizeMetricsUrl, sanitizePrivacySurface, visibleSecretKind } from "./lib/privacy-surface.mjs";
 
 const require = createRequire(new URL("../../apps/web/package.json", import.meta.url));
 const { chromium } = require("@playwright/test");
@@ -29,6 +30,10 @@ const redact = value => {
   }
   return text;
 };
+
+const sessionSecrets = () => ({
+  email: process.env.CP_NR_EMAIL, password: process.env.CP_NR_PASSWORD, marker,
+});
 
 const browser = await chromium.launch({
   headless: false,
@@ -57,7 +62,7 @@ await page.bringToFront();
 writeFileSync(workDir + "/state.json", JSON.stringify({ pid: process.pid, marker, role, ready: true }));
 
 const metricsExpression = () => ({
-  url: location.href,
+  url: location.href, // sanitized before serialization below
   title: document.title,
   lang: document.documentElement.lang,
   dir: document.documentElement.dir,
@@ -106,7 +111,7 @@ function allowedApi(method, path) {
   }
   if (method === "PATCH") return path === "/api/settings/admission" || path === "/api/queue/capacity";
   if (method === "POST") {
-    return path === "/api/appointments" || path === "/api/patients" || path === "/api/queue/pause" || path === "/api/queue/admission-confirmations" || /^\/api\/appointments\/[0-9a-f-]{36}\/check-in$/.test(path);
+    return path === "/api/appointments" || path === "/api/patients" || path === "/api/queue/pause" || path === "/api/queue/admission-confirmations" || /^\/api\/appointments\/[0-9a-f-]{36}\/check-in$/.test(path) || /^\/api\/queue\/admission-confirmations\/[0-9a-f-]{36}\/revoke$/.test(path);
   }
   return false;
 }
@@ -239,12 +244,19 @@ for (;;) {
       case "count":
         result = { count: await page.locator(command.selector).count() };
         break;
-      case "metrics":
-        result = await page.evaluate(metricsExpression);
+      case "metrics": {
+        const metrics = await page.evaluate(metricsExpression);
+        result = { ...metrics, url: sanitizeMetricsUrl(metrics.url) };
         break;
-      case "aria":
-        result = { snapshot: await page.locator("body").ariaSnapshot() };
+      }
+      case "aria": {
+        // Withhold a leaking snapshot here: the reply is archived in staging
+        // before PowerShell could reject it.
+        const snapshot = await page.locator("body").ariaSnapshot();
+        const leak = visibleSecretKind(snapshot, sessionSecrets());
+        result = leak ? { snapshot: null, snapshotRefused: leak } : { snapshot };
         break;
+      }
       case "shot":
         await page.screenshot({ path: command.path });
         result = { path: command.path };
@@ -271,10 +283,11 @@ for (;;) {
         result = { ...identity, markerFingerprint };
         break;
       }
-      case "privacySurface":
-        // Only presence flags leave the page: a raw field value would reach the
-        // archived command replies even when the capture itself is refused.
-        result = await page.evaluate(() => {
+      case "privacySurface": {
+        // Classify in memory and serialize only flags: the reply is archived
+        // in private staging before PowerShell decides, so a refused proof
+        // link or visible credential must never be written there.
+        const raw = await page.evaluate(() => {
           const present = selector => [...document.querySelectorAll(selector)].some(element => element.value);
           return {
             url: location.href, path: location.pathname,
@@ -283,7 +296,9 @@ for (;;) {
             emailPresent: present("input[type=email]"),
           };
         });
+        result = sanitizePrivacySurface(raw, sessionSecrets());
         break;
+      }
       case "failNext": {
         const pattern = "**" + command.pathContains;
         let armed = true;

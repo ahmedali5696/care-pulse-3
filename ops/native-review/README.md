@@ -84,7 +84,13 @@ session with **NVDA and all CarePulse browsers stopped**:
 
 Browser command directories, raw API replies and the full speech history are
 kept in a private staging directory outside the packet and deleted after the
-run. The packet retains only the scenario artifacts and a minimal command
+run. Capture-privacy surfaces are sanitized inside the session process before
+any reply is serialized, so a refused proof link, visible credential, raw URL
+or visible text never reaches staging; only presence/classification flags do.
+The session checks its own role credential plus generic leak patterns, and
+the finalized packet scan still checks both role credentials. Restoration
+that cannot be verified (for example the Owner session exited after the
+baseline was captured) fails cleanup closed instead of passing. The packet retains only the scenario artifacts and a minimal command
 record. A run that cannot clean up its owned processes, restore settings or
 verify the runtime exits non-zero.
 

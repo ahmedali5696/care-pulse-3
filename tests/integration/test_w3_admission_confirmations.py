@@ -125,7 +125,7 @@ def _foreign_confirmation(clinic):
     assert status == 200, reply
     publish_signed_schedule(foreign, _config(mode="OPEN"))
     waiting = _prepare(foreign)
-    return waiting, _issue(foreign, waiting)
+    return waiting, _issue(foreign, waiting), foreign
 
 
 def _assert_target_denials(clinic, operation, key, visible, hidden, absent):
@@ -159,7 +159,7 @@ def test_confirmation_receipts_bind_issue_and_revoke_targets(booking_clinic):
     owner = clinic.owner
     first = _prepare(clinic)
     second = seed_waiting(clinic)
-    foreign, hidden_confirmation = _foreign_confirmation(clinic)
+    foreign, hidden_confirmation, _foreign_clinic = _foreign_confirmation(clinic)
     first_body, second_body = issue_body(clinic, first), issue_body(clinic, second)
     assert {
         k: v for k, v in first_body.items() if k not in ("appointment_id", "patient_id")
@@ -762,3 +762,78 @@ def test_full_capacity_and_consumed_approval_denials(booking_clinic):
             )
             == 2
         )
+
+
+def test_distinct_eligible_non_issuer_doctor_denied_discovery_and_revoke(
+    booking_clinic,
+):
+    """A distinct eligible Doctor who did not issue the confirmation is denied.
+
+    One Doctor row per tenant is a schema invariant (unique index on
+    DOCTOR_OWNER, and confirmations require issuing == doctor), so the only
+    realizable distinct eligible non-issuer Doctor is the fully eligible
+    Doctor of another clinic. The witness proves that Doctor's eligibility
+    with positive controls on its own confirmation, then requires generic
+    404 denials with zero effects for discovery and revoke of the issuer's
+    confirmation, with absent-target oracle parity.
+    """
+    clinic = booking_clinic
+    waiting = _prepare(clinic)
+    issued = _issue(clinic, waiting)
+    foreign_waiting, foreign_issued, foreign = _foreign_confirmation(clinic)
+    assert foreign.owner.staff_id != clinic.owner.staff_id
+    assert foreign.owner.organization_id != clinic.owner.organization_id
+    assert foreign.owner.role == clinic.owner.role == "DOCTOR_OWNER"
+
+    # Positive control: the non-issuer Doctor is eligible in its own clinic
+    # and discovers its own issued confirmation for the same service day/lane.
+    status, reply = control_request(
+        clinic, foreign.owner, "revocable", query=_query(foreign_waiting)
+    )
+    assert status == 200, reply
+    assert reply["data"]["total"] == 1
+    assert reply["data"]["items"][0]["id"] == foreign_issued["id"]
+
+    before = _effects(clinic)
+    foreign_before = _effects(clinic, tenant=clinic.other)
+
+    # Discovery denial, indistinguishable from an absent appointment.
+    absent_query = {**_query(waiting), "appointment_id": str(uuid4())}
+    for query in (_query(waiting), absent_query):
+        status, reply = control_request(clinic, foreign.owner, "revocable", query=query)
+        assert status == 404 and set(reply) == {"error"}
+        assert set(reply["error"]) == {"code", "message", "request_id"}
+        assert reply["error"]["code"] == "NOT_FOUND"
+
+    # Revoke denial. The body carries the foreign Doctor's own current
+    # control revision so execution reaches the issuer-scoped lookup instead
+    # of stopping at the stale-revision check.
+    for confirmation_id in (issued["id"], str(uuid4())):
+        status, reply = control_request(
+            clinic,
+            foreign.owner,
+            "revoke",
+            body=_revoke_body(foreign),
+            confirmation_id=confirmation_id,
+        )
+        assert status == 404 and set(reply) == {"error"}
+        assert set(reply["error"]) == {"code", "message", "request_id"}
+        assert reply["error"]["code"] == "NOT_FOUND"
+
+    assert _effects(clinic) == before
+    assert _effects(clinic, tenant=clinic.other) == foreign_before
+    assert [row[1] for row in _confirmation_rows(clinic)] == ["ISSUED"]
+
+    # The confirmation remained intact and issuer-revocable after both denials.
+    status, reply = control_request(
+        clinic, clinic.owner, "revocable", query=_query(waiting)
+    )
+    assert status == 200 and reply["data"]["total"] == 1
+    _success(
+        clinic,
+        clinic.owner,
+        "revoke",
+        body=_revoke_body(clinic),
+        confirmation_id=issued["id"],
+    )
+    assert [row[1] for row in _confirmation_rows(clinic)] == ["REVOKED"]

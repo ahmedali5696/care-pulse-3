@@ -17,7 +17,8 @@ import { RetryUnknown } from "./lanes";
 const PAGE = 10;
 
 export function DoctorControlsPanel({ lane, entry, stale, onClose, onRefresh }: {
-  lane: QueueLane; entry: QueueEntry | null; stale: boolean; onClose: () => void; onRefresh: () => void;
+  lane: QueueLane; entry: QueueEntry | null; stale: boolean; onClose: () => void;
+  onRefresh: (result?: "confirmed" | "conflict") => void;
 }) {
   const t = useTranslations("queue");
   const { request, signal, recovery } = useProtectedSession();
@@ -31,10 +32,12 @@ export function DoctorControlsPanel({ lane, entry, stale, onClose, onRefresh }: 
   const [revokeReason, setRevokeReason] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
   const [issued, setIssued] = useState<IssuedConfirmation | null>(null);
+  const [revokedId, setRevokedId] = useState<string | null>(null);
+  const [commandError, setCommandError] = useState(false);
   const [pauseReconciliation, setPauseReconciliation] = useState<ControlReconciliation | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const issuedStatus = useRef<HTMLParagraphElement>(null);
-  const revokeHeading = useRef<HTMLHeadingElement>(null);
+  const revokedStatus = useRef<HTMLParagraphElement>(null);
   const busy = pauseCommand.pending || issueCommand.pending || revokeCommand.pending;
   // A selection is only actionable while its page is loaded and still current.
   const selectedItem = discoveryPhase === "ready"
@@ -92,10 +95,17 @@ export function DoctorControlsPanel({ lane, entry, stale, onClose, onRefresh }: 
     return main;
   }
 
+  function definitiveError(error: unknown) {
+    if (error instanceof ApiError && error.status === 409) return;
+    setCommandError(true);
+    onRefresh();
+  }
+
   function togglePause() {
     if (stale || recovery.isLocked() || busy) return;
     const requested = { paused: !lane.paused, control_revision: lane.control_revision };
     setPauseReconciliation(null);
+    setCommandError(false);
     void pauseCommand.send(
       queueCommand("/api/queue/pause", {
         paused: requested.paused, expected_control_revision: requested.control_revision,
@@ -114,13 +124,14 @@ export function DoctorControlsPanel({ lane, entry, stale, onClose, onRefresh }: 
         },
         reconcile: async (scope, protectedRequest) => { await readMatchedLanes(scope, protectedRequest); },
         onConfirmed: () => onRefresh(),
-        onConflict: () => onRefresh(),
-        onDefinitiveError: () => onRefresh(),
+        onConflict: () => onRefresh("conflict"),
+        onDefinitiveError: definitiveError,
       });
   }
 
   function issue() {
     if (!entry || stale || recovery.isLocked() || busy) return;
+    setCommandError(false);
     void issueCommand.send(
       queueCommand("/api/queue/admission-confirmations", {
         appointment_id: entry.appointment_id, patient_id: entry.patient_id,
@@ -144,13 +155,15 @@ export function DoctorControlsPanel({ lane, entry, stale, onClose, onRefresh }: 
           onRefresh();
           requestAnimationFrame(() => issuedStatus.current?.focus());
         },
-        onConflict: () => onRefresh(),
-        onDefinitiveError: () => onRefresh(),
+        onConflict: () => onRefresh("conflict"),
+        onDefinitiveError: definitiveError,
       });
   }
 
   function revoke() {
     if (!selectedItem || !discovery || stale || recovery.isLocked() || busy || !revokeReason.trim()) return;
+    setCommandError(false);
+    setRevokedId(null);
     void revokeCommand.send(
       queueCommand(`/api/queue/admission-confirmations/${selectedItem.id}/revoke`, {
         expected_control_revision: discovery.control_revision,
@@ -163,14 +176,18 @@ export function DoctorControlsPanel({ lane, entry, stale, onClose, onRefresh }: 
           return verifyLane(scope, protectedRequest);
         },
         reconcile: async (scope, protectedRequest) => { await fetchLane(protectedRequest, lane.service_date, lane.lane, 0, scope); },
-        onConfirmed: () => {
+        onConfirmed: receipt => {
           setRevokeReason(""); setSelected(null);
+          setRevokedId(receipt.id);
           setDiscoveryGeneration(previous => previous + 1);
           onRefresh();
-          requestAnimationFrame(() => revokeHeading.current?.focus());
+          requestAnimationFrame(() => revokedStatus.current?.focus());
         },
-        onConflict: () => onRefresh(),
-        onDefinitiveError: () => setDiscoveryPhase("error"),
+        onConflict: () => onRefresh("conflict"),
+        onDefinitiveError: error => {
+          if (error instanceof ApiError && error.status === 409) return;
+          setDiscoveryPhase("error");
+        },
       });
   }
 
@@ -193,6 +210,7 @@ export function DoctorControlsPanel({ lane, entry, stale, onClose, onRefresh }: 
         {t("issueApproval")}
       </button>}
     </div>
+    {commandError && <p role="alert" className={styles.error}>{t("errorRefresh")}</p>}
     {pauseReconciliation && <p role="status" className={styles.status}>
       {t("recoveryCommitted")}: {pauseReconciliation.committed.paused ? t("paused") : t("open")} · {t("controlRevision")} <bdi dir="ltr" className={styles.numeric}>{pauseReconciliation.committed.control_revision}</bdi>
       {pauseReconciliation.current.control_revision !== pauseReconciliation.committed.control_revision &&
@@ -204,7 +222,8 @@ export function DoctorControlsPanel({ lane, entry, stale, onClose, onRefresh }: 
       onRetry={() => issueCommand.unknown && issueCommand.reconcile(issueCommand.unknown)} />}
     {issued && <p role="status" ref={issuedStatus} tabIndex={-1} className={styles.status}>{t("approvalIssued")} <bdi dir="ltr" className={styles.numeric}>{issued.id}</bdi> · {t("approvalExpires")} <bdi dir="ltr">{issued.expires_at}</bdi></p>}
     {entry && <div className={styles.section}>
-      <h3 ref={revokeHeading} tabIndex={-1}>{t("revokeTitle")}</h3>
+      <h3>{t("revokeTitle")}</h3>
+      {revokedId && <p role="status" ref={revokedStatus} tabIndex={-1} className={styles.status}>{t("approvalRevoked")} <bdi dir="ltr" className={styles.numeric}>{revokedId}</bdi></p>}
       {discoveryPhase === "loading" && <p role="status">{t("loading")}</p>}
       {discoveryPhase === "error" && <p role="alert" className={styles.error}>{t("errorRefresh")}</p>}
       {discoveryPhase === "ready" && discovery && (discovery.items.length === 0
