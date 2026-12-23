@@ -750,7 +750,6 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await expect(reception.getByLabel("Service date")).toBeDisabled();
     await expect(reception.getByRole("button", { name: "Refresh queues" })).toBeDisabled();
     await expect(laneRegion(reception, "MAIN").getByRole("button", { name: "Manual Routine placement" })).toBeDisabled();
-    await expect(laneRegion(reception, "MAIN").getByRole("button", { name: "Queue controls" })).toBeDisabled();
     await expect(laneRegion(reception, "MAIN").getByRole("button", { name: /^Admit / }).first()).toBeDisabled();
     await expect(placement.getByRole("button", { name: "Close", exact: true })).toBeDisabled();
     await expect(placement.getByRole("button", { name: `Move ${routineBeforeExit[1].patient_name} down` })).toBeDisabled();

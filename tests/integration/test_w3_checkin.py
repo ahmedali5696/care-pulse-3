@@ -1,7 +1,6 @@
 """T009: B-12 check-in, dated queue ordering, FR-019 capacity visibility, and query plan."""
 
 import asyncio
-import faulthandler
 import json
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -34,15 +33,6 @@ from test_schedule import CAIRO, SERVICE_DAY
 
 NEXT_DAY = SERVICE_DAY + timedelta(days=1)
 PRIOR_DAY = SERVICE_DAY - timedelta(days=1)
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _dump_stacks_on_hang():
-    # Diagnostic: this suite hung silently twice in ordinary-db-core. Dump every
-    # thread's stack after 600 s so the next diagnostic names the blocked test.
-    faulthandler.dump_traceback_later(600)
-    yield
-    faulthandler.cancel_dump_traceback_later()
 
 
 def queue_request(
