@@ -933,12 +933,24 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
       if (pauseLossRequests.length === 1) await route.fulfill({ status: 502, body: "{}" });
       else await route.fulfill({ response });
     });
-    await doctor.getByRole("button", { name: "Pause admission" }).click();
+    await doctor.getByRole("button", { name: "Pause admission" }).focus();
+    await owner.keyboard.press("Enter");
     await expect(doctor.getByRole("button", { name: "Retry the uncertain change" })).toBeVisible();
     const committedPause = await controlOf();
     expect(committedPause).toEqual({ paused: true, revision: beforePauseLoss.revision + 1 });
-    await doctor.getByRole("button", { name: "Retry the uncertain change" }).click();
+    // Unknown outcome: the command displaced focus to body, and the first
+    // Tab must still land on Retry.
+    await expect.poll(() => owner.evaluate(() => document.activeElement === document.body)).toBe(true);
+    await owner.keyboard.press("Tab");
+    await expect(doctor.getByRole("button", { name: "Retry the uncertain change" })).toBeFocused();
+    await owner.keyboard.press("Enter");
     await expect(doctor.getByRole("button", { name: "Resume admission" })).toBeVisible();
+    // Successful retry: focus lands on the committed-result message; it is
+    // the panel's last focusable element, so the next Tab leaves the page.
+    const committedStatus = doctor.locator("p[role='status']", { hasText: "Requested change committed" });
+    await expect(committedStatus).toBeFocused();
+    await owner.keyboard.press("Tab");
+    await expect.poll(() => owner.evaluate(() => document.activeElement === document.body)).toBe(true);
     await owner.unroute("**/api/queue/pause");
     expect(pauseLossRequests).toHaveLength(2);
     expect(pauseLossRequests[1]).toEqual(pauseLossRequests[0]);
@@ -959,11 +971,17 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     const staleBase = await controlOf();
     await request(owner, "/api/queue/pause", "POST", {
       paused: false, expected_control_revision: staleBase.revision });
-    await doctor.getByRole("button", { name: "Resume admission" }).click();
+    await doctor.getByRole("button", { name: "Resume admission" }).focus();
+    await owner.keyboard.press("Enter");
     await expect(owner.getByRole("alert").filter({
       hasText: "The queue changed. The current facts were refreshed; review them before trying again.",
     })).toBeVisible();
     await expect(doctor.getByRole("button", { name: "Pause admission" })).toBeVisible();
+    // Conflict: once the refreshed controls are ready, focus returns to the
+    // panel title and the next Tab reaches Close.
+    await expect(doctor.locator("#doctor-controls-title")).toBeFocused();
+    await owner.keyboard.press("Tab");
+    await expect(doctor.getByRole("button", { name: "Close", exact: true })).toBeFocused();
     const resumedState = await controlOf();
     expect(resumedState.paused).toBe(false);
     expect(resumedState.revision).toBe(await shownRevision());
@@ -1006,6 +1024,55 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await owner.unroute(/\/api\/queue\?/);
     await owner.unroute("**/api/queue/pause");
     await expect.poll(async () => (await controlOf()).paused).toBe(false);
+
+    // AR keyboard focus restoration for the same two Owner Pause outcomes:
+    // conflict returns focus to the panel title (next Tab: Close), the
+    // unknown outcome keeps the first-Tab path to Retry, and a successful
+    // retry focuses the committed-result message.
+    await owner.getByRole("button", { name: "العربية", exact: true }).click();
+    await expect(owner.locator("html")).toHaveAttribute("lang", "ar");
+    const doctorAr = owner.getByRole("region", { name: "تحكم الطبيب في الطابور", exact: true });
+    await expect(doctorAr).toBeVisible();
+    const arConflictBase = await controlOf();
+    await request(owner, "/api/queue/pause", "POST", {
+      paused: true, expected_control_revision: arConflictBase.revision });
+    await doctorAr.getByRole("button", { name: "إيقاف القبول", exact: true }).focus();
+    await owner.keyboard.press("Enter");
+    await expect(owner.getByRole("alert").filter({
+      hasText: "تغيّر الطابور. تم تحديث الحالة الحالية؛ راجعها قبل إعادة المحاولة.",
+    })).toBeVisible();
+    await expect(doctorAr.getByRole("button", { name: "استئناف القبول", exact: true })).toBeVisible();
+    await expect(doctorAr.locator("#doctor-controls-title")).toBeFocused();
+    await owner.keyboard.press("Tab");
+    await expect(doctorAr.getByRole("button", { name: "إغلاق", exact: true })).toBeFocused();
+    let arLossArmed = true;
+    await owner.route("**/api/queue/pause", async route => {
+      if (arLossArmed && route.request().method() === "POST") {
+        arLossArmed = false;
+        await route.fulfill({ status: 502, body: "{}" });
+        return;
+      }
+      await route.continue();
+    });
+    await doctorAr.getByRole("button", { name: "استئناف القبول", exact: true }).focus();
+    await owner.keyboard.press("Enter");
+    await expect(doctorAr.getByRole("button",
+      { name: "أعد محاولة التغيير غير المؤكد", exact: true })).toBeVisible();
+    await expect.poll(() => owner.evaluate(() => document.activeElement === document.body)).toBe(true);
+    await owner.keyboard.press("Tab");
+    await expect(doctorAr.getByRole("button",
+      { name: "أعد محاولة التغيير غير المؤكد", exact: true })).toBeFocused();
+    await owner.keyboard.press("Enter");
+    const committedStatusAr = doctorAr.locator("p[role='status']",
+      { hasText: "تم تنفيذ التغيير المطلوب" });
+    await expect(committedStatusAr).toBeVisible();
+    await expect(committedStatusAr).toBeFocused();
+    await owner.keyboard.press("Tab");
+    await expect.poll(() => owner.evaluate(() => document.activeElement === document.body)).toBe(true);
+    await owner.unroute("**/api/queue/pause");
+    await expect.poll(async () => (await controlOf()).paused).toBe(false);
+    await owner.getByRole("button", { name: "English", exact: true }).click();
+    await expect(owner.locator("html")).toHaveAttribute("lang", "en");
 
     console.log("US5_PHASE placement-after-admission");
     await reception.getByRole("button", { name: "Manual Routine placement" }).click();

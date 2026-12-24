@@ -35,9 +35,19 @@ export function DoctorControlsPanel({ lane, entry, stale, onClose, onRefresh }: 
   const [revokedId, setRevokedId] = useState<string | null>(null);
   const [commandError, setCommandError] = useState(false);
   const [pauseReconciliation, setPauseReconciliation] = useState<ControlReconciliation | null>(null);
+  const panel = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const pauseStatus = useRef<HTMLParagraphElement>(null);
   const issuedStatus = useRef<HTMLParagraphElement>(null);
   const revokedStatus = useRef<HTMLParagraphElement>(null);
+  // Focus restoration is owed only when this panel's own command displaced
+  // focus (the focused Pause button is disabled at command start, and the
+  // focused Retry button unmounts on success). It is consumed once the
+  // refreshed controls are ready, and only while focus still sits on body:
+  // a user who has already moved elsewhere keeps their place.
+  const displacedFocus = useRef(false);
+  const retryArmed = useRef(false);
+  const pendingFocus = useRef<{ kind: "conflict" | "retry"; at: number } | null>(null);
   const busy = pauseCommand.pending || issueCommand.pending || revokeCommand.pending;
   // A selection is only actionable while its page is loaded and still current.
   const selectedItem = discoveryPhase === "ready"
@@ -45,6 +55,22 @@ export function DoctorControlsPanel({ lane, entry, stale, onClose, onRefresh }: 
     : null;
 
   useEffect(() => { heading.current?.focus(); }, []);
+
+  useEffect(() => {
+    const pending = pendingFocus.current;
+    if (stale || !pending) return;
+    pendingFocus.current = null;
+    if (Date.now() - pending.at > 30_000) return;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const target = pending.kind === "retry"
+      ? pauseStatus.current ?? heading.current
+      : heading.current;
+    target?.focus();
+  }, [stale, pauseReconciliation]);
+
+  function captureDisplacement() {
+    displacedFocus.current = !!panel.current?.contains(document.activeElement);
+  }
 
   const loadDiscovery = useCallback(async (scope: AbortSignal, pageOffset: number) => {
     if (!entry) return;
@@ -103,6 +129,8 @@ export function DoctorControlsPanel({ lane, entry, stale, onClose, onRefresh }: 
 
   function togglePause() {
     if (stale || recovery.isLocked() || busy) return;
+    captureDisplacement();
+    retryArmed.current = false;
     const requested = { paused: !lane.paused, control_revision: lane.control_revision };
     setPauseReconciliation(null);
     setCommandError(false);
@@ -123,8 +151,20 @@ export function DoctorControlsPanel({ lane, entry, stale, onClose, onRefresh }: 
           };
         },
         reconcile: async (scope, protectedRequest) => { await readMatchedLanes(scope, protectedRequest); },
-        onConfirmed: () => onRefresh(),
-        onConflict: () => onRefresh("conflict"),
+        onConfirmed: () => {
+          if (retryArmed.current && displacedFocus.current) {
+            pendingFocus.current = { kind: "retry", at: Date.now() };
+          }
+          retryArmed.current = false;
+          onRefresh();
+        },
+        onConflict: () => {
+          if (displacedFocus.current) {
+            pendingFocus.current = { kind: "conflict", at: Date.now() };
+          }
+          retryArmed.current = false;
+          onRefresh("conflict");
+        },
         onDefinitiveError: definitiveError,
       });
   }
@@ -191,7 +231,7 @@ export function DoctorControlsPanel({ lane, entry, stale, onClose, onRefresh }: 
       });
   }
 
-  return <section className={styles.panel} aria-labelledby="doctor-controls-title">
+  return <section ref={panel} className={styles.panel} aria-labelledby="doctor-controls-title">
     <div className={styles.panelHeading}>
       <h2 id="doctor-controls-title" ref={heading} tabIndex={-1}>{t("doctorTitle")}</h2>
       <button type="button" className="button-secondary" disabled={recovery.locked} onClick={onClose}>{t("close")}</button>
@@ -211,13 +251,18 @@ export function DoctorControlsPanel({ lane, entry, stale, onClose, onRefresh }: 
       </button>}
     </div>
     {commandError && <p role="alert" className={styles.error}>{t("errorRefresh")}</p>}
-    {pauseReconciliation && <p role="status" className={styles.status}>
+    {pauseReconciliation && <p role="status" ref={pauseStatus} tabIndex={-1} className={styles.status}>
       {t("recoveryCommitted")}: {pauseReconciliation.committed.paused ? t("paused") : t("open")} · {t("controlRevision")} <bdi dir="ltr" className={styles.numeric}>{pauseReconciliation.committed.control_revision}</bdi>
       {pauseReconciliation.current.control_revision !== pauseReconciliation.committed.control_revision &&
         <> · {t("recoveryCurrentState")}: {pauseReconciliation.current.paused ? t("paused") : t("open")} · {t("controlRevision")} <bdi dir="ltr" className={styles.numeric}>{pauseReconciliation.current.control_revision}</bdi></>}
     </p>}
     {pauseCommand.unknown && <RetryUnknown
-      onRetry={() => pauseCommand.unknown && pauseCommand.reconcile(pauseCommand.unknown)} />}
+      onRetry={() => {
+        if (!pauseCommand.unknown) return;
+        captureDisplacement();
+        retryArmed.current = true;
+        pauseCommand.reconcile(pauseCommand.unknown);
+      }} />}
     {issueCommand.unknown && <RetryUnknown
       onRetry={() => issueCommand.unknown && issueCommand.reconcile(issueCommand.unknown)} />}
     {issued && <p role="status" ref={issuedStatus} tabIndex={-1} className={styles.status}>{t("approvalIssued")} <bdi dir="ltr" className={styles.numeric}>{issued.id}</bdi> · {t("approvalExpires")} <bdi dir="ltr">{issued.expires_at}</bdi></p>}
