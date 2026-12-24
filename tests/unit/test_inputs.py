@@ -572,7 +572,7 @@ def test_node24_artifacts_are_immutable_and_integrity_errors_are_fatal():
         ),
         (
             ".github/workflows/foundation.yml",
-            "sudo systemctl start docker.service",
+            "trap cleanup_policy_on_exit EXIT",
             "sudo apt install -y docker-compose-plugin",
         ),
         (
