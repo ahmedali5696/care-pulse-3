@@ -62,8 +62,20 @@ export function DoctorControlsPanel({ lane, entry, stale, onClose, onRefresh }: 
     pendingFocus.current = null;
     if (Date.now() - pending.at > 30_000) return;
     if (document.activeElement && document.activeElement !== document.body) return;
-    const target = pending.kind === "retry"
-      ? pauseStatus.current ?? heading.current
+    // The committed result keeps focus only when Tab from it can still
+    // reach a useful control inside the panel. When it is the last
+    // tabbable element (no entry/revoke section after it), focus returns
+    // to the heading instead so the keyboard path stays in the panel;
+    // the result remains announced through its live region.
+    const status = pauseStatus.current;
+    const tabbableAfterStatus = !!status && !!panel.current &&
+      [...panel.current.querySelectorAll<HTMLElement>(
+        "button, input, select, textarea, a[href], [tabindex]")]
+        .some(element => element.tabIndex >= 0 &&
+          !(element as HTMLButtonElement).disabled &&
+          !!(status.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING));
+    const target = pending.kind === "retry" && status && tabbableAfterStatus
+      ? status
       : heading.current;
     target?.focus();
   }, [stale, pauseReconciliation]);

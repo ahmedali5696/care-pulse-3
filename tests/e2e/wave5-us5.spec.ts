@@ -945,12 +945,15 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await expect(doctor.getByRole("button", { name: "Retry the uncertain change" })).toBeFocused();
     await owner.keyboard.press("Enter");
     await expect(doctor.getByRole("button", { name: "Resume admission" })).toBeVisible();
-    // Successful retry: focus lands on the committed-result message; it is
-    // the panel's last focusable element, so the next Tab leaves the page.
+    // Successful retry: the committed-result message is the panel's last
+    // tabbable element here (no entry, so no revoke section follows it),
+    // so focus returns to the panel heading and the next Tab reaches
+    // Close inside the panel; the result stays in its live region.
     const committedStatus = doctor.locator("p[role='status']", { hasText: "Requested change committed" });
-    await expect(committedStatus).toBeFocused();
+    await expect(committedStatus).toBeVisible();
+    await expect(doctor.locator("#doctor-controls-title")).toBeFocused();
     await owner.keyboard.press("Tab");
-    await expect.poll(() => owner.evaluate(() => document.activeElement === document.body)).toBe(true);
+    await expect(doctor.getByRole("button", { name: "Close", exact: true })).toBeFocused();
     await owner.unroute("**/api/queue/pause");
     expect(pauseLossRequests).toHaveLength(2);
     expect(pauseLossRequests[1]).toEqual(pauseLossRequests[0]);
@@ -1025,10 +1028,58 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await owner.unroute("**/api/queue/pause");
     await expect.poll(async () => (await controlOf()).paused).toBe(false);
 
+    // Async completion must not steal focus: hold the retry replay, move
+    // focus to Close while it is in flight, and verify Close keeps focus
+    // after the committed result renders.
+    const noStealRetry = async (panel: typeof doctor, pauseName: string,
+      retryName: string, closeName: string, committedText: string) => {
+      const status = panel.locator("p[role='status']", { hasText: committedText });
+      const statusBefore = await status.count() ? await status.first().innerText() : "";
+      let posts = 0;
+      let heldRetry = 0;
+      let releaseRetry!: () => void;
+      const retryGate = new Promise<void>(resolve => { releaseRetry = resolve; });
+      await owner.route("**/api/queue/pause", async route => {
+        if (route.request().method() !== "POST") { await route.continue(); return; }
+        posts += 1;
+        if (posts === 1) { await route.fulfill({ status: 502, body: "{}" }); return; }
+        heldRetry += 1;
+        await retryGate;
+        await route.continue();
+      });
+      await panel.getByRole("button", { name: pauseName, exact: true }).focus();
+      await owner.keyboard.press("Enter");
+      await expect(panel.getByRole("button", { name: retryName, exact: true })).toBeVisible();
+      await expect.poll(() => owner.evaluate(() => document.activeElement === document.body)).toBe(true);
+      await owner.keyboard.press("Tab");
+      await expect(panel.getByRole("button", { name: retryName, exact: true })).toBeFocused();
+      await owner.keyboard.press("Enter");
+      await expect.poll(() => heldRetry).toBe(1);
+      await panel.getByRole("button", { name: closeName, exact: true }).focus();
+      releaseRetry();
+      await expect.poll(async () => await status.first().innerText()).not.toBe(statusBefore);
+      await expect(panel.getByRole("button", { name: closeName, exact: true })).toBeFocused();
+      await owner.unroute("**/api/queue/pause");
+      const committed = await controlOf();
+      if (committed.paused) {
+        await request(owner, "/api/queue/pause", "POST", {
+          paused: false, expected_control_revision: committed.revision });
+      }
+      await expect.poll(async () => (await controlOf()).paused).toBe(false);
+    };
+    await noStealRetry(doctor, "Pause admission", "Retry the uncertain change",
+      "Close", "Requested change committed");
+    // The API restore left the open panel stale; reopen it for the AR pass.
+    await doctor.getByRole("button", { name: "Close", exact: true }).click();
+    await owner.getByRole("button", { name: "Queue controls" }).click();
+    doctor = owner.getByRole("region", { name: "Doctor queue controls" });
+    await expect(doctor).toBeVisible();
+
     // AR keyboard focus restoration for the same two Owner Pause outcomes:
     // conflict returns focus to the panel title (next Tab: Close), the
     // unknown outcome keeps the first-Tab path to Retry, and a successful
-    // retry focuses the committed-result message.
+    // retry returns focus to the panel title (next Tab: Close) because the
+    // committed result is the last tabbable element in this panel.
     await owner.getByRole("button", { name: "العربية", exact: true }).click();
     await expect(owner.locator("html")).toHaveAttribute("lang", "ar");
     const doctorAr = owner.getByRole("region", { name: "تحكم الطبيب في الطابور", exact: true });
@@ -1066,11 +1117,14 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     const committedStatusAr = doctorAr.locator("p[role='status']",
       { hasText: "تم تنفيذ التغيير المطلوب" });
     await expect(committedStatusAr).toBeVisible();
-    await expect(committedStatusAr).toBeFocused();
+    await expect(doctorAr.locator("#doctor-controls-title")).toBeFocused();
     await owner.keyboard.press("Tab");
-    await expect.poll(() => owner.evaluate(() => document.activeElement === document.body)).toBe(true);
+    await expect(doctorAr.getByRole("button", { name: "إغلاق", exact: true })).toBeFocused();
     await owner.unroute("**/api/queue/pause");
     await expect.poll(async () => (await controlOf()).paused).toBe(false);
+    await noStealRetry(doctorAr, "إيقاف القبول", "أعد محاولة التغيير غير المؤكد",
+      "إغلاق", "تم تنفيذ التغيير المطلوب");
+    await doctorAr.getByRole("button", { name: "إغلاق", exact: true }).click();
     await owner.getByRole("button", { name: "English", exact: true }).click();
     await expect(owner.locator("html")).toHaveAttribute("lang", "en");
 
