@@ -135,7 +135,7 @@ images = re.findall(r'^\s*(?:FROM|image:)\s+(\S+)', Path('compose.yaml').read_te
 require(images == ['postgres:17.11-bookworm@sha256:858bb5e98eed02eb8cafbcdc007f9a65d1b613972028944a8ec2133ccaf80d27','axllent/mailpit:v1.31.6@sha256:23fe39e81bde596a918000b3135c0f85dc8bb4c9ea6be274b051143f3e300387','clamav/clamav:1.5.4-debian13-slim@sha256:d7ede3cefeaf3b8a72ebcdee849d13f504bbca3f3b3cfade5bc7b6ee06a4f62c'], 'compose.yaml approved image references')
 # Fingerprint whole files so added commands cannot evade line-prefix checks.
 approved_bootstrap_files = {
-    '.github/workflows/foundation.yml': '4b6f48d19a9306600ea138ba663454c37a3bb72459e02c5e6534b1ea88431f8a',
+    '.github/workflows/foundation.yml': '94e29325f7f194795167ebd25fd1a39fadb3b0e6ceb7c50904afdbba17c22e8f',
     '.github/workflows/fast-feedback.yml': 'f1b2a9e798fc7e0d5477a61c852e6ee295d00d4bd685cb7f8f52ca802ba972e6',
     'compose.yaml': '3e2ec9c60cb7cb57d54f6364d870b6d8b19911a78727c79fe36aa838dd66c79c',
     'compose.compat.yaml': 'b5db3597e5b57d9cde63858cd66960950a37eca35b546619ee7e5fc962d8ddf2',
