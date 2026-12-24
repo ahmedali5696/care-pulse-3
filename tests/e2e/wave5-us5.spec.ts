@@ -1029,10 +1029,13 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await expect.poll(async () => (await controlOf()).paused).toBe(false);
 
     // Async completion must not steal focus: hold the retry replay, move
-    // focus to Close while it is in flight, and verify Close keeps focus
-    // after the committed result renders.
+    // focus to the page heading while it is in flight (panel controls are
+    // disabled while recovery is locked, so Close cannot take focus),
+    // then let focus fall back to body. Restoration for that command is
+    // cancelled permanently: the committed result renders without focus
+    // being pulled to the panel heading.
     const noStealRetry = async (panel: typeof doctor, pauseName: string,
-      retryName: string, closeName: string, committedText: string) => {
+      retryName: string, committedText: string) => {
       const status = panel.locator("p[role='status']", { hasText: committedText });
       const statusBefore = await status.count() ? await status.first().innerText() : "";
       let posts = 0;
@@ -1055,10 +1058,14 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
       await expect(panel.getByRole("button", { name: retryName, exact: true })).toBeFocused();
       await owner.keyboard.press("Enter");
       await expect.poll(() => heldRetry).toBe(1);
-      await panel.getByRole("button", { name: closeName, exact: true }).focus();
+      await owner.locator("h1").focus();
+      await expect(owner.locator("h1")).toBeFocused();
+      await owner.evaluate(() => (document.activeElement as HTMLElement).blur());
+      await expect.poll(() => owner.evaluate(() => document.activeElement === document.body)).toBe(true);
       releaseRetry();
       await expect.poll(async () => await status.first().innerText()).not.toBe(statusBefore);
-      await expect(panel.getByRole("button", { name: closeName, exact: true })).toBeFocused();
+      await expect(panel.locator("#doctor-controls-title")).not.toBeFocused();
+      await expect.poll(() => owner.evaluate(() => document.activeElement === document.body)).toBe(true);
       await owner.unroute("**/api/queue/pause");
       const committed = await controlOf();
       if (committed.paused) {
@@ -1068,7 +1075,7 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
       await expect.poll(async () => (await controlOf()).paused).toBe(false);
     };
     await noStealRetry(doctor, "Pause admission", "Retry the uncertain change",
-      "Close", "Requested change committed");
+      "Requested change committed");
     // The API restore left the open panel stale; reopen it for the AR pass.
     await doctor.getByRole("button", { name: "Close", exact: true }).click();
     await owner.getByRole("button", { name: "Queue controls" }).click();
@@ -1123,7 +1130,7 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await owner.unroute("**/api/queue/pause");
     await expect.poll(async () => (await controlOf()).paused).toBe(false);
     await noStealRetry(doctorAr, "إيقاف القبول", "أعد محاولة التغيير غير المؤكد",
-      "إغلاق", "تم تنفيذ التغيير المطلوب");
+      "تم تنفيذ التغيير المطلوب");
     await doctorAr.getByRole("button", { name: "إغلاق", exact: true }).click();
     await owner.getByRole("button", { name: "English", exact: true }).click();
     await expect(owner.locator("html")).toHaveAttribute("lang", "en");

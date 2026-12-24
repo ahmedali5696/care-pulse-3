@@ -46,6 +46,7 @@ export function DoctorControlsPanel({ lane, entry, stale, onClose, onRefresh }: 
   // refreshed controls are ready, and only while focus still sits on body:
   // a user who has already moved elsewhere keeps their place.
   const displacedFocus = useRef(false);
+  const displacedElement = useRef<Element | null>(null);
   const retryArmed = useRef(false);
   const pendingFocus = useRef<{ kind: "conflict" | "retry"; at: number } | null>(null);
   const busy = pauseCommand.pending || issueCommand.pending || revokeCommand.pending;
@@ -82,7 +83,24 @@ export function DoctorControlsPanel({ lane, entry, stale, onClose, onRefresh }: 
 
   function captureDisplacement() {
     displacedFocus.current = !!panel.current?.contains(document.activeElement);
+    displacedElement.current = displacedFocus.current ? document.activeElement : null;
   }
+
+  // A user who deliberately moves focus while a command is pending or
+  // unresolved has taken their place back: restoration for that command
+  // is cancelled permanently, even if focus later falls back to body.
+  // Focus landing on the command's own control (the Retry button on the
+  // unknown-outcome Tab path) is not such a move.
+  useEffect(() => {
+    function cancelRestorationOnUserMove(event: FocusEvent) {
+      if (!displacedFocus.current || event.target === displacedElement.current) return;
+      displacedFocus.current = false;
+      displacedElement.current = null;
+      pendingFocus.current = null;
+    }
+    document.addEventListener("focusin", cancelRestorationOnUserMove);
+    return () => document.removeEventListener("focusin", cancelRestorationOnUserMove);
+  }, []);
 
   const loadDiscovery = useCallback(async (scope: AbortSignal, pageOffset: number) => {
     if (!entry) return;
