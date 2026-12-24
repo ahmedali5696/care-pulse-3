@@ -1569,6 +1569,80 @@ function Test-ApprovalRevocationVerified($RevokeReply, $DiscoveryReply, [string]
     return $true
 }
 
+# Validates one revocable-discovery reply as a complete snapshot of the
+# expected appointment/date/lane. Returns the listed ids, or $null when the
+# reply cannot prove completeness (non-200, context mismatch, missing or
+# duplicate ids, or a total beyond the returned page).
+function Get-DiscoverySnapshotIds($DiscoveryReply, $Expected) {
+    if ($null -eq $DiscoveryReply -or $DiscoveryReply.status -ne 200) { return $null }
+    $data = $DiscoveryReply.json.data
+    if ($null -eq $data -or $null -eq $data.items) { return $null }
+    if ([string]$data.appointment_id -ne [string]$Expected.AppointmentId -or
+        [string]$data.date -ne [string]$Expected.Date -or
+        [string]$data.lane -ne [string]$Expected.Lane) { return $null }
+    $ids = @()
+    foreach ($item in @($data.items)) {
+        if (-not $item -or -not $item.id -or $ids -contains [string]$item.id) { return $null }
+        $ids += [string]$item.id
+    }
+    if ($null -eq $data.total -or [int]$data.total -ne $ids.Count) { return $null }
+    return , $ids
+}
+
+# Attribution rule for a committed issue whose response was lost: the run
+# owns an approval only when post-issue discovery, diffed against the
+# baseline captured before issuing, shows exactly one new id for the same
+# appointment/date/lane and every baseline id is still listed. Zero new,
+# multiple new, a vanished baseline id, or an incomplete/mismatched
+# snapshot is ambiguous and must never revoke anything.
+function Resolve-IssuedApprovalAttribution($BaselineReply, $PostReply, $Expected) {
+    $baselineIds = Get-DiscoverySnapshotIds $BaselineReply $Expected
+    if ($null -eq $baselineIds) {
+        return [pscustomobject]@{ Attributed = $false; ApprovalId = $null; Reason = 'the pre-issue discovery baseline was not a complete matching snapshot' }
+    }
+    $postIds = Get-DiscoverySnapshotIds $PostReply $Expected
+    if ($null -eq $postIds) {
+        return [pscustomobject]@{ Attributed = $false; ApprovalId = $null; Reason = 'the post-issue discovery read was not a complete matching snapshot' }
+    }
+    foreach ($baselineId in $baselineIds) {
+        if ($postIds -notcontains $baselineId) {
+            return [pscustomobject]@{ Attributed = $false; ApprovalId = $null; Reason = 'a baseline approval vanished during the issue window' }
+        }
+    }
+    $newIds = @($postIds | Where-Object { $baselineIds -notcontains $_ })
+    if ($newIds.Count -ne 1) {
+        return [pscustomobject]@{ Attributed = $false; ApprovalId = $null; Reason = "expected exactly one new approval after the lost issue response, found $($newIds.Count)" }
+    }
+    return [pscustomobject]@{ Attributed = $true; ApprovalId = $newIds[0]; Reason = '' }
+}
+
+# Revokes the S2 approval and proves removal. A captured id is revoked
+# directly; a lost issue response is reconciled against the pre-issue
+# baseline and only a reliably attributed new id is revoked. Any ambiguity
+# or unverifiable removal throws, so the caller fails cleanup (NR-E12).
+function Invoke-S2ApprovalRevocation($Plan, [scriptblock]$GetDiscovery, [scriptblock]$RevokeApproval) {
+    $targetId = [string]$Plan.ApprovalId
+    if (-not $targetId) {
+        if (-not $Plan.IssueAmbiguous) { throw 'the issued approval identity was not captured' }
+        $attribution = Resolve-IssuedApprovalAttribution $Plan.BaselineReply (& $GetDiscovery) $Plan.Expected
+        if (-not $attribution.Attributed) {
+            throw "the lost issue response could not be attributed to this run: $($attribution.Reason)"
+        }
+        $targetId = $attribution.ApprovalId
+    }
+    $revoke = & $RevokeApproval $targetId
+    if ($null -eq $revoke -or $revoke.status -ne 200) {
+        $revokeStatus = if ($null -eq $revoke) { 'unavailable' } else { $revoke.status }
+        throw "the approval revoke was not accepted (status $revokeStatus)"
+    }
+    $discovery = & $GetDiscovery
+    if (-not (Test-ApprovalRevocationVerified $revoke $discovery $targetId)) {
+        $discoveryStatus = if ($null -eq $discovery) { 'unavailable' } else { $discovery.status }
+        throw "the approval revocation was not verified (revoke status $($revoke.status), discovery status $discoveryStatus)"
+    }
+    return $targetId
+}
+
 function Invoke-SpeechWalk($Step, $Context) {
     $session = Get-RoleSession $Context $Step.session
     $actions = New-Object System.Collections.ArrayList
@@ -1660,6 +1734,8 @@ function Invoke-SpeechWalk($Step, $Context) {
         # server (not a disabled control) decides the denial.
         $denialSpeech = ''; $denialObserved = ''; $denialAlert = ''
         $control = $null; $denialMode = $null; $denialApproval = $null; $denialApprovalQuery = $null; $denialHead = $null
+        $denialApprovalBaseline = $null; $denialApprovalExpected = $null
+        $denialApprovalAttempted = $false; $denialApprovalAmbiguous = $false
         $conflictLabel = $Step.labels.conflict.$locale
         $conflictCue = $Step.labels.conflictCue.$locale
         if (-not $conflictLabel -or -not $conflictCue) { $denialObserved = 'the conflict labels are missing from the profile' }
@@ -1696,25 +1772,48 @@ function Invoke-SpeechWalk($Step, $Context) {
                         $usableQuery = "appointment_id=$($denialHead.appointment_id)&date=$($lane.service_date)&lane=MAIN"
                         $usable = Send-SessionCommand $session @{ cmd = 'api'; method = 'GET'; path = "/api/queue/admission-confirmations/usable?$usableQuery" }
                         if ($usable.status -ne 200 -or -not $usable.json.data.id) {
-                            $issue = Send-SessionCommand $owner @{ cmd = 'api'; method = 'POST'; path = '/api/queue/admission-confirmations'; body = @{
-                                appointment_id = $denialHead.appointment_id
-                                patient_id = $denialHead.patient_id
-                                date = $lane.service_date
-                                lane = 'MAIN'
-                                expected_appointment_revision = $denialHead.appointment_revision
-                                expected_queue_day_revision = $lane.queue_day_revision
-                                expected_control_revision = $lane.control_revision
-                                expected_capacity_revision = $lane.capacity_policy_version
-                                expected_admission_revision = $lane.admission_policy_version
-                            } }
-                            if ($issue.status -ne 201) { throw "the usable-approval prerequisite could not be issued (status $($issue.status))" }
+                            # Capture the discovery baseline BEFORE issuing, so
+                            # a committed issue whose response is lost can be
+                            # reconciled by diffing post-issue discovery
+                            # against it. Without a complete baseline the
+                            # issue is not attempted at all.
+                            $denialApprovalExpected = [pscustomobject]@{
+                                AppointmentId = [string]$denialHead.appointment_id
+                                Date = [string]$lane.service_date; Lane = 'MAIN'
+                            }
+                            $denialApprovalQuery = "appointment_id=$($denialHead.appointment_id)&date=$($lane.service_date)&lane=MAIN&limit=100&offset=0"
+                            $denialApprovalBaseline = Send-SessionCommand $owner @{ cmd = 'api'; method = 'GET'; path = "/api/queue/admission-confirmations/revocable?$denialApprovalQuery" }
+                            if ($null -eq (Get-DiscoverySnapshotIds $denialApprovalBaseline $denialApprovalExpected)) {
+                                throw 'the pre-issue discovery baseline could not be captured'
+                            }
+                            $denialApprovalAttempted = $true
+                            try {
+                                $issue = Send-SessionCommand $owner @{ cmd = 'api'; method = 'POST'; path = '/api/queue/admission-confirmations'; body = @{
+                                    appointment_id = $denialHead.appointment_id
+                                    patient_id = $denialHead.patient_id
+                                    date = $lane.service_date
+                                    lane = 'MAIN'
+                                    expected_appointment_revision = $denialHead.appointment_revision
+                                    expected_queue_day_revision = $lane.queue_day_revision
+                                    expected_control_revision = $lane.control_revision
+                                    expected_capacity_revision = $lane.capacity_policy_version
+                                    expected_admission_revision = $lane.admission_policy_version
+                                } }
+                            } catch {
+                                # The issue may have committed; cleanup
+                                # reconciles it against the baseline.
+                                $denialApprovalAmbiguous = $true
+                                throw
+                            }
+                            if ($issue.status -ne 201) {
+                                # A 5xx may still have committed; a definitive
+                                # rejection created nothing to clean up.
+                                if ([int]$issue.status -ge 500) { $denialApprovalAmbiguous = $true }
+                                else { $denialApprovalAttempted = $false }
+                                throw "the usable-approval prerequisite could not be issued (status $($issue.status))"
+                            }
                             $denialApproval = $issue.json.data.id
-                            # Capture the exact discovery query now, while the
-                            # appointment/date/lane are known, so cleanup can
-                            # prove this approval is gone after revoking it.
-                            # A missing id still records the query, so cleanup
-                            # fails closed instead of skipping revocation.
-                            $denialApprovalQuery = "appointment_id=$($denialHead.appointment_id)&date=$($lane.service_date)&lane=MAIN&limit=10&offset=0"
+                            if (-not $denialApproval) { $denialApprovalAmbiguous = $true }
                             $usable = Send-SessionCommand $session @{ cmd = 'api'; method = 'GET'; path = "/api/queue/admission-confirmations/usable?$usableQuery" }
                             if ($usable.status -ne 200 -or -not $usable.json.data.id) { throw 'no usable approval after issue for the admission denial' }
                         }
@@ -1758,35 +1857,51 @@ function Invoke-SpeechWalk($Step, $Context) {
                     # must not skip pause/mode restoration, and vice versa.
                     # Approval first, verified by readback before pause/mode
                     # change the state the discovery query was captured under.
-                    if ($denialApproval -or $denialApprovalQuery) {
-                        $revokeStatus = $null; $discoveryStatus = $null
+                    if ($denialApprovalAttempted) {
+                        $revokeStatus = $null; $discoveryStatus = $null; $cleanupState = $null
                         try {
-                            if (-not $denialApproval -or -not $denialApprovalQuery) {
-                                throw 'the issued approval identity or discovery query was not captured'
+                            if (-not $denialApprovalQuery) {
+                                throw 'the approval discovery query was not captured'
                             }
                             $owner = Get-RoleSession $Context 'OWNER'
                             if ($owner.Process.HasExited) { throw 'the Owner session exited before approval revocation could be verified' }
-                            $now = Get-LaneData $owner
-                            $revoke = Send-SessionCommand $owner @{ cmd = 'api'; method = 'POST'; path = "/api/queue/admission-confirmations/$denialApproval/revoke"; body = @{
-                                expected_control_revision = [int]$now.control_revision; revoke_reason = 'Synthetic native review denial cleanup' } }
-                            $revokeStatus = $revoke.status
-                            if ($revokeStatus -ne 200) { throw "the approval revoke was not accepted (status $revokeStatus)" }
-                            $discovery = Send-SessionCommand $owner @{ cmd = 'api'; method = 'GET'; path = "/api/queue/admission-confirmations/revocable?$denialApprovalQuery" }
-                            $discoveryStatus = $discovery.status
-                            if (-not (Test-ApprovalRevocationVerified $revoke $discovery $denialApproval)) {
-                                throw "the approval revocation was not verified (revoke status $revokeStatus, discovery status $discoveryStatus)"
+                            $cleanupState = @{ RevokeStatus = $null; DiscoveryStatus = $null }
+                            $plan = [pscustomobject]@{
+                                ApprovalId = $denialApproval; IssueAmbiguous = $denialApprovalAmbiguous
+                                BaselineReply = $denialApprovalBaseline; Expected = $denialApprovalExpected
                             }
+                            $getDiscovery = {
+                                $reply = Send-SessionCommand $owner @{ cmd = 'api'; method = 'GET'; path = "/api/queue/admission-confirmations/revocable?$denialApprovalQuery" }
+                                $cleanupState.DiscoveryStatus = $reply.status
+                                return $reply
+                            }
+                            $revokeApproval = {
+                                param($targetId)
+                                $now = Get-LaneData $owner
+                                $reply = Send-SessionCommand $owner @{ cmd = 'api'; method = 'POST'; path = "/api/queue/admission-confirmations/$targetId/revoke"; body = @{
+                                    expected_control_revision = [int]$now.control_revision; revoke_reason = 'Synthetic native review denial cleanup' } }
+                                $cleanupState.RevokeStatus = $reply.status
+                                return $reply
+                            }
+                            [void](Invoke-S2ApprovalRevocation $plan $getDiscovery $revokeApproval)
+                            $revokeStatus = $cleanupState.RevokeStatus
+                            $discoveryStatus = $cleanupState.DiscoveryStatus
                             # Sticky across locales: a later verified revoke
                             # never clears an earlier locale's failure.
                             if ($Context.Cleanup.approval -ne 'failed') { $Context.Cleanup.approval = 'revoked' }
                         } catch {
+                            if ($cleanupState) {
+                                $revokeStatus = $cleanupState.RevokeStatus
+                                $discoveryStatus = $cleanupState.DiscoveryStatus
+                            }
                             $Context.Cleanup.approval = 'failed'
                             Add-Blocker $Context 'NR-E12' 'S2 denial approval revocation was not verified' @{
                                 locale = $locale; revokeStatus = $revokeStatus; discoveryStatus = $discoveryStatus
+                                error = $_.Exception.Message
                             } $Context.CurrentScenario
                             $revokeText = if ($null -eq $revokeStatus) { 'unavailable' } else { $revokeStatus }
                             $discoveryText = if ($null -eq $discoveryStatus) { 'unavailable' } else { $discoveryStatus }
-                            [void]$localeProblems.Add("denial approval revocation was not verified (revoke status $revokeText, discovery status $discoveryText)")
+                            [void]$localeProblems.Add("denial approval revocation was not verified (revoke status $revokeText, discovery status $discoveryText): $($_.Exception.Message)")
                         }
                     }
                     try {
@@ -2357,6 +2472,68 @@ function Invoke-SelfTest {
         & $check (-not (Test-ApprovalRevocationVerified $revokeOk ([pscustomobject]@{ status = 200; json = [pscustomobject]@{ data = [pscustomobject]@{ items = $null } } }) $approvalId)) 'a discovery readback without items was accepted as verified'
         & $check (-not (Test-ApprovalRevocationVerified $null $discoveryEmpty $approvalId)) 'a missing revoke reply was accepted as verified'
         & $check (-not (Test-ApprovalRevocationVerified $revokeOk $discoveryEmpty '')) 'revocation without a captured approval id was accepted as verified'
+
+        # Lost issue response: cleanup reconciles against the pre-issue
+        # baseline and revokes only the single reliably attributed new id.
+        $expectedContext = [pscustomobject]@{ AppointmentId = 'appointment-dummy'; Date = '2026-12-24'; Lane = 'MAIN' }
+        $newDiscoveryReply = {
+            param([string[]]$Ids)
+            [pscustomobject]@{ status = 200; json = [pscustomobject]@{ data = [pscustomobject]@{
+                appointment_id = 'appointment-dummy'; date = '2026-12-24'; lane = 'MAIN'
+                total = $Ids.Count; items = @($Ids | ForEach-Object { [pscustomobject]@{ id = $_ } })
+            } } }
+        }
+        $baselineReply = & $newDiscoveryReply @('approval-preexisting')
+        $runCleanupCase = {
+            param($DiscoveryReplies)
+            $state = @{ Index = 0; RevokedIds = @() }
+            $getDiscovery = {
+                $reply = $DiscoveryReplies[$state.Index]
+                $state.Index += 1
+                return $reply
+            }
+            $revokeApproval = {
+                param($targetId)
+                $state.RevokedIds += $targetId
+                return [pscustomobject]@{ status = 200 }
+            }
+            $plan = [pscustomobject]@{
+                ApprovalId = $null; IssueAmbiguous = $true
+                BaselineReply = $baselineReply; Expected = $expectedContext
+            }
+            $threw = $false; $target = $null
+            try { $target = Invoke-S2ApprovalRevocation $plan $getDiscovery $revokeApproval } catch { $threw = $true }
+            return [pscustomobject]@{ Threw = $threw; Target = $target; RevokedIds = $state.RevokedIds }
+        }
+        $committed = & $runCleanupCase @(
+            (& $newDiscoveryReply @('approval-preexisting', 'approval-issued')),
+            (& $newDiscoveryReply @('approval-preexisting')))
+        & $check (-not $committed.Threw -and $committed.Target -eq 'approval-issued') 'committed issue with lost response was not reconciled and revoked'
+        & $check (@($committed.RevokedIds).Count -eq 1 -and $committed.RevokedIds[0] -eq 'approval-issued') 'lost-response cleanup revoked an approval other than the attributed new id'
+        $baselineReply = & $newDiscoveryReply @()
+        $committedEmptyBaseline = & $runCleanupCase @(
+            (& $newDiscoveryReply @('approval-issued')),
+            (& $newDiscoveryReply @()))
+        & $check (-not $committedEmptyBaseline.Threw -and $committedEmptyBaseline.Target -eq 'approval-issued') 'committed issue with empty baseline was not reconciled and revoked'
+        $baselineReply = & $newDiscoveryReply @('approval-preexisting')
+        $ambiguousCases = @(
+            @{ Replies = @(& $newDiscoveryReply @('approval-preexisting')); Why = 'zero new approvals after a lost response was accepted' }
+            @{ Replies = @(& $newDiscoveryReply @('approval-preexisting', 'approval-new-1', 'approval-new-2')); Why = 'multiple new approvals after a lost response was accepted' }
+            @{ Replies = @(& $newDiscoveryReply @('approval-issued')); Why = 'a vanished baseline approval was accepted as attribution' }
+            @{ Replies = @([pscustomobject]@{ status = 500; json = $null }); Why = 'a failed post-issue discovery read was accepted as attribution' }
+        )
+        foreach ($ambiguousCase in $ambiguousCases) {
+            $ambiguous = & $runCleanupCase $ambiguousCase.Replies
+            & $check ($ambiguous.Threw -and @($ambiguous.RevokedIds).Count -eq 0) $ambiguousCase.Why
+        }
+        $mismatchedReply = & $newDiscoveryReply @('approval-preexisting', 'approval-issued')
+        $mismatchedReply.json.data.appointment_id = 'appointment-other'
+        $mismatched = & $runCleanupCase @($mismatchedReply)
+        & $check ($mismatched.Threw -and @($mismatched.RevokedIds).Count -eq 0) 'a mismatched discovery context was accepted as attribution'
+        $incompleteReply = & $newDiscoveryReply @('approval-preexisting', 'approval-issued')
+        $incompleteReply.json.data.total = 101
+        $incomplete = & $runCleanupCase @($incompleteReply)
+        & $check ($incomplete.Threw -and @($incomplete.RevokedIds).Count -eq 0) 'an incomplete discovery page was accepted as attribution'
 
         $verdict = [pscustomobject]@{
             PrivacyFailure = $null
