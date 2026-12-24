@@ -1590,41 +1590,37 @@ function Get-DiscoverySnapshotIds($DiscoveryReply, $Expected) {
 }
 
 # Attribution rule for a committed issue whose response was lost: the run
-# owns an approval only when post-issue discovery, diffed against the
-# baseline captured before issuing, shows exactly one new id for the same
-# appointment/date/lane and every baseline id is still listed. Zero new,
-# multiple new, a vanished baseline id, or an incomplete/mismatched
-# snapshot is ambiguous and must never revoke anything.
-function Resolve-IssuedApprovalAttribution($BaselineReply, $PostReply, $Expected) {
-    $baselineIds = Get-DiscoverySnapshotIds $BaselineReply $Expected
-    if ($null -eq $baselineIds) {
-        return [pscustomobject]@{ Attributed = $false; ApprovalId = $null; Reason = 'the pre-issue discovery baseline was not a complete matching snapshot' }
+# owns an approval only when idempotency/receipt evidence ties that exact
+# approval id to the original issuance request (Plan.ReceiptApprovalId,
+# recovered by replaying the original Idempotency-Key). Discovery can
+# never attribute ownership by itself: a single new id for the same
+# appointment/date/lane may belong to a concurrent session, so without
+# receipt evidence cleanup must revoke nothing and fail closed. With
+# receipt evidence, the id must still be listed in a complete matching
+# discovery snapshot before it is revoked.
+function Resolve-IssuedApprovalAttribution($ReceiptApprovalId, $PostReply, $Expected) {
+    if (-not $ReceiptApprovalId) {
+        return [pscustomobject]@{ Attributed = $false; ApprovalId = $null; Reason = 'no idempotency/receipt evidence ties an approval id to the original issue request, and discovery alone cannot attribute ownership' }
     }
     $postIds = Get-DiscoverySnapshotIds $PostReply $Expected
     if ($null -eq $postIds) {
         return [pscustomobject]@{ Attributed = $false; ApprovalId = $null; Reason = 'the post-issue discovery read was not a complete matching snapshot' }
     }
-    foreach ($baselineId in $baselineIds) {
-        if ($postIds -notcontains $baselineId) {
-            return [pscustomobject]@{ Attributed = $false; ApprovalId = $null; Reason = 'a baseline approval vanished during the issue window' }
-        }
+    if ($postIds -notcontains [string]$ReceiptApprovalId) {
+        return [pscustomobject]@{ Attributed = $false; ApprovalId = $null; Reason = 'the receipt-recovered approval id is not listed in discovery' }
     }
-    $newIds = @($postIds | Where-Object { $baselineIds -notcontains $_ })
-    if ($newIds.Count -ne 1) {
-        return [pscustomobject]@{ Attributed = $false; ApprovalId = $null; Reason = "expected exactly one new approval after the lost issue response, found $($newIds.Count)" }
-    }
-    return [pscustomobject]@{ Attributed = $true; ApprovalId = $newIds[0]; Reason = '' }
+    return [pscustomobject]@{ Attributed = $true; ApprovalId = [string]$ReceiptApprovalId; Reason = '' }
 }
 
 # Revokes the S2 approval and proves removal. A captured id is revoked
-# directly; a lost issue response is reconciled against the pre-issue
-# baseline and only a reliably attributed new id is revoked. Any ambiguity
-# or unverifiable removal throws, so the caller fails cleanup (NR-E12).
+# directly; a lost issue response is revoked only when receipt evidence
+# attributes an exact id to the original request. Anything else throws
+# without revoking, so the caller fails cleanup (NR-E12, no PASS).
 function Invoke-S2ApprovalRevocation($Plan, [scriptblock]$GetDiscovery, [scriptblock]$RevokeApproval) {
     $targetId = [string]$Plan.ApprovalId
     if (-not $targetId) {
         if (-not $Plan.IssueAmbiguous) { throw 'the issued approval identity was not captured' }
-        $attribution = Resolve-IssuedApprovalAttribution $Plan.BaselineReply (& $GetDiscovery) $Plan.Expected
+        $attribution = Resolve-IssuedApprovalAttribution $Plan.ReceiptApprovalId (& $GetDiscovery) $Plan.Expected
         if (-not $attribution.Attributed) {
             throw "the lost issue response could not be attributed to this run: $($attribution.Reason)"
         }
@@ -1734,7 +1730,7 @@ function Invoke-SpeechWalk($Step, $Context) {
         # server (not a disabled control) decides the denial.
         $denialSpeech = ''; $denialObserved = ''; $denialAlert = ''
         $control = $null; $denialMode = $null; $denialApproval = $null; $denialApprovalQuery = $null; $denialHead = $null
-        $denialApprovalBaseline = $null; $denialApprovalExpected = $null
+        $denialApprovalExpected = $null
         $denialApprovalAttempted = $false; $denialApprovalAmbiguous = $false
         $conflictLabel = $Step.labels.conflict.$locale
         $conflictCue = $Step.labels.conflictCue.$locale
@@ -1772,20 +1768,15 @@ function Invoke-SpeechWalk($Step, $Context) {
                         $usableQuery = "appointment_id=$($denialHead.appointment_id)&date=$($lane.service_date)&lane=MAIN"
                         $usable = Send-SessionCommand $session @{ cmd = 'api'; method = 'GET'; path = "/api/queue/admission-confirmations/usable?$usableQuery" }
                         if ($usable.status -ne 200 -or -not $usable.json.data.id) {
-                            # Capture the discovery baseline BEFORE issuing, so
-                            # a committed issue whose response is lost can be
-                            # reconciled by diffing post-issue discovery
-                            # against it. Without a complete baseline the
-                            # issue is not attempted at all.
+                            # Capture the discovery context before issuing.
+                            # It validates snapshots only; it can never
+                            # attribute a lost-response approval (a single
+                            # new id may be a concurrent session's).
                             $denialApprovalExpected = [pscustomobject]@{
                                 AppointmentId = [string]$denialHead.appointment_id
                                 Date = [string]$lane.service_date; Lane = 'MAIN'
                             }
                             $denialApprovalQuery = "appointment_id=$($denialHead.appointment_id)&date=$($lane.service_date)&lane=MAIN&limit=100&offset=0"
-                            $denialApprovalBaseline = Send-SessionCommand $owner @{ cmd = 'api'; method = 'GET'; path = "/api/queue/admission-confirmations/revocable?$denialApprovalQuery" }
-                            if ($null -eq (Get-DiscoverySnapshotIds $denialApprovalBaseline $denialApprovalExpected)) {
-                                throw 'the pre-issue discovery baseline could not be captured'
-                            }
                             $denialApprovalAttempted = $true
                             try {
                                 $issue = Send-SessionCommand $owner @{ cmd = 'api'; method = 'POST'; path = '/api/queue/admission-confirmations'; body = @{
@@ -1800,8 +1791,10 @@ function Invoke-SpeechWalk($Step, $Context) {
                                     expected_admission_revision = $lane.admission_policy_version
                                 } }
                             } catch {
-                                # The issue may have committed; cleanup
-                                # reconciles it against the baseline.
+                                # The issue may have committed. Cleanup
+                                # may revoke only with receipt evidence
+                                # tying an id to this request; without
+                                # it, cleanup revokes nothing (NR-E12).
                                 $denialApprovalAmbiguous = $true
                                 throw
                             }
@@ -1866,9 +1859,17 @@ function Invoke-SpeechWalk($Step, $Context) {
                             $owner = Get-RoleSession $Context 'OWNER'
                             if ($owner.Process.HasExited) { throw 'the Owner session exited before approval revocation could be verified' }
                             $cleanupState = @{ RevokeStatus = $null; DiscoveryStatus = $null }
+                            # ReceiptApprovalId stays null here: the
+                            # session driver mints a fresh random
+                            # Idempotency-Key per mutation and neither
+                            # accepts nor exposes it, so this runner
+                            # cannot replay the original issuance key
+                            # to recover the id. A lost response
+                            # therefore fails closed (revoke nothing,
+                            # NR-E12) until the driver exposes the key.
                             $plan = [pscustomobject]@{
                                 ApprovalId = $denialApproval; IssueAmbiguous = $denialApprovalAmbiguous
-                                BaselineReply = $denialApprovalBaseline; Expected = $denialApprovalExpected
+                                ReceiptApprovalId = $null; Expected = $denialApprovalExpected
                             }
                             $getDiscovery = {
                                 $reply = Send-SessionCommand $owner @{ cmd = 'api'; method = 'GET'; path = "/api/queue/admission-confirmations/revocable?$denialApprovalQuery" }
@@ -2473,8 +2474,10 @@ function Invoke-SelfTest {
         & $check (-not (Test-ApprovalRevocationVerified $null $discoveryEmpty $approvalId)) 'a missing revoke reply was accepted as verified'
         & $check (-not (Test-ApprovalRevocationVerified $revokeOk $discoveryEmpty '')) 'revocation without a captured approval id was accepted as verified'
 
-        # Lost issue response: cleanup reconciles against the pre-issue
-        # baseline and revokes only the single reliably attributed new id.
+        # Lost issue response: discovery alone never attributes ownership.
+        # Only receipt evidence tying an exact id to the original issuance
+        # request may revoke; a single new id (even matching appointment,
+        # date and lane) may be a concurrent session's approval.
         $expectedContext = [pscustomobject]@{ AppointmentId = 'appointment-dummy'; Date = '2026-12-24'; Lane = 'MAIN' }
         $newDiscoveryReply = {
             param([string[]]$Ids)
@@ -2483,9 +2486,8 @@ function Invoke-SelfTest {
                 total = $Ids.Count; items = @($Ids | ForEach-Object { [pscustomobject]@{ id = $_ } })
             } } }
         }
-        $baselineReply = & $newDiscoveryReply @('approval-preexisting')
         $runCleanupCase = {
-            param($DiscoveryReplies)
+            param($DiscoveryReplies, $ReceiptApprovalId)
             $state = @{ Index = 0; RevokedIds = @() }
             $getDiscovery = {
                 $reply = $DiscoveryReplies[$state.Index]
@@ -2499,41 +2501,55 @@ function Invoke-SelfTest {
             }
             $plan = [pscustomobject]@{
                 ApprovalId = $null; IssueAmbiguous = $true
-                BaselineReply = $baselineReply; Expected = $expectedContext
+                ReceiptApprovalId = $ReceiptApprovalId; Expected = $expectedContext
             }
-            $threw = $false; $target = $null
-            try { $target = Invoke-S2ApprovalRevocation $plan $getDiscovery $revokeApproval } catch { $threw = $true }
-            return [pscustomobject]@{ Threw = $threw; Target = $target; RevokedIds = $state.RevokedIds }
+            $threw = $false; $target = $null; $errorText = ''
+            try { $target = Invoke-S2ApprovalRevocation $plan $getDiscovery $revokeApproval } catch { $threw = $true; $errorText = $_.Exception.Message }
+            return [pscustomobject]@{ Threw = $threw; Target = $target; RevokedIds = $state.RevokedIds; Error = $errorText }
         }
-        $committed = & $runCleanupCase @(
-            (& $newDiscoveryReply @('approval-preexisting', 'approval-issued')),
-            (& $newDiscoveryReply @('approval-preexisting')))
-        & $check (-not $committed.Threw -and $committed.Target -eq 'approval-issued') 'committed issue with lost response was not reconciled and revoked'
-        & $check (@($committed.RevokedIds).Count -eq 1 -and $committed.RevokedIds[0] -eq 'approval-issued') 'lost-response cleanup revoked an approval other than the attributed new id'
-        $baselineReply = & $newDiscoveryReply @()
-        $committedEmptyBaseline = & $runCleanupCase @(
-            (& $newDiscoveryReply @('approval-issued')),
-            (& $newDiscoveryReply @()))
-        & $check (-not $committedEmptyBaseline.Threw -and $committedEmptyBaseline.Target -eq 'approval-issued') 'committed issue with empty baseline was not reconciled and revoked'
-        $baselineReply = & $newDiscoveryReply @('approval-preexisting')
-        $ambiguousCases = @(
-            @{ Replies = @(& $newDiscoveryReply @('approval-preexisting')); Why = 'zero new approvals after a lost response was accepted' }
-            @{ Replies = @(& $newDiscoveryReply @('approval-preexisting', 'approval-new-1', 'approval-new-2')); Why = 'multiple new approvals after a lost response was accepted' }
-            @{ Replies = @(& $newDiscoveryReply @('approval-issued')); Why = 'a vanished baseline approval was accepted as attribution' }
-            @{ Replies = @([pscustomobject]@{ status = 500; json = $null }); Why = 'a failed post-issue discovery read was accepted as attribution' }
+        # Concurrent session created the only new approval after the
+        # original request failed: zero revocations, NR-E12, no PASS.
+        $concurrent = & $runCleanupCase @(
+            (& $newDiscoveryReply @('approval-preexisting', 'approval-concurrent'))) $null
+        & $check ($concurrent.Threw -and @($concurrent.RevokedIds).Count -eq 0) 'a concurrent session approval was revoked on discovery evidence alone'
+        $concurrentVerdict = [pscustomobject]@{
+            PrivacyFailure = $null; FullGate = $true
+            Results = @([pscustomobject]@{ scenario = 'S2'; disposition = 'PASS' })
+            Blockers = @([pscustomobject]@{ code = 'NR-E12' })
+            Cleanup = [ordered]@{ browsers = 'stopped'; nvda = 'preexisting-preserved'; settings = 'unchanged'; productSettings = 'restored'; approval = 'failed' }
+        }
+        & $check ((Get-OverallDisposition $concurrentVerdict) -eq 'FAIL') 'concurrent-session lost response with NR-E12 did not prevent PASS'
+        # No receipt evidence: every discovery shape fails closed.
+        $unattributedCases = @(
+            @{ Replies = @(& $newDiscoveryReply @('approval-preexisting')); Why = 'zero new approvals after a lost response was accepted without receipt evidence' }
+            @{ Replies = @(& $newDiscoveryReply @('approval-issued')); Why = 'a single new approval was attributed without receipt evidence' }
+            @{ Replies = @(& $newDiscoveryReply @('approval-preexisting', 'approval-new-1', 'approval-new-2')); Why = 'multiple new approvals after a lost response was accepted without receipt evidence' }
+            @{ Replies = @([pscustomobject]@{ status = 500; json = $null }); Why = 'a failed post-issue discovery read was accepted without receipt evidence' }
         )
-        foreach ($ambiguousCase in $ambiguousCases) {
-            $ambiguous = & $runCleanupCase $ambiguousCase.Replies
-            & $check ($ambiguous.Threw -and @($ambiguous.RevokedIds).Count -eq 0) $ambiguousCase.Why
+        foreach ($unattributedCase in $unattributedCases) {
+            $unattributed = & $runCleanupCase $unattributedCase.Replies $null
+            & $check ($unattributed.Threw -and @($unattributed.RevokedIds).Count -eq 0) $unattributedCase.Why
         }
-        $mismatchedReply = & $newDiscoveryReply @('approval-preexisting', 'approval-issued')
+        # Matching receipt available: recover and revoke exactly the
+        # original approval, even beside a concurrent session approval,
+        # verified by readback absence.
+        $recovered = & $runCleanupCase @(
+            (& $newDiscoveryReply @('approval-preexisting', 'approval-concurrent', 'approval-issued')),
+            (& $newDiscoveryReply @('approval-preexisting', 'approval-concurrent'))) 'approval-issued'
+        & $check (-not $recovered.Threw -and $recovered.Target -eq 'approval-issued') 'receipt-recovered original approval was not revoked and verified'
+        & $check (@($recovered.RevokedIds).Count -eq 1 -and $recovered.RevokedIds[0] -eq 'approval-issued') 'receipt recovery revoked an approval other than the original id'
+        # Receipt evidence is still validated against discovery context:
+        # mismatched, incomplete, or unlisted ids revoke nothing.
+        $mismatchedReply = & $newDiscoveryReply @('approval-issued')
         $mismatchedReply.json.data.appointment_id = 'appointment-other'
-        $mismatched = & $runCleanupCase @($mismatchedReply)
-        & $check ($mismatched.Threw -and @($mismatched.RevokedIds).Count -eq 0) 'a mismatched discovery context was accepted as attribution'
-        $incompleteReply = & $newDiscoveryReply @('approval-preexisting', 'approval-issued')
+        $mismatched = & $runCleanupCase @($mismatchedReply) 'approval-issued'
+        & $check ($mismatched.Threw -and @($mismatched.RevokedIds).Count -eq 0) 'a mismatched discovery context was accepted with receipt evidence'
+        $incompleteReply = & $newDiscoveryReply @('approval-issued')
         $incompleteReply.json.data.total = 101
-        $incomplete = & $runCleanupCase @($incompleteReply)
-        & $check ($incomplete.Threw -and @($incomplete.RevokedIds).Count -eq 0) 'an incomplete discovery page was accepted as attribution'
+        $incomplete = & $runCleanupCase @($incompleteReply) 'approval-issued'
+        & $check ($incomplete.Threw -and @($incomplete.RevokedIds).Count -eq 0) 'an incomplete discovery page was accepted with receipt evidence'
+        $unlisted = & $runCleanupCase @(& $newDiscoveryReply @('approval-concurrent')) 'approval-issued'
+        & $check ($unlisted.Threw -and @($unlisted.RevokedIds).Count -eq 0) 'a receipt id absent from discovery was revoked'
 
         $verdict = [pscustomobject]@{
             PrivacyFailure = $null
