@@ -356,6 +356,42 @@ jobs:
             # version assertions after this block still fail the step if
             # the daemon does not come up on the pinned versions.
             sudo systemctl stop docker.service docker.socket containerd.service || true
+            # The temporary policy must not outlive this install: remove it
+            # on success and failure alike, and restore any pre-existing
+            # policy byte- and mode-identically before services start. The
+            # EXIT trap preserves the original failure exit code; a cleanup
+            # failure is reported and only fails an otherwise successful
+            # install, never masking the apt result.
+            policy_backup=''
+            policy_mode=''
+            restore_policy() {
+              if [ -n "$policy_backup" ]; then
+                if ! sudo install -m "$policy_mode" "$policy_backup" /usr/sbin/policy-rc.d; then
+                  echo "Failed to restore pre-existing /usr/sbin/policy-rc.d from $policy_backup" >&2
+                  return 1
+                fi
+                rm -f "$policy_backup"
+              elif ! sudo rm -f /usr/sbin/policy-rc.d; then
+                echo 'Failed to remove temporary /usr/sbin/policy-rc.d' >&2
+                return 1
+              fi
+            }
+            cleanup_policy_on_exit() {
+              local status=$?
+              trap - EXIT INT TERM
+              if ! restore_policy && [ "$status" -eq 0 ]; then
+                status=1
+              fi
+              exit "$status"
+            }
+            if [ -e /usr/sbin/policy-rc.d ] || [ -L /usr/sbin/policy-rc.d ]; then
+              policy_mode="$(stat -c %a /usr/sbin/policy-rc.d)"
+              policy_backup="$(mktemp)"
+              sudo cp /usr/sbin/policy-rc.d "$policy_backup"
+            fi
+            trap cleanup_policy_on_exit EXIT
+            trap 'exit 130' INT
+            trap 'exit 143' TERM
             printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d > /dev/null
             sudo chmod +x /usr/sbin/policy-rc.d
             sudo apt-get install -y --allow-downgrades \
@@ -364,7 +400,8 @@ jobs:
               containerd.io=2.4.2-3~ubuntu.24.04~noble \
               docker-compose-plugin=5.6.1-1~ubuntu.24.04~noble \
               docker-buildx-plugin=0.38.1-1~ubuntu.24.04~noble
-            sudo rm -f /usr/sbin/policy-rc.d
+            trap - EXIT INT TERM
+            restore_policy
             sudo systemctl start containerd.service
             sudo systemctl start docker.service
             for attempt in $(seq 1 30); do
