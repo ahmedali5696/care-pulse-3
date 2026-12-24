@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { expect, test, type Page, type Request as PlaywrightRequest, type Response as PlaywrightResponse } from "@playwright/test";
+import { expect, test, type Page, type Request as PlaywrightRequest, type Response as PlaywrightResponse, type Route } from "@playwright/test";
 import type { ReadPatient } from "../../apps/web/components/patients/patient-model";
 import { holdMutationDispatch, persistedHistoryReturn } from "./session-continuity";
 import { captureNativeMatrix } from "./native-evidence";
@@ -675,33 +675,47 @@ async function registryPaginationProof(page: Page) {
       await previous.focus();
       await page.keyboard.press("Tab");
       await expect(next).toBeFocused();
+      expect(firstResponses).toHaveLength(1);
+      const firstCursor = ((await firstResponses[0].json()).data as { next_cursor: string | null }).next_cursor;
+      expect(firstCursor).toBeTruthy();
       let release!: () => void;
       const loadingGate = new Promise<void>(resolve => { release = resolve; });
-      await page.route(url => pageRead(url) && url.searchParams.has("cursor"), async route => {
+      const cursorRead = (url: URL) => pageRead(url) && url.searchParams.has("cursor");
+      const cursorRoute = async (route: Route) => {
         handlerCount++;
         gateEnteredBeforeRelease = !gateReleased;
         handledRequest = route.request();
         requestedCursor = new URL(route.request().url()).searchParams.get("cursor");
         await loadingGate;
         await route.continue();
-      }, { times: 1 });
+      };
+      // Gate every cursor request, not just the first: a duplicate or replacement
+      // request must be counted here instead of rendering page two uncaptured.
+      await page.route(cursorRead, cursorRoute);
       routeRegistered = true;
       try {
         await page.keyboard.press("Enter");
         await expect(status).toHaveText(labels.loading);
         await expect(next).toBeFocused();
         await expect(next).toBeDisabled();
+        // Loading renders before the fetch is dispatched; only handler entry
+        // proves the cursor request is captured, so release after observing it.
+        await expect.poll(() => handlerCount, { message: `US2_PAGINATION ${locale} cursor-handler-entered` }).toBe(1);
+        expect(requestedCursor).toBe(firstCursor);
       } finally { gateReleased = true; release(); }
       await expect(rows).toHaveCount(1);
       await expect(status).toContainText(pageCount(1));
       await expect(next).toBeFocused();
       await expect(next).toBeDisabled();
+      expect(handlerCount).toBe(1);
+      expect(cursorRequests).toHaveLength(1);
+      expect(requestedCursor).toBe(firstCursor);
+      await page.unroute(cursorRead, cursorRoute);
       expect(first).not.toContain(await rows.getByRole("link").getAttribute("href"));
       await page.keyboard.press("Tab");
       await expect(rows.getByRole("link")).toBeFocused();
       selectedHref = await rows.getByRole("link").getAttribute("href");
       expect(selectedHref).toBeTruthy();
-      expect(requestedCursor).toBeTruthy();
     } finally {
       page.off("request", observeRequest);
       page.off("response", observeResponse);
