@@ -63,7 +63,7 @@ function New-RunContext {
         KeepBrowsers = $false
         RunId = $null
         OwnedProcessIds = @()
-        Cleanup = [ordered]@{ browsers = 'unknown'; nvda = 'unknown'; speechPoller = 'unknown'; runtime = 'unknown'; settings = 'unknown'; productSettings = 'unknown'; capacity = 'unknown'; zoom = 'unknown'; staging = 'unknown' }
+        Cleanup = [ordered]@{ browsers = 'unknown'; nvda = 'unknown'; speechPoller = 'unknown'; runtime = 'unknown'; settings = 'unknown'; productSettings = 'unknown'; approval = 'not-provisioned'; capacity = 'unknown'; zoom = 'unknown'; staging = 'unknown' }
         PrivacyFailure = $null
         Credentials = $null
     }
@@ -295,10 +295,21 @@ function Wait-SessionReady($Session, [int]$Seconds = 30) {
     throw 'browser session did not become ready'
 }
 
-function Start-RoleSession([string]$Role, $Credential, [string]$RunId, $Context) {
+function Start-RoleSession([string]$Role, $Credentials, [string]$RunId, $Context) {
     # A suffixed role (for example OWNER-FRESH) is the same product role in an
     # independent process; the suffix only isolates its marker and work directory.
+    # The session receives both role credentials by environment only (never
+    # argv, command JSON or logs) so it can refuse either role's material
+    # before a reply serializes into staging; a missing peer fails closed.
     $baseRole = ($Role -split '-')[0]
+    if ($baseRole -notin @('OWNER', 'RECEPTIONIST')) { throw "unknown role session '$Role'" }
+    $peerRole = if ($baseRole -eq 'OWNER') { 'RECEPTIONIST' } else { 'OWNER' }
+    $ownCredential = $Credentials[$baseRole]
+    $peerCredential = $Credentials[$peerRole]
+    if (-not $ownCredential -or -not $ownCredential.Email -or -not $ownCredential.Password -or
+        -not $peerCredential -or -not $peerCredential.Email -or -not $peerCredential.Password) {
+        throw "both role credentials are required to start the $baseRole session"
+    }
     $work = Join-Path $Context.StagingRoot ("sessions\" + $Role.ToLower())
     $cmdDir = Join-Path $work 'cmd'
     $outDir = Join-Path $work 'out'
@@ -307,8 +318,10 @@ function Start-RoleSession([string]$Role, $Credential, [string]$RunId, $Context)
     $marker = "$RunId-$Role"
     $stdout = Join-Path $work 'session.out.log'
     $stderr = Join-Path $work 'session.err.log'
-    $env:CP_NR_EMAIL = $Credential.Email
-    $env:CP_NR_PASSWORD = $Credential.Password
+    $env:CP_NR_EMAIL = $ownCredential.Email
+    $env:CP_NR_PASSWORD = $ownCredential.Password
+    $env:CP_NR_PEER_EMAIL = $peerCredential.Email
+    $env:CP_NR_PEER_PASSWORD = $peerCredential.Password
     try {
         $process = Start-Process -FilePath $NodeExe -WorkingDirectory $RepoRoot -PassThru `
             -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr `
@@ -316,6 +329,8 @@ function Start-RoleSession([string]$Role, $Credential, [string]$RunId, $Context)
     } finally {
         Remove-Item Env:\CP_NR_EMAIL -ErrorAction SilentlyContinue
         Remove-Item Env:\CP_NR_PASSWORD -ErrorAction SilentlyContinue
+        Remove-Item Env:\CP_NR_PEER_EMAIL -ErrorAction SilentlyContinue
+        Remove-Item Env:\CP_NR_PEER_PASSWORD -ErrorAction SilentlyContinue
     }
     $session = [pscustomobject]@{
         Key = $Role; Role = $baseRole; WorkDir = $work; CmdDir = $cmdDir; OutDir = $outDir; ArchiveDir = $archiveDir
@@ -1275,7 +1290,7 @@ function Invoke-DiscoveryContract($Step, $Context) {
         Add-Cell $Context 'issue' $(if ($issueAnnouncement.Speech.Contains($Step.labels.approvalIssued.en)) { 'PASS' } else { 'PARTIAL' }) $(if ($issueAnnouncement.Speech.Contains($Step.labels.approvalIssued.en)) { '' } else { 'issue did not announce the expected outcome' }) @($issueAnnouncement.Artifact) @{ discoveredId = $issuedId; announcement = $issueAnnouncement.Speech } | Out-Null
         $phase = 'fresh-sign-in'
         [void](Stop-RoleSession $owner)
-        $fresh = Start-RoleSession 'OWNER-FRESH' $Credentials['OWNER'] $Context.RunId $Context
+        $fresh = Start-RoleSession 'OWNER-FRESH' $Credentials $Context.RunId $Context
         $Context.Sessions['OWNER'] = $fresh
         $owner = $fresh
         $script:ActiveSession = $owner
@@ -1538,6 +1553,22 @@ function Invoke-LostResponseWitness($Context, $Session, [string]$Name, [string]$
     }
 }
 
+# A provisioned approval counts as revoked only when the revoke was accepted
+# and an Owner revocable-discovery readback no longer lists the issued id
+# (the D1 readback precedent). Anything else -- a rejected revoke, a failed
+# or missing readback, the id still listed, no captured id -- is unverified.
+function Test-ApprovalRevocationVerified($RevokeReply, $DiscoveryReply, [string]$ApprovalId) {
+    if (-not $ApprovalId) { return $false }
+    if ($null -eq $RevokeReply -or $RevokeReply.status -ne 200) { return $false }
+    if ($null -eq $DiscoveryReply -or $DiscoveryReply.status -ne 200) { return $false }
+    if ($null -eq $DiscoveryReply.json -or $null -eq $DiscoveryReply.json.data -or
+        $null -eq $DiscoveryReply.json.data.items) { return $false }
+    foreach ($item in @($DiscoveryReply.json.data.items)) {
+        if ($item -and $item.id -eq $ApprovalId) { return $false }
+    }
+    return $true
+}
+
 function Invoke-SpeechWalk($Step, $Context) {
     $session = Get-RoleSession $Context $Step.session
     $actions = New-Object System.Collections.ArrayList
@@ -1628,7 +1659,7 @@ function Invoke-SpeechWalk($Step, $Context) {
         # role performs a command it is offered, then submits a stale panel so the
         # server (not a disabled control) decides the denial.
         $denialSpeech = ''; $denialObserved = ''; $denialAlert = ''
-        $control = $null; $denialMode = $null; $denialApproval = $null; $denialHead = $null
+        $control = $null; $denialMode = $null; $denialApproval = $null; $denialApprovalQuery = $null; $denialHead = $null
         $conflictLabel = $Step.labels.conflict.$locale
         $conflictCue = $Step.labels.conflictCue.$locale
         if (-not $conflictLabel -or -not $conflictCue) { $denialObserved = 'the conflict labels are missing from the profile' }
@@ -1678,6 +1709,12 @@ function Invoke-SpeechWalk($Step, $Context) {
                             } }
                             if ($issue.status -ne 201) { throw "the usable-approval prerequisite could not be issued (status $($issue.status))" }
                             $denialApproval = $issue.json.data.id
+                            # Capture the exact discovery query now, while the
+                            # appointment/date/lane are known, so cleanup can
+                            # prove this approval is gone after revoking it.
+                            # A missing id still records the query, so cleanup
+                            # fails closed instead of skipping revocation.
+                            $denialApprovalQuery = "appointment_id=$($denialHead.appointment_id)&date=$($lane.service_date)&lane=MAIN&limit=10&offset=0"
                             $usable = Send-SessionCommand $session @{ cmd = 'api'; method = 'GET'; path = "/api/queue/admission-confirmations/usable?$usableQuery" }
                             if ($usable.status -ne 200 -or -not $usable.json.data.id) { throw 'no usable approval after issue for the admission denial' }
                         }
@@ -1717,20 +1754,56 @@ function Invoke-SpeechWalk($Step, $Context) {
                 $denialObserved = $_.Exception.Message
             } finally {
                 if ($control) {
+                    # Each restore is independent: a failed approval revocation
+                    # must not skip pause/mode restoration, and vice versa.
+                    # Approval first, verified by readback before pause/mode
+                    # change the state the discovery query was captured under.
+                    if ($denialApproval -or $denialApprovalQuery) {
+                        $revokeStatus = $null; $discoveryStatus = $null
+                        try {
+                            if (-not $denialApproval -or -not $denialApprovalQuery) {
+                                throw 'the issued approval identity or discovery query was not captured'
+                            }
+                            $owner = Get-RoleSession $Context 'OWNER'
+                            if ($owner.Process.HasExited) { throw 'the Owner session exited before approval revocation could be verified' }
+                            $now = Get-LaneData $owner
+                            $revoke = Send-SessionCommand $owner @{ cmd = 'api'; method = 'POST'; path = "/api/queue/admission-confirmations/$denialApproval/revoke"; body = @{
+                                expected_control_revision = [int]$now.control_revision; revoke_reason = 'Synthetic native review denial cleanup' } }
+                            $revokeStatus = $revoke.status
+                            if ($revokeStatus -ne 200) { throw "the approval revoke was not accepted (status $revokeStatus)" }
+                            $discovery = Send-SessionCommand $owner @{ cmd = 'api'; method = 'GET'; path = "/api/queue/admission-confirmations/revocable?$denialApprovalQuery" }
+                            $discoveryStatus = $discovery.status
+                            if (-not (Test-ApprovalRevocationVerified $revoke $discovery $denialApproval)) {
+                                throw "the approval revocation was not verified (revoke status $revokeStatus, discovery status $discoveryStatus)"
+                            }
+                            # Sticky across locales: a later verified revoke
+                            # never clears an earlier locale's failure.
+                            if ($Context.Cleanup.approval -ne 'failed') { $Context.Cleanup.approval = 'revoked' }
+                        } catch {
+                            $Context.Cleanup.approval = 'failed'
+                            Add-Blocker $Context 'NR-E12' 'S2 denial approval revocation was not verified' @{
+                                locale = $locale; revokeStatus = $revokeStatus; discoveryStatus = $discoveryStatus
+                            } $Context.CurrentScenario
+                            $revokeText = if ($null -eq $revokeStatus) { 'unavailable' } else { $revokeStatus }
+                            $discoveryText = if ($null -eq $discoveryStatus) { 'unavailable' } else { $discoveryStatus }
+                            [void]$localeProblems.Add("denial approval revocation was not verified (revoke status $revokeText, discovery status $discoveryText)")
+                        }
+                    }
                     try {
                         $owner = Get-RoleSession $Context 'OWNER'
-                        if ($denialApproval) {
-                            $now = Get-LaneData $owner
-                            [void](Send-SessionCommand $owner @{ cmd = 'api'; method = 'POST'; path = "/api/queue/admission-confirmations/$denialApproval/revoke"; body = @{
-                                expected_control_revision = [int]$now.control_revision; revoke_reason = 'Synthetic native review denial cleanup' } })
-                        }
                         $now = Get-LaneData $owner
                         if ([bool]$now.paused -ne [bool]$control.paused) {
-                            [void](Send-SessionCommand $owner @{ cmd = 'api'; method = 'POST'; path = '/api/queue/pause'; body = @{
-                                paused = [bool]$control.paused; expected_control_revision = [int]$now.control_revision } })
+                            $pauseRestore = Send-SessionCommand $owner @{ cmd = 'api'; method = 'POST'; path = '/api/queue/pause'; body = @{
+                                paused = [bool]$control.paused; expected_control_revision = [int]$now.control_revision } }
+                            if ($pauseRestore.status -ne 200) { throw "the pause restoration was not accepted (status $($pauseRestore.status))" }
                         }
-                        if ($denialMode -and $denialMode -ne 'BOTH') { [void](Set-AdmissionMode $owner $denialMode) }
-                    } catch { [void]$localeProblems.Add("denial prerequisites were not restored: $($_.Exception.Message)") }
+                    } catch { [void]$localeProblems.Add("denial pause state was not restored: $($_.Exception.Message)") }
+                    try {
+                        if ($denialMode -and $denialMode -ne 'BOTH') {
+                            $owner = Get-RoleSession $Context 'OWNER'
+                            [void](Set-AdmissionMode $owner $denialMode)
+                        }
+                    } catch { [void]$localeProblems.Add("denial admission mode was not restored: $($_.Exception.Message)") }
                 }
             }
         }
@@ -2267,13 +2340,31 @@ function Invoke-SelfTest {
             & $check (-not ($runnerText -match '[^\x00-\x7F]')) "runner source $scriptPath contains non-ASCII characters that Windows PowerShell 5.1 would misread"
         }
 
+        # S2 approval revocation is verified only by an accepted revoke plus
+        # a discovery readback that no longer lists the issued id.
+        $approvalId = 'approval-dummy-1'
+        $revokeOk = [pscustomobject]@{ status = 200 }
+        $discoveryEmpty = [pscustomobject]@{ status = 200; json = [pscustomobject]@{ data = [pscustomobject]@{ items = @() } } }
+        $discoveryAbsent = [pscustomobject]@{ status = 200; json = [pscustomobject]@{ data = [pscustomobject]@{ items = @([pscustomobject]@{ id = 'approval-dummy-2' }) } } }
+        $discoveryPresent = [pscustomobject]@{ status = 200; json = [pscustomobject]@{ data = [pscustomobject]@{ items = @([pscustomobject]@{ id = $approvalId }) } } }
+        & $check (Test-ApprovalRevocationVerified $revokeOk $discoveryEmpty $approvalId) 'accepted revoke with empty discovery was not verified'
+        & $check (Test-ApprovalRevocationVerified $revokeOk $discoveryAbsent $approvalId) 'accepted revoke with the issued id absent was not verified'
+        & $check (-not (Test-ApprovalRevocationVerified ([pscustomobject]@{ status = 409 }) $discoveryEmpty $approvalId)) 'a 409 revoke was accepted as verified'
+        & $check (-not (Test-ApprovalRevocationVerified ([pscustomobject]@{ status = 500 }) $discoveryEmpty $approvalId)) 'a 500 revoke was accepted as verified'
+        & $check (-not (Test-ApprovalRevocationVerified $revokeOk $discoveryPresent $approvalId)) 'a still-discoverable approval was accepted as revoked'
+        & $check (-not (Test-ApprovalRevocationVerified $revokeOk ([pscustomobject]@{ status = 403; json = $discoveryEmpty.json }) $approvalId)) 'a non-200 discovery readback was accepted as verified'
+        & $check (-not (Test-ApprovalRevocationVerified $revokeOk $null $approvalId)) 'a missing discovery readback was accepted as verified'
+        & $check (-not (Test-ApprovalRevocationVerified $revokeOk ([pscustomobject]@{ status = 200; json = [pscustomobject]@{ data = [pscustomobject]@{ items = $null } } }) $approvalId)) 'a discovery readback without items was accepted as verified'
+        & $check (-not (Test-ApprovalRevocationVerified $null $discoveryEmpty $approvalId)) 'a missing revoke reply was accepted as verified'
+        & $check (-not (Test-ApprovalRevocationVerified $revokeOk $discoveryEmpty '')) 'revocation without a captured approval id was accepted as verified'
+
         $verdict = [pscustomobject]@{
             PrivacyFailure = $null
             Results = @([pscustomobject]@{ scenario = 'Z1'; disposition = 'PASS' })
             Blockers = @()
             Profile = [pscustomobject]@{ requiredScenarios = @('Z1') }
             FullGate = $true
-            Cleanup = [ordered]@{ browsers = 'stopped'; nvda = 'preexisting-preserved'; settings = 'unchanged'; productSettings = 'restored' }
+            Cleanup = [ordered]@{ browsers = 'stopped'; nvda = 'preexisting-preserved'; settings = 'unchanged'; productSettings = 'restored'; approval = 'not-provisioned' }
         }
         & $check ((Get-OverallDisposition $verdict) -eq 'PASS') 'verdict did not accept a complete PASS'
         $verdict.Results[0].disposition = 'PARTIAL'
@@ -2288,6 +2379,12 @@ function Invoke-SelfTest {
         $verdict.Cleanup.productSettings = 'not-reached'
         & $check ((Get-OverallDisposition $verdict) -eq 'BLOCKED') 'unverified restoration produced PASS'
         $verdict.Cleanup.productSettings = 'restored'
+        $verdict.Cleanup.approval = 'failed'
+        & $check ((Get-OverallDisposition $verdict) -ne 'PASS') 'unverified approval revocation produced PASS'
+        $verdict.Blockers = @([pscustomobject]@{ code = 'NR-E12' })
+        & $check ((Get-OverallDisposition $verdict) -eq 'FAIL') 'NR-E12 approval cleanup failure did not produce FAIL'
+        $verdict.Blockers = @()
+        $verdict.Cleanup.approval = 'revoked'
         # Owner exited after baseline: restoration must fail closed.
         $exitedContext = [pscustomobject]@{
             Settings = [ordered]@{ admissionMode = 'BOTH'; paused = $false; capacity = 8; zoom = [ordered]@{} }
@@ -2642,7 +2739,7 @@ try {
     Initialize-Nvda $Context
     $organizationIds = @{}
     foreach ($role in $Context.Profile.roles.PSObject.Properties.Name) {
-        $Context.Sessions[$role] = Start-RoleSession $role $Credentials[$role] $Context.RunId $Context
+        $Context.Sessions[$role] = Start-RoleSession $role $Credentials $Context.RunId $Context
     }
     foreach ($role in $Context.Sessions.Keys) {
         $session = $Context.Sessions[$role]

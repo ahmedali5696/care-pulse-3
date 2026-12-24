@@ -87,11 +87,19 @@ kept in a private staging directory outside the packet and deleted after the
 run. Capture-privacy surfaces are sanitized inside the session process before
 any reply is serialized, so a refused proof link, visible credential, raw URL
 or visible text never reaches staging; only presence/classification flags do.
-The session checks its own role credential plus generic leak patterns, and
-the finalized packet scan still checks both role credentials. Restoration
-that cannot be verified (for example the Owner session exited after the
-baseline was captured) fails cleanup closed instead of passing. The packet retains only the scenario artifacts and a minimal command
-record. A run that cannot clean up its owned processes, restore settings or
+Each session receives both role credentials by environment only (its own plus
+the peer role's, never in argv, command JSON or logs) and checks either
+role's credential plus generic leak patterns before serialization, failing
+closed at startup if any own or peer value is missing; the PowerShell
+snapshot check and the finalized packet scan still check both role
+credentials as defense-in-depth. Restoration that cannot be verified (for
+example the Owner session exited after the baseline was captured) fails
+cleanup closed instead of passing. The S2 denial approval, when provisioned,
+is revoked and then verified absent from Owner revocable discovery before
+pause/mode are restored (each restore independent); an unverified revocation
+records cleanup `approval=failed` (sticky across locales) with an `NR-E12`
+blocker and fails the run. The packet retains only the scenario artifacts
+and a minimal command record. A run that cannot clean up its owned processes, restore settings or
 verify the runtime exits non-zero.
 
 Normal supported conditions are: runtime initialized and reachable, NVDA
@@ -179,6 +187,7 @@ NVDA leaves the run non-`PASS`; it is never reported as clean.
 | `NR-E09` | Role/locale mismatch | BLOCKED |
 | `NR-E10` | Required fixture/prerequisite absent | BLOCKED |
 | `NR-E11` | Privacy scan failure | runner error |
+| `NR-E12` | Cleanup/restoration could not be verified (including S2 approval revocation, product settings, staging, owned processes) | FAIL |
 | `NR-Axx` | Reproduced product assertion failure | FAIL |
 
 Each blocker records the observed evidence (PIDs, window titles, exit codes,

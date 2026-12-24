@@ -386,49 +386,100 @@ def test_replay_revocation_and_bound_revision_reissue_while_paused(booking_clini
     another = _issue(clinic, waiting)
     assert another["id"] not in (issued["id"], fresh["id"])
     assert _confirmation_rows(clinic)[:2] == stale
-    # Doctor-only discovery: one total, deterministic order, complete pages.
+    # Sequential issuance cannot produce equal issued_at instants, so clone
+    # `another` (the current-revision row; `fresh` went stale at the mode
+    # change) under a deterministic low id. The migration-session insert
+    # preserves the supplied issued_at (the guard rewrites it only for the
+    # runtime session), and the issuer security revision is auto-filled.
+    equal_instant_clone_id = UUID(int=1)
+    assert str(equal_instant_clone_id) not in (
+        issued["id"],
+        fresh["id"],
+        another["id"],
+    )
+    assert equal_instant_clone_id < UUID(another["id"])
+    with clinic.migration.begin() as connection:
+        cloned = connection.execute(
+            text("""
+                INSERT INTO public.doctor_admission_confirmations
+                    (id, organization_id, issuing_doctor_staff_id, doctor_staff_id,
+                     patient_id, appointment_id, service_date, lane, issued_at,
+                     expires_at, appointment_revision, queue_day_revision,
+                     control_revision, capacity_revision, admission_revision, state)
+                SELECT :clone_id, organization_id, issuing_doctor_staff_id,
+                    doctor_staff_id, patient_id, appointment_id, service_date, lane,
+                    issued_at, expires_at, appointment_revision, queue_day_revision,
+                    control_revision, capacity_revision, admission_revision, state
+                FROM public.doctor_admission_confirmations
+                WHERE organization_id=:tenant AND id=:source_id
+            """),
+            {
+                "clone_id": equal_instant_clone_id,
+                "tenant": clinic.tenant,
+                "source_id": UUID(another["id"]),
+            },
+        )
+        assert cloned.rowcount == 1
+    rows_by_id = {row[0]: row for row in _confirmation_rows(clinic)}
+    clone_row = rows_by_id[str(equal_instant_clone_id)]
+    another_row = rows_by_id[another["id"]]
+    # Non-vacuous tie: identical state, issuer revision, issued_at, expires_at.
+    assert clone_row[1:] == another_row[1:]
+    assert rows_by_id[fresh["id"]][3] < another_row[3]
+    # Doctor-only discovery: issued_at DESC, id ASC, so the equal-instant pair
+    # leads in id order and straddles the limit=1 page boundary.
+    expected_ids = [str(equal_instant_clone_id), another["id"], fresh["id"]]
     discovery = _query(waiting)
     status, full = control_request(clinic, owner, "revocable", query=discovery)
-    assert status == 200 and full["data"]["total"] == 2, full
+    assert status == 200 and full["data"]["total"] == 3, full
+    assert [item["id"] for item in full["data"]["items"]] == expected_ids
+    issued_times = [
+        datetime.fromisoformat(item["issued_at"]) for item in full["data"]["items"]
+    ]
+    assert issued_times[0] == issued_times[1] > issued_times[2]
     collected = []
-    for offset in ("0", "1"):
+    for offset, expected_id in enumerate(expected_ids):
         status, page = control_request(
             clinic,
             owner,
             "revocable",
-            query={**discovery, "limit": "1", "offset": offset},
+            query={**discovery, "limit": "1", "offset": str(offset)},
         )
-        assert status == 200 and page["data"]["total"] == 2, page
-        assert len(page["data"]["items"]) == 1
+        assert status == 200 and page["data"]["total"] == 3, page
+        assert [item["id"] for item in page["data"]["items"]] == [expected_id]
         collected.append(page["data"]["items"][0]["id"])
+    assert collected == expected_ids
     status, beyond = control_request(
-        clinic, owner, "revocable", query={**discovery, "limit": "1", "offset": "2"}
+        clinic, owner, "revocable", query={**discovery, "limit": "1", "offset": "3"}
     )
     assert (
-        status == 200 and beyond["data"]["items"] == [] and beyond["data"]["total"] == 2
+        status == 200 and beyond["data"]["items"] == [] and beyond["data"]["total"] == 3
     )
-    assert [item["id"] for item in full["data"]["items"]] == collected
     # N == limit: one complete page, then an empty page with the total unchanged.
     status, exact = control_request(
-        clinic, owner, "revocable", query={**discovery, "limit": "2", "offset": "0"}
+        clinic, owner, "revocable", query={**discovery, "limit": "3", "offset": "0"}
     )
-    assert status == 200 and len(exact["data"]["items"]) == 2, exact
+    assert status == 200 and exact["data"]["total"] == 3, exact
+    assert [item["id"] for item in exact["data"]["items"]] == expected_ids
     status, exact_empty = control_request(
-        clinic, owner, "revocable", query={**discovery, "limit": "2", "offset": "2"}
+        clinic, owner, "revocable", query={**discovery, "limit": "3", "offset": "3"}
     )
     assert (
         status == 200
         and exact_empty["data"]["items"] == []
-        and exact_empty["data"]["total"] == 2
+        and exact_empty["data"]["total"] == 3
     )
-    # Deterministic order: issued_at DESC, then id ASC for equal instants.
-    expected_order = sorted(full["data"]["items"], key=lambda item: item["id"])
-    expected_order = sorted(
-        expected_order, key=lambda item: item["issued_at"], reverse=True
+    # A limit=2 page holds the whole equal-instant pair; the remainder is fresh.
+    status, pair_page = control_request(
+        clinic, owner, "revocable", query={**discovery, "limit": "2", "offset": "0"}
     )
-    assert full["data"]["items"] == expected_order
-    issued_times = [item["issued_at"] for item in full["data"]["items"]]
-    assert issued_times == sorted(issued_times, reverse=True)
+    assert status == 200 and pair_page["data"]["total"] == 3, pair_page
+    assert [item["id"] for item in pair_page["data"]["items"]] == expected_ids[:2]
+    status, remainder = control_request(
+        clinic, owner, "revocable", query={**discovery, "limit": "2", "offset": "2"}
+    )
+    assert status == 200 and remainder["data"]["total"] == 3, remainder
+    assert [item["id"] for item in remainder["data"]["items"]] == expected_ids[2:]
     _denied(clinic, clinic.receptionist, "usable", 404, query=_query(waiting))
     _success(
         clinic,
@@ -438,6 +489,13 @@ def test_replay_revocation_and_bound_revision_reissue_while_paused(booking_clini
         confirmation_id=another["id"],
     )
     assert _effects(clinic)[7] == before_revoke[7]
+    _success(
+        clinic,
+        owner,
+        "revoke",
+        body=_revoke_body(clinic),
+        confirmation_id=str(equal_instant_clone_id),
+    )
     _success(
         clinic,
         owner,

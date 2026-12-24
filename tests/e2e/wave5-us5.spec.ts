@@ -741,7 +741,11 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
 
     console.log("US5_PHASE doctor-targeting");
     // T011: identical patient names in both lanes must still produce distinct,
-    // lane-qualified accessible names and act on the exact selected row.
+    // lane-qualified accessible names and act on the exact selected row. The
+    // allocator makes a real same-number pair impossible (booking numbers are
+    // unique per organization and date across lanes), so the real numbers must
+    // differ; a bounded synthetic projection below exercises the literal
+    // same-name/same-number rendering as defense in depth.
     const collisionName = ["Synthetic", "US5", "Same Name"];
     const collisionMainPatient = (await request<Patient>(owner, "/api/patients", "POST", {
       name_parts: collisionName, phone_raw: "01012345671", date_of_birth: "1990-01-01" }, 201)).data;
@@ -750,60 +754,140 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     // Urgent keeps the Routine count of the later placement assertions unchanged.
     const collisionMainBooked = await urgent(reception, collisionMainPatient);
     const collisionEmergencyBooked = await emergency(owner, collisionEmergencyPatient);
+    const collisionMainEntry = (await queueOf(owner, today, "MAIN")).entries
+      .find(entry => entry.appointment_id === collisionMainBooked.id)!;
+    const collisionEmergencyEntry = (await queueOf(owner, today, "EMERGENCY")).entries
+      .find(entry => entry.appointment_id === collisionEmergencyBooked.id)!;
+    expect(collisionMainEntry.booking_number).toBe(collisionMainBooked.number);
+    expect(collisionEmergencyEntry.booking_number).toBe(collisionEmergencyBooked.number);
+    expect(collisionMainEntry.booking_number).not.toBe(collisionEmergencyEntry.booking_number);
     await owner.goto("/reception");
     await expect(owner.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
     const collisionText = collisionName.join(" ");
-    const mainCollisionRow = laneRegion(owner, "MAIN").getByRole("listitem").filter({ hasText: collisionText });
-    const emergencyCollisionRow = laneRegion(owner, "EMERGENCY").getByRole("listitem").filter({ hasText: collisionText });
-    await expect(mainCollisionRow).toHaveCount(1);
-    await expect(emergencyCollisionRow).toHaveCount(1);
-    const mainControl = mainCollisionRow.getByRole("button", { name: "Doctor controls" });
-    const emergencyControl = emergencyCollisionRow.getByRole("button", { name: "Doctor controls" });
-    const mainName = (await mainControl.getAttribute("aria-label")) ?? "";
-    const emergencyName = (await emergencyControl.getAttribute("aria-label")) ?? "";
-    expect(mainName).toContain("MAIN lane");
-    expect(emergencyName).toContain("Emergency lane");
-    expect(mainName).not.toBe(emergencyName);
+    const collisionCopy = {
+      en: { dir: "ltr", panel: "Doctor queue controls", close: "Close", refresh: "Refresh queues",
+        lane: { MAIN: "MAIN lane", EMERGENCY: "Emergency lane" },
+        doctor: (lane: string, number: number) =>
+          `Doctor controls for ${collisionText} in ${lane}, booking #${number}`,
+        admit: (lane: string, number: number) =>
+          `Admit ${collisionText} in ${lane}, booking #${number}`,
+        booking: (number: number) => `Booking # ${number}` },
+      ar: { dir: "rtl", panel: "تحكم الطبيب في الطابور", close: "إغلاق", refresh: "تحديث الطوابير",
+        lane: { MAIN: "المسار الرئيسي", EMERGENCY: "مسار الطوارئ" },
+        doctor: (lane: string, number: number) =>
+          `تحكم الطبيب في الحالة لـ ${collisionText} في ${lane}، رقم الحجز ${number}`,
+        admit: (lane: string, number: number) =>
+          `قبول ${collisionText} في ${lane}، رقم الحجز ${number}`,
+        booking: (number: number) => `رقم الحجز ${number}` },
+    } as const;
+    type CollisionLocale = keyof typeof collisionCopy;
+    const assertCollisionNames = async (locale: CollisionLocale, mainNumber: number, emergencyNumber: number) => {
+      const copy = collisionCopy[locale];
+      await expect(owner.locator("html")).toHaveAttribute("lang", locale);
+      await expect(owner.locator("html")).toHaveAttribute("dir", copy.dir);
+      const names: Record<"MAIN" | "EMERGENCY", { doctor: string; admit: string }> = {
+        MAIN: { doctor: "", admit: "" }, EMERGENCY: { doctor: "", admit: "" } };
+      for (const [lane, number] of [["MAIN", mainNumber], ["EMERGENCY", emergencyNumber]] as const) {
+        const row = laneRegion(owner, lane, locale).getByRole("listitem").filter({ hasText: collisionText });
+        await expect(row).toHaveCount(1);
+        await expect(row).toContainText(collisionText);
+        await expect(row).toContainText(copy.booking(number));
+        names[lane] = { doctor: copy.doctor(copy.lane[lane], number),
+          admit: copy.admit(copy.lane[lane], number) };
+        const doctorControl = row.getByRole("button", { name: names[lane].doctor, exact: true });
+        const admitControl = row.getByRole("button", { name: names[lane].admit, exact: true });
+        await expect(doctorControl).toHaveCount(1);
+        await expect(admitControl).toHaveCount(1);
+        expect(await doctorControl.getAttribute("aria-label")).toBe(names[lane].doctor);
+        expect(await admitControl.getAttribute("aria-label")).toBe(names[lane].admit);
+      }
+      expect(names.MAIN.doctor).not.toBe(names.EMERGENCY.doctor);
+      expect(names.MAIN.admit).not.toBe(names.EMERGENCY.admit);
+      return names;
+    };
     const discoveryUrls: string[] = [];
+    const keyboardCollision = async (locale: CollisionLocale, mainNumber: number, emergencyNumber: number) => {
+      const copy = collisionCopy[locale];
+      for (const [lane, number, appointmentId] of [
+        ["MAIN", mainNumber, collisionMainBooked.id],
+        ["EMERGENCY", emergencyNumber, collisionEmergencyBooked.id]] as const) {
+        const control = laneRegion(owner, lane, locale)
+          .getByRole("button", { name: copy.doctor(copy.lane[lane], number), exact: true });
+        discoveryUrls.length = 0;
+        await control.focus();
+        await expect(control).toBeFocused();
+        await owner.keyboard.press("Enter");
+        const panel = owner.getByRole("region", { name: copy.panel, exact: true });
+        await expect(panel).toBeVisible();
+        await expect(panel.getByRole("heading", { name: copy.panel, exact: true })).toBeFocused();
+        await expect.poll(() => discoveryUrls.length).toBeGreaterThan(0);
+        const discovery = new URL(discoveryUrls[discoveryUrls.length - 1]);
+        expect(discovery.searchParams.get("appointment_id")).toBe(appointmentId);
+        expect(discovery.searchParams.get("lane")).toBe(lane);
+        await panel.getByRole("button", { name: copy.close, exact: true }).focus();
+        await owner.keyboard.press("Enter");
+        await expect(panel).toHaveCount(0);
+        await expect(control).toBeFocused();
+      }
+    };
     await owner.route("**/api/queue/admission-confirmations/revocable?*", route => {
       discoveryUrls.push(route.request().url());
       return route.continue();
     });
-    await mainControl.focus();
-    await owner.keyboard.press("Enter");
-    let collisionPanel = owner.getByRole("region", { name: "Doctor queue controls" });
-    await expect(collisionPanel).toBeVisible();
-    await expect.poll(() => discoveryUrls.length).toBeGreaterThan(0);
-    let lastDiscovery = new URL(discoveryUrls[discoveryUrls.length - 1]);
-    expect(lastDiscovery.searchParams.get("appointment_id")).toBe(collisionMainBooked.id);
-    expect(lastDiscovery.searchParams.get("lane")).toBe("MAIN");
-    await collisionPanel.getByRole("button", { name: "Close", exact: true }).focus();
-    await owner.keyboard.press("Enter");
-    await expect(mainControl).toBeFocused();
-    discoveryUrls.length = 0;
-    await emergencyControl.focus();
-    await owner.keyboard.press("Enter");
-    collisionPanel = owner.getByRole("region", { name: "Doctor queue controls" });
-    await expect(collisionPanel).toBeVisible();
-    await expect.poll(() => discoveryUrls.length).toBeGreaterThan(0);
-    lastDiscovery = new URL(discoveryUrls[discoveryUrls.length - 1]);
-    expect(lastDiscovery.searchParams.get("appointment_id")).toBe(collisionEmergencyBooked.id);
-    expect(lastDiscovery.searchParams.get("lane")).toBe("EMERGENCY");
-    await collisionPanel.getByRole("button", { name: "Close", exact: true }).focus();
-    await owner.keyboard.press("Enter");
-    await expect(emergencyControl).toBeFocused();
-    await owner.unroute("**/api/queue/admission-confirmations/revocable?*");
-    await owner.getByRole("button", { name: "العربية", exact: true }).click();
-    await expect(owner.locator("html")).toHaveAttribute("lang", "ar");
-    const mainCollisionRowAr = laneRegion(owner, "MAIN", "ar").getByRole("listitem").filter({ hasText: collisionText });
-    const emergencyCollisionRowAr = laneRegion(owner, "EMERGENCY", "ar").getByRole("listitem").filter({ hasText: collisionText });
-    const mainArName = (await mainCollisionRowAr.getByRole("button", { name: "تحكم الطبيب" }).getAttribute("aria-label")) ?? "";
-    const emergencyArName = (await emergencyCollisionRowAr.getByRole("button", { name: "تحكم الطبيب" }).getAttribute("aria-label")) ?? "";
-    expect(mainArName).toContain("المسار الرئيسي");
-    expect(emergencyArName).toContain("مسار الطوارئ");
-    expect(mainArName).not.toBe(emergencyArName);
-    await owner.getByRole("button", { name: "English", exact: true }).click();
-    await expect(owner.locator("html")).toHaveAttribute("lang", "en");
+    try {
+      await assertCollisionNames("en", collisionMainEntry.booking_number, collisionEmergencyEntry.booking_number);
+      await keyboardCollision("en", collisionMainEntry.booking_number, collisionEmergencyEntry.booking_number);
+      await owner.getByRole("button", { name: "العربية", exact: true }).click();
+      await assertCollisionNames("ar", collisionMainEntry.booking_number, collisionEmergencyEntry.booking_number);
+      await keyboardCollision("ar", collisionMainEntry.booking_number, collisionEmergencyEntry.booking_number);
+      await owner.getByRole("button", { name: "English", exact: true }).click();
+      await expect(owner.locator("html")).toHaveAttribute("lang", "en");
+      await expect(owner.locator("html")).toHaveAttribute("dir", "ltr");
+      // Synthetic projection only, not server state: rewrite the Emergency
+      // entry's rendered booking_number to the MAIN value in the real fetched
+      // response, so both lanes render the same name and number and differ
+      // only by lane. The allocator makes this state impossible server-side.
+      await owner.route("**/api/queue?*", async route => {
+        if (new URL(route.request().url()).searchParams.get("lane") !== "EMERGENCY") {
+          await route.continue();
+          return;
+        }
+        const response = await route.fetch();
+        const payload = await response.json() as Envelope<Queue>;
+        const projected = payload.data.entries
+          .find(entry => entry.appointment_id === collisionEmergencyBooked.id);
+        if (projected) projected.booking_number = collisionMainEntry.booking_number;
+        await route.fulfill({ status: response.status(), contentType: "application/json",
+          body: JSON.stringify(payload) });
+      });
+      try {
+        await owner.getByRole("button", { name: collisionCopy.en.refresh, exact: true }).click();
+        const syntheticEn = await assertCollisionNames("en",
+          collisionMainEntry.booking_number, collisionMainEntry.booking_number);
+        expect(syntheticEn.MAIN.doctor.replace("MAIN lane", "Emergency lane"))
+          .toBe(syntheticEn.EMERGENCY.doctor);
+        expect(syntheticEn.MAIN.admit.replace("MAIN lane", "Emergency lane"))
+          .toBe(syntheticEn.EMERGENCY.admit);
+        await keyboardCollision("en", collisionMainEntry.booking_number, collisionMainEntry.booking_number);
+        await owner.getByRole("button", { name: "العربية", exact: true }).click();
+        const syntheticAr = await assertCollisionNames("ar",
+          collisionMainEntry.booking_number, collisionMainEntry.booking_number);
+        expect(syntheticAr.MAIN.doctor.replace("المسار الرئيسي", "مسار الطوارئ"))
+          .toBe(syntheticAr.EMERGENCY.doctor);
+        expect(syntheticAr.MAIN.admit.replace("المسار الرئيسي", "مسار الطوارئ"))
+          .toBe(syntheticAr.EMERGENCY.admit);
+        await keyboardCollision("ar", collisionMainEntry.booking_number, collisionMainEntry.booking_number);
+        await owner.getByRole("button", { name: "English", exact: true }).click();
+        await expect(owner.locator("html")).toHaveAttribute("lang", "en");
+        await expect(owner.locator("html")).toHaveAttribute("dir", "ltr");
+      } finally {
+        await owner.unroute("**/api/queue?*");
+      }
+      await owner.getByRole("button", { name: collisionCopy.en.refresh, exact: true }).click();
+      await assertCollisionNames("en", collisionMainEntry.booking_number, collisionEmergencyEntry.booking_number);
+    } finally {
+      await owner.unroute("**/api/queue/admission-confirmations/revocable?*");
+    }
 
     console.log("US5_PHASE pause-resume");
     // Hold the genuine Refresh responses: no queue control may act on a loading snapshot.
@@ -958,8 +1042,15 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await expect(placement).toBeVisible();
     await placement.getByRole("button", { name: `Move ${nameOf(alpha)} up` }).click();
     await placement.getByLabel("Reason").fill("Synthetic U-05 detached placement");
+    const detachedBeforeSave = markerState();
     await placement.getByRole("button", { name: "Save placement" }).click();
     await expect(placement.getByRole("button", { name: "Retry the uncertain change" })).toBeVisible();
+    // The committed-but-unseen placement adds exactly one idempotency receipt
+    // (effects[4]) and one sensitive-audit row (effects[5]); every other
+    // durable effect count is unchanged.
+    const detachedAfterCommit = markerState();
+    expect(detachedAfterCommit.effects).toEqual(detachedBeforeSave.effects
+      .map((count: number, index: number) => index === 4 || index === 5 ? count + 1 : count));
     await reception.goBack();
     await expect(reception).toHaveURL(/\/patients$/);
     await expect(reception.getByRole("heading", { name: "Unresolved clinic request" })).toBeVisible();
@@ -978,8 +1069,10 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await expect(reception.getByRole("button", { name: "Review complete — continue" })).toBeVisible();
     await reception.getByRole("button", { name: "Review complete — continue" }).click();
     await expect(reception.getByRole("heading", { name: "Unresolved clinic request" })).toHaveCount(0);
-    // Recovery reconciles through authorized reads: the committed placement is
-    // never blindly resent, so exactly one rank/audit effect exists.
+    // Recovery reconciles through authorized reads and adds no durable effect:
+    // the counts are identical to the post-commit snapshot, so the single
+    // placement POST above produced exactly one receipt and one audit row.
+    expect(markerState().effects).toEqual(detachedAfterCommit.effects);
     expect(detachedRequests).toHaveLength(1);
     expect(detachedRequests[0].key).toBeTruthy();
     expect(detachedRequests[0].marker).toBeTruthy();

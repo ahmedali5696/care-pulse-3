@@ -3,7 +3,7 @@
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync, appendFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
-import { sanitizeMetricsUrl, sanitizePrivacySurface, visibleSecretKind } from "./lib/privacy-surface.mjs";
+import { collectSessionSecrets, sanitizeAriaSnapshot, sanitizeMetricsUrl, sanitizePrivacySurface } from "./lib/privacy-surface.mjs";
 
 const require = createRequire(new URL("../../apps/web/package.json", import.meta.url));
 const { chromium } = require("@playwright/test");
@@ -12,6 +12,10 @@ const [role, marker, workDir] = process.argv.slice(2);
 if (!/^(OWNER|RECEPTIONIST)$/.test(role ?? "") || !marker || !workDir) {
   throw new Error("usage: node session.mjs <OWNER|RECEPTIONIST> <marker> <workDir>");
 }
+// Both role credentials arrive by environment only (never argv, command JSON
+// or logs) so either role's material is refused before a reply serializes
+// into staging. Missing own or peer material fails closed at startup.
+const sessionSecrets = collectSessionSecrets(process.env, marker);
 const cmdDir = workDir + "/cmd";
 const outDir = workDir + "/out";
 mkdirSync(cmdDir, { recursive: true });
@@ -25,15 +29,12 @@ const eventsFile = workDir + "/events.jsonl";
 const log = line => appendFileSync(eventsFile, JSON.stringify({ at: new Date().toISOString(), ...line }) + "\n");
 const redact = value => {
   let text = String(value);
-  for (const secret of [process.env.CP_NR_PASSWORD, process.env.CP_NR_EMAIL]) {
+  const values = sessionSecrets.credentials.flatMap(({ email, password }) => [password, email]);
+  for (const secret of [...values, marker]) {
     if (secret) text = text.split(secret).join("[redacted]");
   }
   return text;
 };
-
-const sessionSecrets = () => ({
-  email: process.env.CP_NR_EMAIL, password: process.env.CP_NR_PASSWORD, marker,
-});
 
 const browser = await chromium.launch({
   headless: false,
@@ -253,8 +254,7 @@ for (;;) {
         // Withhold a leaking snapshot here: the reply is archived in staging
         // before PowerShell could reject it.
         const snapshot = await page.locator("body").ariaSnapshot();
-        const leak = visibleSecretKind(snapshot, sessionSecrets());
-        result = leak ? { snapshot: null, snapshotRefused: leak } : { snapshot };
+        result = sanitizeAriaSnapshot(snapshot, sessionSecrets);
         break;
       }
       case "shot":
@@ -296,7 +296,7 @@ for (;;) {
             emailPresent: present("input[type=email]"),
           };
         });
-        result = sanitizePrivacySurface(raw, sessionSecrets());
+        result = sanitizePrivacySurface(raw, sessionSecrets);
         break;
       }
       case "failNext": {
