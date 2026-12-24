@@ -356,54 +356,212 @@ jobs:
             # version assertions after this block still fail the step if
             # the daemon does not come up on the pinned versions.
             sudo systemctl stop docker.service docker.socket containerd.service || true
-            # The temporary policy must not outlive this install: remove it
-            # on success and failure alike, and restore any pre-existing
-            # policy byte- and mode-identically before services start. The
-            # EXIT trap preserves the original failure exit code; a cleanup
-            # failure is reported and only fails an otherwise successful
-            # install, never masking the apt result.
-            policy_backup=''
-            policy_mode=''
+            # The temporary exit-101 policy must not outlive this install,
+            # and any pre-existing /usr/sbin/policy-rc.d entry (regular file,
+            # live or dangling symlink, anything else) must survive intact:
+            # same inode, type, link text, contents and mode, with its target
+            # never written through. So: prepare the temporary file inside a
+            # private root-owned backup directory beside the policy (same
+            # filesystem, so every move is an atomic rename), move the
+            # original entry in intact, rename the temporary into place, and
+            # after apt rename the original back over it (or remove the
+            # temporary if none existed) before services start. Trap and
+            # phase are armed before each mutation, and cleanup inspects the
+            # filesystem rather than trusting a flag set after a rename, so
+            # interruption between moving the original and installing the
+            # temporary still restores it. A failed restore preserves the
+            # backup and is surfaced; it never masks apt's failure status.
+            # carepulse-policy-bootstrap: begin
+            policy_path='/usr/sbin/policy-rc.d'
+            policy_backup_dir='/usr/sbin/.carepulse-policy-rc.d-backup'
+            policy_backup="$policy_backup_dir/original"
+            policy_temp="$policy_backup_dir/temporary"
+            policy_had_original=0
+            policy_phase='preflight'
+            policy_cleanup_started=0
+            policy_pending_signal=0
+            policy_note_signal() {
+              if [ "$policy_pending_signal" -eq 0 ]; then
+                policy_pending_signal=$1
+              fi
+            }
             restore_policy() {
-              if [ -n "$policy_backup" ]; then
-                if ! sudo install -m "$policy_mode" "$policy_backup" /usr/sbin/policy-rc.d; then
-                  echo "Failed to restore pre-existing /usr/sbin/policy-rc.d from $policy_backup" >&2
-                  return 1
-                fi
-                rm -f "$policy_backup"
-              elif ! sudo rm -f /usr/sbin/policy-rc.d; then
-                echo 'Failed to remove temporary /usr/sbin/policy-rc.d' >&2
+              local previous_phase=$policy_phase
+              # Signals during restore are noted, not acted on, so the
+              # restore runs to completion exactly once; the caller exits
+              # with the noted status afterwards. Removing the EXIT trap
+              # here makes restore single-attempt: a failure preserves the
+              # backup instead of being retried by the EXIT trap.
+              trap 'policy_note_signal 130' INT
+              trap 'policy_note_signal 143' TERM
+              trap - EXIT
+              if [ "$previous_phase" = restored ]; then
+                return 0
+              fi
+              if [ "$previous_phase" = restore_failed ]; then
                 return 1
               fi
+              policy_phase='restoring'
+              if [ -L "$policy_backup_dir" ]; then
+                echo "Refusing to use symlinked policy backup directory $policy_backup_dir; original entry preserved there if present" >&2
+                policy_phase='restore_failed'
+                return 1
+              fi
+              # The backup directory is root-owned 0700, so entries inside
+              # it can only be tested through sudo; a bare test would
+              # report false negatives.
+              if sudo test -e "$policy_backup" || sudo test -L "$policy_backup"; then
+                # Original is in the backup, whatever phase recorded: the
+                # move rename happened. A directory original cannot be
+                # renamed over the temporary file, so remove that first;
+                # every other type replaces it in one atomic rename.
+                if sudo test -d "$policy_backup" && ! sudo test -L "$policy_backup"; then
+                  if [ -e "$policy_path" ] || [ -L "$policy_path" ]; then
+                    if ! sudo rm -f -- "$policy_path"; then
+                      echo "Failed to remove temporary $policy_path; original preserved at $policy_backup" >&2
+                      policy_phase='restore_failed'
+                      return 1
+                    fi
+                  fi
+                elif [ -d "$policy_path" ] && [ ! -L "$policy_path" ]; then
+                  # A directory at the policy path would make mv move the
+                  # original inside it instead of replacing it; remove an
+                  # empty directory, preserve the backup otherwise.
+                  if ! sudo rmdir -- "$policy_path"; then
+                    echo "Failed to remove directory at $policy_path; original preserved at $policy_backup" >&2
+                    policy_phase='restore_failed'
+                    return 1
+                  fi
+                fi
+                if ! sudo mv -- "$policy_backup" "$policy_path"; then
+                  echo "Failed to restore original $policy_path; original preserved at $policy_backup" >&2
+                  policy_phase='restore_failed'
+                  return 1
+                fi
+              elif [ "$policy_had_original" -eq 1 ]; then
+                case "$previous_phase" in
+                  creating_backup_dir|preparing_temp|moving_original)
+                    # Backup absent proves the move rename never happened,
+                    # so the original must still be in place.
+                    if [ ! -e "$policy_path" ] && [ ! -L "$policy_path" ]; then
+                      echo "Original $policy_path is missing and no backup exists at $policy_backup" >&2
+                      policy_phase='restore_failed'
+                      return 1
+                    fi
+                    ;;
+                  *)
+                    echo "Original $policy_path backup is missing at $policy_backup" >&2
+                    policy_phase='restore_failed'
+                    return 1
+                    ;;
+                esac
+              else
+                case "$previous_phase" in
+                  installing_temp|installed|restoring)
+                    # The temporary may or may not have been renamed into
+                    # place; removing the entry restores absence either way.
+                    if [ -e "$policy_path" ] || [ -L "$policy_path" ]; then
+                      if ! sudo rm -f -- "$policy_path"; then
+                        echo "Failed to remove temporary $policy_path; backup directory preserved at $policy_backup_dir" >&2
+                        policy_phase='restore_failed'
+                        return 1
+                      fi
+                    fi
+                    ;;
+                esac
+              fi
+              if sudo test -e "$policy_temp" || sudo test -L "$policy_temp"; then
+                if ! sudo rm -f -- "$policy_temp"; then
+                  echo "Failed to remove prepared temporary policy $policy_temp; backup directory preserved" >&2
+                  policy_phase='restore_failed'
+                  return 1
+                fi
+              fi
+              if [ -e "$policy_backup_dir" ] || [ -L "$policy_backup_dir" ]; then
+                # rmdir, never rm -rf: unexpected contents are preserved
+                # and surfaced, not deleted.
+                if ! sudo rmdir -- "$policy_backup_dir"; then
+                  echo "Failed to remove policy backup directory $policy_backup_dir; its contents are preserved" >&2
+                  policy_phase='restore_failed'
+                  return 1
+                fi
+              elif [ "$previous_phase" != creating_backup_dir ]; then
+                echo "Policy backup directory $policy_backup_dir is missing" >&2
+                policy_phase='restore_failed'
+                return 1
+              fi
+              policy_phase='restored'
             }
             cleanup_policy_on_exit() {
               local status=$?
-              trap - EXIT INT TERM
-              if ! restore_policy && [ "$status" -eq 0 ]; then
+              if [ "$policy_cleanup_started" -eq 1 ]; then
+                exit "$status"
+              fi
+              policy_cleanup_started=1
+              trap '' INT TERM
+              trap - EXIT
+              if [ "$policy_phase" != restored ] && [ "$policy_phase" != restore_failed ] && [ "$policy_phase" != preflight ]; then
+                if ! restore_policy; then
+                  echo "policy-rc.d cleanup failed; retaining exit status $status" >&2
+                  if [ "$status" -eq 0 ]; then
+                    status=1
+                  fi
+                fi
+              elif [ "$policy_phase" = restore_failed ] && [ "$status" -eq 0 ]; then
                 status=1
               fi
               exit "$status"
             }
-            if [ -e /usr/sbin/policy-rc.d ] || [ -L /usr/sbin/policy-rc.d ]; then
-              policy_mode="$(stat -c %a /usr/sbin/policy-rc.d)"
-              policy_backup="$(mktemp)"
-              sudo cp /usr/sbin/policy-rc.d "$policy_backup"
+            # Preflight is read-only and runs before traps are armed: a
+            # signal here terminates with nothing mutated. A pre-existing
+            # backup directory is stale state from a killed run; refuse to
+            # reuse or delete it.
+            if [ -e "$policy_backup_dir" ] || [ -L "$policy_backup_dir" ]; then
+              echo "Refusing to reuse existing policy backup directory $policy_backup_dir" >&2
+              exit 1
             fi
+            policy_parent_device="$(stat -c %d -- "$(dirname -- "$policy_path")")"
+            if [ -e "$policy_path" ] || [ -L "$policy_path" ]; then
+              policy_had_original=1
+              policy_device="$(stat -c %d -- "$policy_path")"
+              if [ "$policy_device" != "$policy_parent_device" ]; then
+                echo "Refusing to move $policy_path across filesystems" >&2
+                exit 1
+              fi
+            fi
+            policy_phase='creating_backup_dir'
             trap cleanup_policy_on_exit EXIT
             trap 'exit 130' INT
             trap 'exit 143' TERM
-            printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d > /dev/null
-            sudo chmod +x /usr/sbin/policy-rc.d
+            sudo mkdir -m 0700 -- "$policy_backup_dir"
+            test "$(sudo stat -c '%u:%g:%a' -- "$policy_backup_dir")" = '0:0:700'
+            policy_phase='preparing_temp'
+            sudo sh -c 'set -C; printf "#!/bin/sh\nexit 101\n" > "$1"; chmod 0755 -- "$1"' sh "$policy_temp"
+            if [ "$policy_had_original" -eq 1 ]; then
+              policy_phase='moving_original'
+              sudo mv -- "$policy_path" "$policy_backup"
+            fi
+            policy_phase='installing_temp'
+            sudo mv -- "$policy_temp" "$policy_path"
+            policy_phase='installed'
             sudo apt-get install -y --allow-downgrades \
               docker-ce=5:29.9.2-1~ubuntu.24.04~noble \
               docker-ce-cli=5:29.9.2-1~ubuntu.24.04~noble \
               containerd.io=2.4.2-3~ubuntu.24.04~noble \
               docker-compose-plugin=5.6.1-1~ubuntu.24.04~noble \
               docker-buildx-plugin=0.38.1-1~ubuntu.24.04~noble
+            policy_restore_status=0
+            restore_policy || policy_restore_status=$?
             trap - EXIT INT TERM
-            restore_policy
+            if [ "$policy_pending_signal" -ne 0 ]; then
+              exit "$policy_pending_signal"
+            fi
+            if [ "$policy_restore_status" -ne 0 ]; then
+              exit "$policy_restore_status"
+            fi
             sudo systemctl start containerd.service
             sudo systemctl start docker.service
+            # carepulse-policy-bootstrap: end
             for attempt in $(seq 1 30); do
               if [ "$(docker version --format '{{.Server.Version}}' 2>/dev/null || true)" = 29.9.2 ]; then
                 break
