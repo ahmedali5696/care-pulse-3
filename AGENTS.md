@@ -23,6 +23,18 @@ Do not implement deferred work, modify approved decisions, or close Issues witho
   a final self-check before delivery or any authorized commit/push.
 - Report verification results and unresolved findings.
 
+## Local-first CI policy
+
+- Standing PO authorization (2026-12-23): once the PO approves a Master implementation plan and authorizes its execution, the executing agent may commit and push in-scope changes to the assigned feature branch, run the applicable hosted diagnostics and Full Foundation CI, monitor results, make evidence-based in-scope corrections, and rerun CI until mandatory exact-SHA acceptance is achieved or a genuine blocker requires escalation. This applies to the currently authorized Master as well as future authorized Masters; separate per-run PO approval is not required for these actions.
+- This standing authorization is not permission to bypass any technical CI gate, security control, protected branch, or organizational approval requirement. Explicit PO holds or narrower instructions still take precedence. Fork-run approval, PR open/reopen, merge, deployment, release, Issue mutation, scope expansion, and progression to the next Master require separate authorization.
+- Run the applicable local checks first and record the exact candidate SHA, commands and results. Hosted CI is not an iterative debugging environment.
+- Branch protection remains a separate deferred administrative requirement.
+- After each correction: run the smallest existing local regression that exercises the corrected assertion, and record the revision, command or selector, result and any environment limitation in the task evidence. Then run all applicable local checks before any remote action.
+- If a required check cannot run locally, record why and keep the criterion open. Use the smallest supported hosted diagnostic when needed; automatically run Full Foundation when the candidate is acceptance-ready and applicable local checks have passed.
+- Before any CI-triggering action, confirm the local evidence, the standing or explicit PO authorization, the exact candidate and the expected automatic runs. A push to a branch with an open PR can also start Full Foundation; keep it local until acceptance-ready unless the PO explicitly authorizes an earlier Full run.
+- At final acceptance, reference an existing eligible Full run for the exact tested SHA when one exists, wait for a pending qualifying automatic run, and dispatch only when none qualifies. Never combine evidence across runs or attempts.
+- Stop after the assigned Master is ready for independent review and PO acceptance; escalate genuine blockers and honor the CI failure triage and Anti-Loop rules below. Preserve uncommitted user changes.
+
 ## CI workflow selection
 
 - Use Fast Feedback for routine development checkpoints.
@@ -35,7 +47,7 @@ Do not implement deferred work, modify approved decisions, or close Issues witho
 
 ## CI failure triage
 
-- Record the failing test or step, run, and exact SHA. Classify the failure as application, test, or environment, and establish the cause from logs, a reproduction, or observed transaction state before changing code.
+- Record the failing test or step, run, attempt, job and exact SHA. Classify the failure as application, test, or environment, and establish the cause from raw GitHub job logs, a reproduction, or observed transaction state before changing code. Reconcile incomplete retained logs against the raw job logs before diagnosing a hang or missing execution.
 - Run the smallest supported check first. For PostgreSQL, dispatch Foundation with a listed `postgres_diagnostic` selection, then run full Foundation at the final executable SHA for acceptance. See [PostgreSQL CI diagnostics](docs/postgresql-ci.md).
 - After two speculative corrections for the same failure, stop guessing. Require new root-cause evidence before another correction. Continue justified diagnosis, scoped corrections supported by that evidence, and required CI retries.
 - Prove ordered races with transaction checkpoints and PostgreSQL lock observations. Never mask failures with retries, skips, relaxed assertions, or arbitrary timeout increases.
