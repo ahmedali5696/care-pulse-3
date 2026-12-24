@@ -496,7 +496,7 @@ def test_independent_actor_confirmation_handoff_and_scope(booking_clinic, monkey
     target, other = waiting_case(clinic), waiting_case(clinic)
     approval = _issue(clinic, target)
     unrelated = _issue(clinic, other)
-    foreign, foreign_approval = _foreign_confirmation(clinic)
+    foreign, foreign_approval, _foreign_clinic = _foreign_confirmation(clinic)
     foreign_before = admission_effects(clinic, tenant=clinic.other)
     code, usable = control_request(clinic, receptionist, "usable", query=_query(target))
     assert code == 200 and usable["data"]["id"] == approval["id"]
@@ -764,7 +764,7 @@ def test_admission_receipt_recovery_and_target_authorization(booking_clinic):
     clinic = booking_clinic
     actor = clinic.receptionist
     target, peer = waiting_case(clinic), waiting_case(clinic)
-    foreign, _ = _foreign_confirmation(clinic)
+    foreign, _foreign_approval, _foreign_clinic = _foreign_confirmation(clinic)
     body = admit_body(clinic, target)
     peer_body = admit_body(clinic, peer)
     key = str(uuid4())
