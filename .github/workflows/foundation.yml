@@ -348,13 +348,36 @@ jobs:
             sudo chmod a+r /etc/apt/keyrings/docker.gpg
             echo 'deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu noble stable' | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
             sudo apt-get update -qq
+            # Upgrading/downgrading Docker over a preinstalled running
+            # daemon intermittently fails in the package postinst service
+            # start ("Job for docker.service failed") before any test
+            # runs. Stop the daemon and socket first and forbid postinst
+            # service starts, then start explicitly below; the exact
+            # version assertions after this block still fail the step if
+            # the daemon does not come up on the pinned versions.
+            sudo systemctl stop docker.service docker.socket containerd.service || true
+            printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d > /dev/null
+            sudo chmod +x /usr/sbin/policy-rc.d
             sudo apt-get install -y --allow-downgrades \
               docker-ce=5:29.9.2-1~ubuntu.24.04~noble \
               docker-ce-cli=5:29.9.2-1~ubuntu.24.04~noble \
               containerd.io=2.4.2-3~ubuntu.24.04~noble \
               docker-compose-plugin=5.6.1-1~ubuntu.24.04~noble \
               docker-buildx-plugin=0.38.1-1~ubuntu.24.04~noble
-            sudo systemctl restart docker
+            sudo rm -f /usr/sbin/policy-rc.d
+            sudo systemctl start containerd.service
+            sudo systemctl start docker.service
+            for attempt in $(seq 1 30); do
+              if [ "$(docker version --format '{{.Server.Version}}' 2>/dev/null || true)" = 29.9.2 ]; then
+                break
+              fi
+              if [ "$attempt" = 30 ]; then
+                sudo journalctl -u docker.service -u containerd.service --no-pager -n 100 || true
+                echo 'Docker daemon did not become ready on the pinned version' >&2
+                exit 1
+              fi
+              sleep 1
+            done
           fi
           test "$(docker version --format '{{.Server.Version}}')" = 29.9.2
           test "$(docker version --format '{{.Client.Version}}')" = 29.9.2
