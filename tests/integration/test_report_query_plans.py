@@ -164,6 +164,9 @@ def test_tenant_bounded_day_lane_phone_and_event_query_plans(appointment_storage
                 "clock_timestamp()));",
             )
         )
+    # Past Completed visits are admitted on their dated service day, so the
+    # admission_events range stays selective against the tenant-only index;
+    # otherwise every Visit is admitted today and that index legitimately wins.
     try:
         with transaction(runtime, tenant) as connection:
             day = connection.scalar(
@@ -215,7 +218,7 @@ def test_tenant_bounded_day_lane_phone_and_event_query_plans(appointment_storage
                     tenant,
                     _patient(connection, tenant),
                     doctor,
-                    "Cancelled" if offset <= 20 or offset % 2 == 0 else "Completed",
+                    "Completed" if offset <= 16 or offset % 2 == 1 else "Cancelled",
                     service_date=day - timedelta(days=offset),
                 )
         with transaction(runtime, other) as connection:
@@ -239,7 +242,7 @@ def test_tenant_bounded_day_lane_phone_and_event_query_plans(appointment_storage
                     other,
                     _patient(connection, other),
                     other_doctor,
-                    "Cancelled" if offset <= 20 or offset % 2 == 0 else "Completed",
+                    "Completed" if offset <= 16 or offset % 2 == 1 else "Cancelled",
                     service_date=day - timedelta(days=offset),
                 )
     finally:
@@ -271,7 +274,7 @@ def test_tenant_bounded_day_lane_phone_and_event_query_plans(appointment_storage
         connection.execute(
             text("""
                 ANALYZE public.appointments, public.appointment_price_snapshots,
-                        public.appointment_history
+                        public.appointment_history, public.visits
             """)
         )
     with transaction(runtime, tenant) as connection:
