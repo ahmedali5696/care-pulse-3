@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 import { holdMutationDispatch, persistedHistoryReturn } from "./session-continuity";
 
 const origin = "http://127.0.0.1:3000";
@@ -273,6 +273,20 @@ async function heldPost(page: Page, pattern: string | RegExp) {
     await route.fulfill({ response });
   });
   return () => gate.resolve();
+}
+
+type FocusProbeWindow = Window & {
+  __doctorFocusProbe?: { events: string[]; stop: () => string[] };
+};
+
+// Two animation frames after an observed DOM state: React passive effects
+// for that commit (e.g. focus restoration) run before the second paint, and
+// a blocked main thread delays the frames rather than letting the check pass
+// early. Fail-closed if rAF is throttled; no timeout increase, no sleep.
+async function settleFrames(page: Page) {
+  await page.evaluate(() => new Promise<void>(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  }));
 }
 
 type HeldResponse = { status?: number; body?: string; release: () => Promise<void> };
@@ -1034,10 +1048,11 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     // then let focus fall back to body. Restoration for that command is
     // cancelled permanently: the committed result renders without focus
     // being pulled to the panel heading.
-    const noStealRetry = async (panel: typeof doctor, pauseName: string,
+    const noStealRetry = async (panel: typeof doctor, pauseName: string, resumeName: string,
       retryName: string, committedText: string) => {
       const status = panel.locator("p[role='status']", { hasText: committedText });
-      const statusBefore = await status.count() ? await status.first().innerText() : "";
+      const before = await controlOf();
+      expect(before.paused).toBe(false);
       let posts = 0;
       let heldRetry = 0;
       let releaseRetry!: () => void;
@@ -1050,32 +1065,82 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
         await retryGate;
         await route.continue();
       });
-      await panel.getByRole("button", { name: pauseName, exact: true }).focus();
-      await owner.keyboard.press("Enter");
-      await expect(panel.getByRole("button", { name: retryName, exact: true })).toBeVisible();
-      await expect.poll(() => owner.evaluate(() => document.activeElement === document.body)).toBe(true);
-      await owner.keyboard.press("Tab");
-      await expect(panel.getByRole("button", { name: retryName, exact: true })).toBeFocused();
-      await owner.keyboard.press("Enter");
-      await expect.poll(() => heldRetry).toBe(1);
-      await owner.locator("h1").focus();
-      await expect(owner.locator("h1")).toBeFocused();
-      await owner.evaluate(() => (document.activeElement as HTMLElement).blur());
-      await expect.poll(() => owner.evaluate(() => document.activeElement === document.body)).toBe(true);
-      releaseRetry();
-      await expect.poll(async () => await status.first().innerText()).not.toBe(statusBefore);
-      await expect(panel.locator("#doctor-controls-title")).not.toBeFocused();
-      await expect.poll(() => owner.evaluate(() => document.activeElement === document.body)).toBe(true);
-      await owner.unroute("**/api/queue/pause");
-      const committed = await controlOf();
-      if (committed.paused) {
-        await request(owner, "/api/queue/pause", "POST", {
-          paused: false, expected_control_revision: committed.revision });
+      try {
+        await panel.getByRole("button", { name: pauseName, exact: true }).focus();
+        await owner.keyboard.press("Enter");
+        await expect(panel.getByRole("button", { name: retryName, exact: true })).toBeVisible();
+        // Unknown outcome: first Tab still lands on Retry (preserved witness).
+        await expect.poll(() => owner.evaluate(() => document.activeElement === document.body)).toBe(true);
+        await owner.keyboard.press("Tab");
+        await expect(panel.getByRole("button", { name: retryName, exact: true })).toBeFocused();
+        await owner.keyboard.press("Enter");
+        await expect.poll(() => heldRetry).toBe(1);
+        // Prove the retry is genuinely held in the UI, not just at the route:
+        // command button locked, no new committed status rendered yet.
+        await expect(panel.getByRole("button", { name: pauseName, exact: true })).toBeDisabled();
+        await expect(status).toHaveCount(0);
+        // User deliberately moves focus away while held, then lets it fall to body.
+        await owner.locator("h1").focus();
+        await expect(owner.locator("h1")).toBeFocused();
+        await owner.evaluate(() => (document.activeElement as HTMLElement).blur());
+        await expect.poll(() => owner.evaluate(() => document.activeElement === document.body)).toBe(true);
+        expect(heldRetry).toBe(1);
+        // Start observing focus BEFORE releasing the retry. Any focusin during
+        // completion is recorded, classified for the Doctor heading/result.
+        await owner.evaluate((text: string) => {
+          const host = window as FocusProbeWindow;
+          if (host.__doctorFocusProbe) throw new Error("Doctor focus probe already installed");
+          const events: string[] = [];
+          const record = (event: FocusEvent) => {
+            const target = event.target;
+            if (!(target instanceof HTMLElement)) { events.push("non-element"); return; }
+            if (target.id === "doctor-controls-title") events.push("doctor-heading");
+            else if (target.matches("p[role='status'][tabindex='-1']") &&
+              target.closest("section[aria-labelledby='doctor-controls-title']") &&
+              target.textContent?.includes(text)) events.push("doctor-result");
+            else events.push(`${target.tagName.toLowerCase()}#${target.id || "(no-id)"}`);
+          };
+          document.addEventListener("focusin", record, true);
+          host.__doctorFocusProbe = { events, stop: () => {
+            document.removeEventListener("focusin", record, true);
+            delete host.__doctorFocusProbe;
+            return [...events];
+          } };
+        }, committedText);
+        try {
+          releaseRetry();
+          // New committed status, anchored to the exact new control revision.
+          await expect(status).toHaveCount(1);
+          await expect(status).toContainText(
+            new RegExp(`(?:^|\\D)${before.revision + 1}(?:\\D|$)`));
+          await expect(panel.getByRole("button", { name: retryName, exact: true })).toHaveCount(0);
+          // Refreshed panel: Resume enabled proves stale cleared, busy false,
+          // recovery unlocked -- the state in which the focus effect can run.
+          await expect(panel.getByRole("button", { name: resumeName, exact: true })).toBeEnabled();
+          await settleFrames(owner);
+          const focusEvents = await owner.evaluate(() =>
+            (window as FocusProbeWindow).__doctorFocusProbe?.stop() ?? ["probe-missing"]);
+          // Focus never moved during completion -- not to the Doctor heading,
+          // not to the result, not anywhere -- and still rests on body.
+          expect(focusEvents).toEqual([]);
+          await expect.poll(() => owner.evaluate(() => document.activeElement === document.body)).toBe(true);
+          await expect(panel.locator("#doctor-controls-title")).not.toBeFocused();
+        } finally {
+          await owner.evaluate(() =>
+            (window as FocusProbeWindow).__doctorFocusProbe?.stop()).catch(() => undefined);
+        }
+      } finally {
+        releaseRetry();
+        await owner.unroute("**/api/queue/pause");
       }
+      const committed = await controlOf();
+      expect(committed).toEqual({ paused: true, revision: before.revision + 1 });
+      await request(owner, "/api/queue/pause", "POST", {
+        paused: false, expected_control_revision: committed.revision });
       await expect.poll(async () => (await controlOf()).paused).toBe(false);
     };
-    await noStealRetry(doctor, "Pause admission", "Retry the uncertain change",
-      "Requested change committed");
+    await noStealRetry(doctor, "Pause admission", "Resume admission",
+      "Retry the uncertain change", "Requested change committed");
     // The API restore left the open panel stale; reopen it for the AR pass.
     await doctor.getByRole("button", { name: "Close", exact: true }).click();
     await owner.getByRole("button", { name: "Queue controls" }).click();
@@ -1129,8 +1194,8 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await expect(doctorAr.getByRole("button", { name: "إغلاق", exact: true })).toBeFocused();
     await owner.unroute("**/api/queue/pause");
     await expect.poll(async () => (await controlOf()).paused).toBe(false);
-    await noStealRetry(doctorAr, "إيقاف القبول", "أعد محاولة التغيير غير المؤكد",
-      "تم تنفيذ التغيير المطلوب");
+    await noStealRetry(doctorAr, "إيقاف القبول", "استئناف القبول",
+      "أعد محاولة التغيير غير المؤكد", "تم تنفيذ التغيير المطلوب");
     await doctorAr.getByRole("button", { name: "إغلاق", exact: true }).click();
     await owner.getByRole("button", { name: "English", exact: true }).click();
     await expect(owner.locator("html")).toHaveAttribute("lang", "en");
@@ -1340,26 +1405,159 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await expect(owner.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
     const doctorEntry = (await queueOf(owner, today, "MAIN")).entries[0];
     if (!doctorEntry) throw new Error("Missing Doctor control target");
-    const doctorPanel = await openDoctor(owner, doctorEntry.patient_name, "MAIN");
-    await expect(doctorPanel.getByRole("button", { name: "Issue additional-case approval" })).toBeEnabled();
-    await expect(doctorPanel.getByRole("button", { name: "Next", exact: true })).toBeVisible();
-    const releasePause = await heldPost(owner, "**/api/queue/pause");
-    await doctorPanel.getByRole("button", { name: "Pause admission" }).click();
-    await expect(doctorPanel.getByRole("button", { name: "Pause admission" })).toBeDisabled();
-    await expect(doctorPanel.getByRole("button", { name: "Issue additional-case approval" })).toBeDisabled();
-    // The Owner's own lane-level control is part of the same guarded context.
-    await expect(owner.getByRole("button", { name: "Queue controls" })).toBeDisabled();
-    // Single-page discovery in this fixture: assert the lock leaves both pager controls inert.
-    await expect(doctorPanel.getByRole("button", { name: "Previous", exact: true })).toBeDisabled();
-    await expect(doctorPanel.getByRole("button", { name: "Next", exact: true })).toBeDisabled();
-    await expect(doctorPanel.getByRole("button", { name: "Close", exact: true })).toBeDisabled();
-    releasePause();
-    await expect(doctorPanel.getByRole("button", { name: "Resume admission" })).toBeVisible();
-    await owner.unroute("**/api/queue/pause");
-    await expect(owner.getByRole("button", { name: "Queue controls" })).toBeEnabled();
-    await doctorPanel.getByRole("button", { name: "Resume admission" }).click();
-    await expect(doctorPanel.getByRole("button", { name: "Pause admission" })).toBeVisible();
-    await doctorPanel.getByRole("button", { name: "Close", exact: true }).click();
+    const controlBeforePending = await queueOf(owner, today, "MAIN");
+    expect(controlBeforePending.paused).toBe(false);
+    type PendingDiscovery = {
+      appointment_id: string; date: string; lane: string; control_revision: number;
+      limit: number; offset: number; total: number;
+      items: { id: string; issued_at?: string; expires_at: string }[];
+    };
+    const discoveryPath = (offset: number) =>
+      `/api/queue/admission-confirmations/revocable?appointment_id=${doctorEntry.appointment_id}` +
+      `&date=${today}&lane=MAIN&limit=10&offset=${offset}`;
+    // The real authorized discovery GET for this exact disposable
+    // Owner/appointment/date/lane succeeds before any projection exists.
+    // Server ordering, pagination and authorization remain proven by the
+    // signed API/DB tests; the projection below only gives the browser a
+    // three-page pager to lock.
+    const realDiscovery = await request<PendingDiscovery>(owner, discoveryPath(0));
+    expect(realDiscovery.data).toMatchObject({
+      appointment_id: doctorEntry.appointment_id, date: today, lane: "MAIN", limit: 10, offset: 0 });
+    expect(realDiscovery.data.control_revision).toBeGreaterThanOrEqual(0);
+    expect(realDiscovery.data.items.length).toBeLessThanOrEqual(10);
+
+    // TEST-ONLY three-page projection (total 25: pages of 10/10/5), not
+    // server state. Each projected page is served only after the real
+    // authorized GET for that exact offset succeeds, and preserves its
+    // appointment/date/lane/control_revision/limit/offset and envelope
+    // revision; only total and items are synthetic. The synthetic ids are
+    // never selected or revoked.
+    const projectedTotal = 25;
+    const projectedId = (n: number) =>
+      `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const projectedIssuedAt = new Date().toISOString();
+    const projectedExpiresAt = new Date(Date.now() + 30 * 60_000).toISOString();
+    const discoveryOffsets: number[] = [];
+    const unexpectedDiscovery: string[] = [];
+    const discoveryPattern = /\/api\/queue\/admission-confirmations\/revocable(?:\?|$)/;
+    const discoveryHandler = async (route: Route) => {
+      const url = new URL(route.request().url());
+      const params = url.searchParams;
+      const exact = route.request().method() === "GET" && url.origin === origin &&
+        url.pathname === "/api/queue/admission-confirmations/revocable" &&
+        [...params.keys()].join(",") === "appointment_id,date,lane,limit,offset" &&
+        params.get("appointment_id") === doctorEntry.appointment_id &&
+        params.get("date") === today && params.get("lane") === "MAIN" &&
+        params.get("limit") === "10" && ["0", "10", "20"].includes(params.get("offset") ?? "");
+      if (!exact) {
+        unexpectedDiscovery.push(route.request().method() + " " + url.pathname + url.search);
+        await route.continue();
+        return;
+      }
+      const offset = Number(params.get("offset"));
+      discoveryOffsets.push(offset);
+      const response = await route.fetch();
+      const payload = response.status() === 200
+        ? await response.json() as Envelope<PendingDiscovery> : null;
+      if (!payload || payload.data.appointment_id !== doctorEntry.appointment_id ||
+          payload.data.date !== today || payload.data.lane !== "MAIN" ||
+          payload.data.limit !== 10 || payload.data.offset !== offset) {
+        unexpectedDiscovery.push(`real-discovery:${response.status()}:${offset}`);
+        await route.fulfill({ response });
+        return;
+      }
+      const items = Array.from(
+        { length: Math.min(10, projectedTotal - offset) }, (_, index) => {
+          const n = offset + index + 1;
+          return { id: projectedId(n), issued_at: projectedIssuedAt, expires_at: projectedExpiresAt };
+        });
+      await route.fulfill({ status: 200, contentType: "application/json",
+        body: JSON.stringify({ ...payload, data: { ...payload.data, total: projectedTotal, items } }) });
+    };
+    let releasePause: (() => void) | undefined;
+    await owner.route(discoveryPattern, discoveryHandler);
+    try {
+      const doctorPanel = await openDoctor(owner, doctorEntry.patient_name, "MAIN");
+      const previous = doctorPanel.getByRole("button", { name: "Previous", exact: true });
+      const next = doctorPanel.getByRole("button", { name: "Next", exact: true });
+      await expect(doctorPanel.getByRole("button", { name: "Issue additional-case approval" })).toBeEnabled();
+      await expect(doctorPanel.getByText("1\u201310 / 25", { exact: true })).toBeVisible();
+      await expect(previous).toBeDisabled();
+      await expect(next).toBeEnabled();
+      // Navigate to the second page: rendered, with both pager buttons enabled.
+      await next.click();
+      await expect(doctorPanel.getByText("11\u201320 / 25", { exact: true })).toBeVisible();
+      await expect(doctorPanel.getByRole("radio")).toHaveCount(10);
+      await expect(doctorPanel.getByRole("radio",
+        { name: `Additional-case approval ${projectedId(11)}`, exact: true })).toBeVisible();
+      await expect(doctorPanel.getByRole("radio",
+        { name: `Additional-case approval ${projectedId(20)}`, exact: true })).toBeVisible();
+      await expect(previous).toBeEnabled();
+      await expect(next).toBeEnabled();
+      expect(unexpectedDiscovery).toEqual([]);
+      expect(discoveryOffsets[discoveryOffsets.length - 1]).toBe(10);
+
+      // Hold a real committed Pause response; the pending guarded context
+      // must lock the pager from a both-enabled state, not from page bounds.
+      releasePause = await heldPost(owner, "**/api/queue/pause");
+      await doctorPanel.getByRole("button", { name: "Pause admission" }).click();
+      try {
+        await expect(doctorPanel.getByRole("button", { name: "Pause admission" })).toBeDisabled();
+        await expect(doctorPanel.getByRole("button", { name: "Issue additional-case approval" })).toBeDisabled();
+        // The Owner's own lane-level control is part of the same guarded context.
+        await expect(owner.getByRole("button", { name: "Queue controls" })).toBeDisabled();
+        await expect(previous).toBeDisabled();
+        await expect(next).toBeDisabled();
+        await expect(doctorPanel.getByRole("button", { name: "Close", exact: true })).toBeDisabled();
+        await expect(doctorPanel.getByRole("radio").first()).toBeDisabled();
+        // Attempting to page while held sends no paging request and the
+        // second page stays put. Force clicks deliver real mouse events to
+        // the disabled buttons; a disabled button fires no click.
+        const offsetsWhileHeld = [...discoveryOffsets];
+        await next.click({ force: true });
+        await previous.click({ force: true });
+        await settleFrames(owner);
+        expect(discoveryOffsets).toEqual(offsetsWhileHeld);
+        await expect(doctorPanel.getByText("11\u201320 / 25", { exact: true })).toBeVisible();
+        await expect(previous).toBeDisabled();
+        await expect(next).toBeDisabled();
+        expect(unexpectedDiscovery).toEqual([]);
+      } finally {
+        releasePause();
+      }
+
+      // Pager unlocks on the same second page and navigates again both ways.
+      await expect(doctorPanel.getByRole("button", { name: "Resume admission" })).toBeEnabled();
+      await expect(owner.getByRole("button", { name: "Queue controls" })).toBeEnabled();
+      await expect(doctorPanel.getByText("11\u201320 / 25", { exact: true })).toBeVisible();
+      await expect(previous).toBeEnabled();
+      await expect(next).toBeEnabled();
+      await next.click();
+      await expect(doctorPanel.getByText("21\u201325 / 25", { exact: true })).toBeVisible();
+      await expect(doctorPanel.getByRole("radio")).toHaveCount(5);
+      await expect(previous).toBeEnabled();
+      await expect(next).toBeDisabled();
+      await previous.click();
+      await expect(doctorPanel.getByText("11\u201320 / 25", { exact: true })).toBeVisible();
+      await expect(previous).toBeEnabled();
+      await expect(next).toBeEnabled();
+      expect(discoveryOffsets[discoveryOffsets.length - 1]).toBe(10);
+      expect(unexpectedDiscovery).toEqual([]);
+
+      // Restore the unpaused state through the UI, with server readback:
+      // exactly the Pause and Resume transitions (+2 control revisions).
+      await doctorPanel.getByRole("button", { name: "Resume admission" }).click();
+      await expect(doctorPanel.getByRole("button", { name: "Pause admission" })).toBeEnabled();
+      const restored = await queueOf(owner, today, "MAIN");
+      expect(restored.paused).toBe(false);
+      expect(restored.control_revision).toBe(controlBeforePending.control_revision + 2);
+      await doctorPanel.getByRole("button", { name: "Close", exact: true }).click();
+      await expect(doctorPanel).toHaveCount(0);
+    } finally {
+      releasePause?.();
+      await owner.unroute("**/api/queue/pause");
+      await owner.unroute(discoveryPattern, discoveryHandler);
+    }
 
     console.log("US5_PHASE explicit-sign-out");
     // Explicit Sign out with queue state and an unresolved recovery present:
