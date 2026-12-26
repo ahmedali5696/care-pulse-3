@@ -4,6 +4,8 @@ import { createRequire } from "node:module";
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync, appendFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { collectSessionSecrets, sanitizeAriaSnapshot, sanitizeMetricsUrl, sanitizePrivacySurface } from "./lib/privacy-surface.mjs";
+import { createFailNextHandler, isFailNextPath } from "./lib/fail-next.mjs";
+import { diagnosticEntry, safeErrorCode, safeErrorName } from "./lib/diagnostics.mjs";
 
 const require = createRequire(new URL("../../apps/web/package.json", import.meta.url));
 const { chromium } = require("@playwright/test");
@@ -35,6 +37,22 @@ const redact = value => {
   }
   return text;
 };
+// Privacy-safe exit diagnostics: lifecycle stages, status codes and error
+// names only; never bodies, headers, URLs beyond the armed pattern, or
+// credentials. Written synchronously so a dying driver still leaves evidence.
+const diagnosticsFile = workDir + "/exit-diagnostics.jsonl";
+const diagnose = entry => {
+  try {
+    const clean = diagnosticEntry(entry, { at: new Date().toISOString(), role, pid: process.pid });
+    appendFileSync(diagnosticsFile, JSON.stringify(clean) + "\n");
+  } catch { /* diagnostics must never mask the fault */ }
+};
+const fatalDiagnose = (event, error) => {
+  diagnose({ event, errorName: safeErrorName(error), errorCode: safeErrorCode(error) });
+  process.exit(1);
+};
+process.on("unhandledRejection", error => fatalDiagnose("unhandled-rejection", error));
+process.on("uncaughtException", error => fatalDiagnose("uncaught-exception", error));
 
 const browser = await chromium.launch({
   headless: false,
@@ -49,6 +67,10 @@ const context = await browser.newContext({ locale: "en-US", serviceWorkers: "blo
 await context.route("**/*", route =>
   [origin, mailOrigin].includes(new URL(route.request().url()).origin) ? route.continue() : route.abort());
 const page = await context.newPage();
+browser.on("disconnected", () => diagnose({ event: "browser-disconnected" }));
+context.on("close", () => diagnose({ event: "context-close" }));
+page.on("crash", () => diagnose({ event: "page-crash" }));
+page.on("close", () => diagnose({ event: "page-close" }));
 const consoleErrors = [];
 page.on("console", message => { if (message.type() === "error") consoleErrors.push(message.text()); });
 page.on("pageerror", error => consoleErrors.push(String(error)));
@@ -116,6 +138,8 @@ function allowedApi(method, path) {
   }
   return false;
 }
+
+let failNextState = { stage: "not-armed", forwardedStatus: null, replaced: false };
 
 for (;;) {
   const files = readdirSync(cmdDir).filter(file => file.endsWith(".json")).sort();
@@ -211,6 +235,51 @@ for (;;) {
           };
         });
         break;
+      case "speechWitness": {
+        // Structural witness only: presence booleans for the expected cues
+        // plus focus identity. Live-region text is read in memory and never
+        // serialized, so patient/credential text cannot enter evidence.
+        const cues = Array.isArray(command.cues) ? command.cues.filter(cue => typeof cue === "string").slice(0, 8) : [];
+        result = await page.evaluate(async cuesToFind => {
+          const domPath = node => {
+            const parts = [];
+            for (let current = node; current && current.nodeType === 1 && current !== document.documentElement; current = current.parentElement) {
+              const index = current.parentElement ? Array.prototype.indexOf.call(current.parentElement.children, current) + 1 : 1;
+              parts.unshift(current.tagName.toLowerCase() + ":nth-child(" + index + ")");
+            }
+            return parts.join(">").slice(0, 400);
+          };
+          const readStatuses = () =>
+            [...document.querySelectorAll('[role="status"],[role="alert"]')]
+              .map(element => (element.innerText ?? "").trim())
+              .filter(Boolean);
+          const cuesRendered = statuses => cuesToFind.every(cue => statuses.some(text => text.includes(cue)));
+          // Announcement rendering is asynchronous; poll briefly so the
+          // witness is synchronized with the outcome it accompanies.
+          let statuses = readStatuses();
+          const deadline = Date.now() + 3000;
+          while (!cuesRendered(statuses) && Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 200));
+            statuses = readStatuses();
+          }
+          const active = document.activeElement;
+          const alertCount = [...document.querySelectorAll('[role="alert"]')]
+            .map(element => (element.innerText ?? "").trim())
+            .filter(Boolean).length;
+          return {
+            path: location.pathname,
+            lang: document.documentElement.lang,
+            dir: document.documentElement.dir,
+            statusCount: statuses.length,
+            alertCount,
+            cuePresent: cuesToFind.map(cue => statuses.some(text => text.includes(cue))),
+            focusTag: active?.tagName ?? null,
+            focusRole: active?.getAttribute?.("role") ?? null,
+            focusDomPath: active ? domPath(active) : null,
+          };
+        }, cues);
+        break;
+      }
       case "text":
         result = { text: (await page.locator(command.selector).first().innerText()).trim() };
         break;
@@ -300,18 +369,30 @@ for (;;) {
         break;
       }
       case "failNext": {
+        if (!isFailNextPath(command.pathContains) || command.method !== "POST") {
+          throw new Error("failNext path or method not allowed");
+        }
         const pattern = "**" + command.pathContains;
-        let armed = true;
-        const handler = async route => {
-          if (!armed || route.request().method() !== command.method) { await route.continue(); return; }
-          armed = false;
-          await page.unroute(pattern, handler);
-          await route.fulfill({ status: command.status ?? 502, contentType: "application/json", body: "{}" });
-        };
+        failNextState = { stage: "armed", forwardedStatus: null, replaced: false };
+        const handler = createFailNextHandler({
+          method: command.method, origin, fetchOrigin: transport,
+          onEvent: event => {
+            failNextState = {
+              stage: event.stage,
+              forwardedStatus: event.stage === "forwarded" ? event.status : failNextState.forwardedStatus,
+              replaced: event.stage === "replaced" ? true : failNextState.replaced,
+            };
+            log({ event: "failNext", ...event }); diagnose({ event: "failNext", ...event });
+          },
+        });
         await page.route(pattern, handler);
+        diagnose({ event: "failNext", stage: "armed", method: command.method });
         result = { armed: pattern, method: command.method };
         break;
       }
+      case "failNextState":
+        result = { ...failNextState };
+        break;
       case "login": {
         if (!process.env.CP_NR_EMAIL || !process.env.CP_NR_PASSWORD) throw new Error("credential environment missing");
         await page.goto(origin + "/auth/login", { waitUntil: "load" });

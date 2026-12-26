@@ -186,9 +186,12 @@ export default function ReceptionPage() {
       {owner && main && <button type="button" className="button-secondary" disabled={recovery.locked || phase !== "ready"}
         onClick={event => openDoctorControls(event.currentTarget)}>{t("doctorControlsLane")}</button>}
     </div>
-    {announcement && <p role={announcement.role} className={announcement.role === "alert" ? styles.error : styles.status}>
-      {t(announcement.key)}
-    </p>}
+    <p role="status" className={announcement?.role === "status" ? styles.status : styles.visuallyHidden}>
+      {announcement?.role === "status" ? t(announcement.key) : null}
+    </p>
+    <p role="alert" className={announcement?.role === "alert" ? styles.error : styles.visuallyHidden}>
+      {announcement?.role === "alert" ? t(announcement.key) : null}
+    </p>
     {!date && <p className={styles.muted}>{t("chooseDate")}</p>}
     {phase === "loading" && <p role="status">{t("loading")}</p>}
     {phase === "error" && <p role="alert" className={styles.error}>{t("errorRefresh")}</p>}

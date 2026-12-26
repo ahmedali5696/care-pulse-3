@@ -281,11 +281,13 @@ export function DoctorControlsPanel({ lane, entry, stale, onClose, onRefresh }: 
       </button>}
     </div>
     {commandError && <p role="alert" className={styles.error}>{t("errorRefresh")}</p>}
-    {pauseReconciliation && <p role="status" ref={pauseStatus} tabIndex={-1} className={styles.status}>
-      {t("recoveryCommitted")}: {pauseReconciliation.committed.paused ? t("paused") : t("open")} · {t("controlRevision")} <bdi dir="ltr" className={styles.numeric}>{pauseReconciliation.committed.control_revision}</bdi>
-      {pauseReconciliation.current.control_revision !== pauseReconciliation.committed.control_revision &&
-        <> · {t("recoveryCurrentState")}: {pauseReconciliation.current.paused ? t("paused") : t("open")} · {t("controlRevision")} <bdi dir="ltr" className={styles.numeric}>{pauseReconciliation.current.control_revision}</bdi></>}
-    </p>}
+    <p role="status" ref={pauseStatus} tabIndex={-1} className={pauseReconciliation ? styles.status : styles.visuallyHidden}>
+      {pauseReconciliation && <>
+        {t("recoveryCommitted")}: {pauseReconciliation.committed.paused ? t("paused") : t("open")} · {t("controlRevision")} <bdi dir="ltr" className={styles.numeric}>{pauseReconciliation.committed.control_revision}</bdi>
+        {pauseReconciliation.current.control_revision !== pauseReconciliation.committed.control_revision &&
+          <> · {t("recoveryCurrentState")}: {pauseReconciliation.current.paused ? t("paused") : t("open")} · {t("controlRevision")} <bdi dir="ltr" className={styles.numeric}>{pauseReconciliation.current.control_revision}</bdi></>}
+      </>}
+    </p>
     {pauseCommand.unknown && <RetryUnknown
       onRetry={() => {
         if (!pauseCommand.unknown) return;

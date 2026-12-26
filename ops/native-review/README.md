@@ -99,7 +99,16 @@ is revoked and then verified absent from Owner revocable discovery before
 pause/mode are restored (each restore independent); an unverified revocation
 records cleanup `approval=failed` (sticky across locales) with an `NR-E12`
 blocker and fails the run. The packet retains only the scenario artifacts
-and a minimal command record. A run that cannot clean up its owned processes, restore settings or
+and a minimal command record. Per-role session exit diagnostics (enumerated lifecycle
+stages, forward status codes and process exit codes only; never bodies,
+headers or credentials) are retained as `sessions/<role>/exit-diagnostics.jsonl`.
+Lost-response fault injection forwards the original request exactly once
+through the mapped loopback transport and replaces only a successful (2xx)
+first reply (non-2xx passes through; failed forwards abort), and lets
+the application's identical idempotent retry replay against the server
+receipt store. Speech captures carry a synchronized structural witness
+(`speech/*.witness.json`: cue-presence booleans and focus identity only,
+distinguishing rendered announcements from speech-capture failures). A run that cannot clean up its owned processes, restore settings or
 verify the runtime exits non-zero.
 
 Normal supported conditions are: runtime initialized and reachable, NVDA

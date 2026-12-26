@@ -526,6 +526,10 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     }
 
     console.log("US5_PHASE placement");
+    // U-05: success live region is mounted before command execution and keeps identity.
+    const placementStatusRegion = reception.locator("p[role='status']");
+    await expect(placementStatusRegion).toHaveCount(1);
+    await placementStatusRegion.evaluate(node => { (node as HTMLElement & { __u05?: string }).__u05 = "placement-live"; });
     const cursorBefore = await cursorOf(reception);
     await reception.getByRole("button", { name: "Manual Routine placement" }).click();
     let placement = reception.getByRole("region", { name: "Manual Routine placement" });
@@ -534,6 +538,7 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await placement.getByLabel("Reason").fill("Synthetic U-05 Routine placement");
     await placement.getByRole("button", { name: "Save placement" }).click();
     await expect(reception.getByText("The change was confirmed and the queue was refreshed.", { exact: true })).toBeVisible();
+    expect(await placementStatusRegion.evaluate(node => (node as HTMLElement & { __u05?: string }).__u05)).toBe("placement-live");
     await expect(placement).toHaveCount(0);
     const placed = await queueOf(reception, today, "MAIN");
     expect(placed.entries.filter(entry => entry.classification === "ROUTINE").map(entry => entry.appointment_id))
@@ -541,6 +546,33 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     expect(await cursorOf(reception)).toBe(cursorBefore);
     expect((await queueOf(reception, today, "EMERGENCY")).entries.map(entry => entry.appointment_id))
       .toEqual([firstEmergency.id, secondEmergency.id]);
+
+    // U-05: consecutive successful placement operations announce on the same live region.
+    await reception.getByRole("button", { name: "Manual Routine placement" }).click();
+    placement = reception.getByRole("region", { name: "Manual Routine placement" });
+    await expect(placement).toBeVisible();
+    await placement.getByRole("button", { name: `Move ${nameOf(alpha)} up` }).click();
+    await placement.getByLabel("Reason").fill("Synthetic U-05 Routine placement follow-up");
+    await placement.getByRole("button", { name: "Save placement" }).click();
+    await expect(reception.getByText("The change was confirmed and the queue was refreshed.", { exact: true })).toBeVisible();
+    expect(await placementStatusRegion.evaluate(node => (node as HTMLElement & { __u05?: string }).__u05)).toBe("placement-live");
+    await expect(placement).toHaveCount(0);
+    const placedAgain = await queueOf(reception, today, "MAIN");
+    expect(placedAgain.entries.filter(entry => entry.classification === "ROUTINE").map(entry => entry.appointment_id))
+      .toEqual([alphaBooked.id, bravoBooked.id]);
+
+    await reception.getByRole("button", { name: "Manual Routine placement" }).click();
+    placement = reception.getByRole("region", { name: "Manual Routine placement" });
+    await expect(placement).toBeVisible();
+    await placement.getByRole("button", { name: `Move ${nameOf(bravo)} up` }).click();
+    await placement.getByLabel("Reason").fill("Synthetic U-05 Routine placement restore");
+    await placement.getByRole("button", { name: "Save placement" }).click();
+    await expect(reception.getByText("The change was confirmed and the queue was refreshed.", { exact: true })).toBeVisible();
+    expect(await placementStatusRegion.evaluate(node => (node as HTMLElement & { __u05?: string }).__u05)).toBe("placement-live");
+    await expect(placement).toHaveCount(0);
+    const placedRestored = await queueOf(reception, today, "MAIN");
+    expect(placedRestored.entries.filter(entry => entry.classification === "ROUTINE").map(entry => entry.appointment_id))
+      .toEqual([bravoBooked.id, alphaBooked.id]);
 
     console.log("US5_PHASE stale-placement");
     await reception.getByRole("button", { name: "Manual Routine placement" }).click();
@@ -935,6 +967,10 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     // replayed for one durable effect. Distinct from the verified-receipt
     // recovery below, where no repeat POST may occur.
     const beforePauseLoss = await controlOf();
+    // U-05: success live region stays mounted before command execution; same node announces.
+    const pauseLiveRegion = doctor.locator("p[role='status'][tabindex='-1']");
+    await expect(pauseLiveRegion).toHaveCount(1);
+    await pauseLiveRegion.evaluate(node => { (node as HTMLElement & { __u05?: string }).__u05 = "pause-live"; });
     const pauseLossRequests: { body: string; key: string; marker: string }[] = [];
     const pauseLossBodies: string[] = [];
     await owner.route("**/api/queue/pause", async route => {
@@ -965,6 +1001,8 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     // Close inside the panel; the result stays in its live region.
     const committedStatus = doctor.locator("p[role='status']", { hasText: "Requested change committed" });
     await expect(committedStatus).toBeVisible();
+    // Same mounted live-region node announced the committed success (U-05).
+    expect(await pauseLiveRegion.evaluate(node => (node as HTMLElement & { __u05?: string }).__u05)).toBe("pause-live");
     await expect(doctor.locator("#doctor-controls-title")).toBeFocused();
     await owner.keyboard.press("Tab");
     await expect(doctor.getByRole("button", { name: "Close", exact: true })).toBeFocused();
@@ -1036,6 +1074,8 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await doctor.getByRole("button", { name: "Retry the uncertain change" }).click();
     await expect(doctor.getByText(/Requested change committed/)).toBeVisible();
     await expect(doctor.getByText(/Current state after a newer authorized change/)).toBeVisible();
+    // Same live region node, repeated success announcement (U-05).
+    expect(await pauseLiveRegion.evaluate(node => (node as HTMLElement & { __u05?: string }).__u05)).toBe("pause-live");
     // The receipt-driven retry added no POST of its own.
     expect(pausePosts).toBe(postsAfterIntervening);
     await owner.unroute(/\/api\/queue\?/);
