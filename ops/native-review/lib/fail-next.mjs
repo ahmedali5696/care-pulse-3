@@ -21,7 +21,10 @@ export function isFailNextPath(pathContains) {
 // the transport the driver process must use to reach the same service:
 // route.fetch runs in Node, outside the browser's host-resolver mapping, so
 // on this workstation it targets the mapped loopback port directly while
-// preserving path, query and every original header (including Host).
+// preserving path, query and the original browser request semantics. The
+// Host header is pinned to the original request authority because an
+// overridden fetch URL would rewrite it to the transport port and fail the
+// application's same-origin request-security contract.
 export function createFailNextHandler({ method, origin, fetchOrigin = origin, onEvent = () => {} }) {
   const emit = event => { try { onEvent(event); } catch { /* diagnostics never mask the fault */ } };
   let armed = true;
@@ -39,9 +42,16 @@ export function createFailNextHandler({ method, origin, fetchOrigin = origin, on
     emit({ stage: "forward-begin" });
     let forwarded = false;
     try {
+      const originalUrl = new URL(request.url());
       const forwardedUrl = new URL(request.url());
       forwardedUrl.port = new URL(fetchOrigin).port;
-      const response = await route.fetch({ url: forwardedUrl.href, maxRetries: 0, maxRedirects: 0 });
+      const originalHeaders = typeof request.headers === "function" ? request.headers() : {};
+      const response = await route.fetch({
+        url: forwardedUrl.href,
+        headers: { ...originalHeaders, host: originalUrl.host },
+        maxRetries: 0,
+        maxRedirects: 0,
+      });
       forwarded = true;
       emit({ stage: "forwarded", status: response.status() });
       if (response.status() >= 200 && response.status() < 300) {

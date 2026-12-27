@@ -1200,6 +1200,23 @@ function Invoke-PauseContract($Step, $Context) {
     }
 }
 
+function Wait-PlacementPanelReady([scriptblock]$CountRows, [scriptblock]$ReadAlert, [int]$MinRows = 2, [int]$Seconds = 20) {
+    $rows = 0
+    $panelError = ''
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ($rows -lt $MinRows -and (Get-Date) -lt $deadline) {
+        $rows = [int](& $CountRows)
+        if ($rows -ge $MinRows) { break }
+        $alertCount = [int](& $ReadAlert 'count')
+        if ($alertCount -gt 0) {
+            $panelError = [string](& $ReadAlert 'text')
+            break
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    return [pscustomobject]@{ Rows = $rows; Error = $panelError }
+}
+
 function Invoke-PlacementExercise($Step, $Context) {
     $session = Get-RoleSession $Context 'RECEPTIONIST'
     $phase = 'snapshot'
@@ -1221,19 +1238,12 @@ function Invoke-PlacementExercise($Step, $Context) {
     $phase = 'panel'
     [void](Send-SessionCommand $session @{ cmd = 'click'; selector = 'section[aria-labelledby="lane-MAIN"] header button.button-secondary' })
     [void](Send-SessionCommand $session @{ cmd = 'waitFor'; selector = '#placement-title' })
-    $rows = 0
-    $panelError = ''
-    $deadline = (Get-Date).AddSeconds(20)
-    while ($rows -lt 2 -and (Get-Date) -lt $deadline) {
-        $rows = (Send-SessionCommand $session @{ cmd = 'count'; selector = 'section[aria-labelledby="placement-title"] ol li' }).count
-        if ($rows -ge 2) { break }
-        $alert = Send-SessionCommand $session @{ cmd = 'count'; selector = 'section[aria-labelledby="placement-title"] [role=alert]' }
-        if ($alert.count) {
-            $panelError = (Send-SessionCommand $session @{ cmd = 'text'; selector = 'section[aria-labelledby="placement-title"] [role=alert]' }).text
-            break
-        }
-        Start-Sleep -Milliseconds 500
-    }
+    $placementReady = Wait-PlacementPanelReady `
+        -CountRows { (Send-SessionCommand $session @{ cmd = 'count'; selector = 'section[aria-labelledby="placement-title"] ol li' }).count } `
+        -ReadAlert { param($kind) (Send-SessionCommand $session @{ cmd = $kind; selector = 'section[aria-labelledby="placement-title"] [role=alert]' }).$kind } `
+        -MinRows 2 -Seconds 20
+    $rows = $placementReady.Rows
+    $panelError = $placementReady.Error
     if ($rows -lt 2) { Stop-Blocked 'NR-E10' 'placement panel did not list two Routine rows' @{ count = $rows; panelError = $panelError } }
     Add-Cell $Context 'panel' 'PASS' '' @() @{ rows = $rows } | Out-Null
     $phase = 'move'
@@ -2043,8 +2053,14 @@ function Invoke-SpeechWalk($Step, $Context) {
                 if (-not @($placeItems.items).Count) { throw 'Manual Routine placement is not offered to this role' }
                 [void](Send-SessionCommand $session @{ cmd = 'click'; selector = $placeSelector })
                 [void](Send-SessionCommand $session @{ cmd = 'waitFor'; selector = '#placement-title' })
-                $placementRows = (Send-SessionCommand $session @{ cmd = 'count'; selector = 'section[aria-labelledby="placement-title"] ol li' }).count
-                if ($placementRows -lt 2) { throw 'fewer than two Routine rows; no placement recovery to exercise' }
+                $placementReady = Wait-PlacementPanelReady `
+                    -CountRows { (Send-SessionCommand $session @{ cmd = 'count'; selector = 'section[aria-labelledby="placement-title"] ol li' }).count } `
+                    -ReadAlert { param($kind) (Send-SessionCommand $session @{ cmd = $kind; selector = 'section[aria-labelledby="placement-title"] [role=alert]' }).$kind } `
+                    -MinRows 2 -Seconds 20
+                if ($placementReady.Rows -lt 2) {
+                    if ($placementReady.Error) { throw "placement panel did not list two Routine rows: $($placementReady.Error)" }
+                    throw 'fewer than two Routine rows; no placement recovery to exercise'
+                }
                 [void](Send-SessionCommand $session @{ cmd = 'click'; selector = 'section[aria-labelledby="placement-title"] ol li:first-child button:nth-of-type(2)' })
                 [void](Send-SessionCommand $session @{ cmd = 'fill'; selector = 'section[aria-labelledby="placement-title"] textarea'; value = 'Synthetic native review recovery' })
                 $witness = Invoke-LostResponseWitness $Context $session "S-RECEPTIONIST-$locale" '/api/queue/placement' 'POST' {
@@ -2696,6 +2712,18 @@ function Invoke-SelfTest {
         & $check ($incomplete.Threw -and @($incomplete.RevokedIds).Count -eq 0) 'an incomplete discovery page was accepted with receipt evidence'
         $unlisted = & $runCleanupCase @(& $newDiscoveryReply @('approval-concurrent')) 'approval-issued'
         & $check ($unlisted.Threw -and @($unlisted.RevokedIds).Count -eq 0) 'a receipt id absent from discovery was revoked'
+
+        # S2/M1 placement readiness: poll until rows are ready or an alert
+        # explains why the panel is not ready (async panel load).
+        $readyNow = Wait-PlacementPanelReady -CountRows { 2 } -ReadAlert { param($kind) if ($kind -eq 'count') { 0 } else { '' } } -MinRows 2 -Seconds 1
+        & $check ($readyNow.Rows -eq 2 -and $readyNow.Error -eq '') 'ready placement panel was not accepted'
+        $script:readyPoll = 0
+        $readyLater = Wait-PlacementPanelReady -CountRows { $script:readyPoll++; if ($script:readyPoll -lt 2) { 0 } else { 2 } } -ReadAlert { param($kind) if ($kind -eq 'count') { 0 } else { '' } } -MinRows 2 -Seconds 5
+        & $check ($readyLater.Rows -eq 2 -and $script:readyPoll -ge 2) 'async placement rows were not polled to readiness'
+        $alertReady = Wait-PlacementPanelReady -CountRows { 0 } -ReadAlert { param($kind) if ($kind -eq 'count') { 1 } else { 'Panel failed to load' } } -MinRows 2 -Seconds 1
+        & $check ($alertReady.Rows -eq 0 -and $alertReady.Error -eq 'Panel failed to load') 'placement panel alert did not stop readiness wait'
+        $notReady = Wait-PlacementPanelReady -CountRows { 1 } -ReadAlert { param($kind) if ($kind -eq 'count') { 0 } else { '' } } -MinRows 2 -Seconds 1
+        & $check ($notReady.Rows -eq 1 -and $notReady.Error -eq '') 'incomplete placement panel was accepted as ready'
 
         $verdict = [pscustomobject]@{
             PrivacyFailure = $null

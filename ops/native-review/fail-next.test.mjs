@@ -6,6 +6,8 @@
 // mapped to a disposable loopback port) against a receipt-store server:
 // exactly one durable effect, an identical idempotent retry, no redirect
 // following during forwarding, and no fallthrough to foreign origins.
+// The loopback server enforces the actual BFF request-security contract so
+// forwarded mutations keep normal browser request semantics.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createServer } from "node:http";
@@ -24,11 +26,28 @@ function readBody(request) {
   });
 }
 
+function requestSecurityProblem(request) {
+  const origin = request.headers.origin;
+  const host = request.headers.host;
+  const from = request.headers["sec-fetch-site"];
+  if (!origin || !host || request.headers["x-requested-with"] !== "XMLHttpRequest" ||
+      (from !== undefined && from !== "same-origin")) return "missing";
+  try {
+    const source = new URL(origin);
+    if (source.origin !== origin || source.host !== host || source.protocol !== new URL(ORIGIN).protocol) return "mismatch";
+  } catch { return "invalid"; }
+  return null;
+}
+
 async function startServer() {
-  const state = { effects: 0, requests: [], receipts: new Map(), getHits: 0, placementHits: 0, targetHits: 0 };
+  const state = { effects: 0, requests: [], receipts: new Map(), getHits: 0, placementHits: 0, targetHits: 0, securityRejects: [] };
   const server = createServer(async (request, response) => {
     const url = new URL(request.url, ORIGIN);
     const json = (status, value) => { response.writeHead(status, { "content-type": "application/json" }); response.end(JSON.stringify(value)); };
+    if (request.method === "POST" && (url.pathname === "/api/queue/pause" || url.pathname === "/api/queue/placement")) {
+      const problem = requestSecurityProblem(request);
+      if (problem) { state.securityRejects.push({ path: url.pathname, problem, host: request.headers.host, origin: request.headers.origin }); json(403, { error: "forbidden" }); return; }
+    }
     if (url.pathname === "/reception") { response.writeHead(200, { "content-type": "text/html" }); response.end("<title>CarePulse</title>ok"); return; }
     if (url.pathname === "/target") { state.targetHits++; json(200, { target: true }); return; }
     if (request.method === "GET" && url.pathname === "/api/queue/pause") { state.getHits++; json(200, { data: { paused: true } }); return; }
@@ -40,6 +59,10 @@ async function startServer() {
         body: await readBody(request),
         key: request.headers["idempotency-key"],
         marker: request.headers["x-carepulse-expected-session"],
+        host: request.headers.host,
+        origin: request.headers.origin,
+        requestedWith: request.headers["x-requested-with"],
+        secFetchSite: request.headers["sec-fetch-site"],
       };
       state.requests.push(recorded);
       if (recorded.key === "dummy-conflict-key") { json(409, { error: "conflict" }); return; }
@@ -80,6 +103,7 @@ const pauseCommand = {
     "content-type": "application/json",
     "idempotency-key": "dummy-idempotency-key-1",
     "x-carepulse-expected-session": "dummy-session-marker",
+    "x-requested-with": "XMLHttpRequest",
   },
   body: JSON.stringify({ paused: true, expected_control_revision: 6 }),
 };
@@ -127,7 +151,14 @@ test("first reply is replaced after exactly one forward; identical retry replays
     assert.equal(retry.json.data.control_revision, 7);
     assert.equal(state.effects, 1);
     assert.equal(state.requests.length, 2);
-    assert.deepEqual(state.requests[1], state.requests[0]);
+    assert.deepEqual(
+      (({ secFetchSite, ...rest }) => rest)(state.requests[1]),
+      (({ secFetchSite, ...rest }) => rest)(state.requests[0]),
+    );
+    assert.deepEqual(state.securityRejects, []);
+    assert.equal(state.requests[0].host, "127.0.0.1:3000");
+    assert.equal(state.requests[0].origin, ORIGIN);
+    assert.equal(state.requests[0].requestedWith, "XMLHttpRequest");
     assert.deepEqual(events.map(event => event.stage), ["forward-begin", "forwarded", "replaced"]);
     assert.equal(events[1].status, 200);
   } finally {
@@ -155,6 +186,7 @@ test("non-successful original reply passes through instead of simulating loss", 
     });
     assert.equal(result.status, 409);
     assert.equal(state.effects, 0);
+    assert.deepEqual(state.securityRejects, []);
     assert.deepEqual(events.map(event => event.stage), ["forward-begin", "forwarded", "passed-through"]);
     assert.equal(events[1].status, 409);
   } finally {
@@ -172,13 +204,22 @@ test("forwarding fetches a redirect without following it", { timeout: 90_000 }, 
     }));
     const result = await page.evaluate(async () => {
       const response = await fetch("/api/queue/placement", {
-        method: "POST", headers: { "content-type": "application/json" }, body: "{}", redirect: "manual",
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-requested-with": "XMLHttpRequest",
+          "idempotency-key": "dummy-idempotency-key-placement",
+          "x-carepulse-expected-session": "dummy-session-marker",
+        },
+        body: "{}",
+        redirect: "manual",
       });
       return response.type;
     });
     assert.equal(result, "opaqueredirect");
     assert.equal(state.placementHits, 1);
     assert.equal(state.targetHits, 0);
+    assert.deepEqual(state.securityRejects, []);
   } finally {
     await browser.close();
     server.close();
@@ -199,6 +240,7 @@ test("a failed forward aborts without a synthetic reply and disarms instead of t
     request: () => ({
       method: () => "POST",
       url: () => ORIGIN + "/api/queue/pause",
+      headers: () => ({ "content-type": "application/json", "x-requested-with": "XMLHttpRequest", origin: ORIGIN }),
     }),
     fetch: async options => { fetchCalls++; fetchOptions = options; throw new Error("connection reset"); },
     fulfill: async options => { fulfilled = options; },
@@ -212,6 +254,9 @@ test("a failed forward aborts without a synthetic reply and disarms instead of t
   assert.equal(fetchOptions.maxRedirects, 0);
   assert.equal(new URL(fetchOptions.url).port, "13000");
   assert.equal(new URL(fetchOptions.url).pathname, "/api/queue/pause");
+  assert.equal(fetchOptions.headers.host, "127.0.0.1:3000");
+  assert.equal(fetchOptions.headers.origin, ORIGIN);
+  assert.equal(fetchOptions.headers["x-requested-with"], "XMLHttpRequest");
   await handler(route);
   assert.equal(fetchCalls, 1);
   assert.equal(fallbackCalls, 1);
