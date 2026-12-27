@@ -184,7 +184,7 @@ U-01 owns shared foundation in US1; no duplicate setup tasks. Apply these rules 
 
 **Canonical prerequisites:** U-01, B-12–15. **Scope:** W5-FR-016–019/033/043. **Trace:** FR-019–031/062/097/108; BR-011b/c/013–015/034/036/047/048; AC-08/15/17/25/26/38/42. **Independent test:** E1/E2/U1/R1, head/exception, placement and shared capacity.
 
-- [ ] T010 [US5] Build dated reception snapshot and Routine placement in `apps/web/app/(clinic)/reception/page.tsx`, `apps/web/components/queue/{lanes.tsx,placement.tsx}`, existing queue BFF route.
+- [X] T010 [US5] Build dated reception snapshot and Routine placement in `apps/web/app/(clinic)/reception/page.tsx`, `apps/web/components/queue/{lanes.tsx,placement.tsx}`, existing queue BFF route.
   - **Prerequisites:** U-05 U-01, B-12–15; Common rules.
   - [Canonical field/state binding](data-model.md#queue-and-admission-fields).
   - **Constrained fields:** [QueueQuery.date](data-model.md#queue-and-admission-fields), [QueueQuery.lane](data-model.md#queue-and-admission-fields), [QueueQuery.limit](data-model.md#queue-and-admission-fields), [QueueQuery.offset](data-model.md#queue-and-admission-fields).
@@ -198,7 +198,7 @@ U-01 owns shared foundation in US1; no duplicate setup tasks. Apply these rules 
   - **Acceptance/proof/stop:** E1 before E2, U1 before R1 independently; placement changes Routine only, missing reason/wrong date/class/state/stale denied; Urgent/Emergency/cursor unchanged; stale old head refresh. Source: [Queue and admission fields](data-model.md#queue-and-admission-fields); `queue/contracts.py:QueueQuery`, `queue/queries.py:dated_queue_projection`, `queue/placement.py:PlacementCommand,PlacementEntry`; UI U-05; B-12/13. No SSE until U-10 or generic reorder.
   - **PROPOSED amendment (2026-12-21) — PO AND SECURITY APPROVAL REQUIRED; the criteria above are unchanged:** Send exactly one expected-session marker on GET `/api/queue` and POST `/api/queue/placement` (every page, refetch and retry) under the [proposed eight-pair allowlist](contracts/http.md#proposed-u-05-queue-routemethod-additions-po-and-security-approval-required). Anchor Reception's placement, refresh, pagination, close and locale actions in the existing R02 shell lock/recovery: no exit or context replacement while unresolved; exact-key original-body recovery; authority loss clears selection, pages, form, receipt and recovery. Record actual exit/Back/BFCache behavior without claiming persisted restoration. See [proposed acceptance evidence](quickstart.md#proposed-u-05-acceptance-and-security-evidence-po-and-security-approval-required).
 
-- [ ] T011 [US5] Implement admission and Doctor controls in `apps/web/components/queue/{admission.tsx,doctor-controls.tsx}`, `apps/web/app/(clinic)/reception/page.tsx`, existing queue/settings adapters.
+- [X] T011 [US5] Implement admission and Doctor controls in `apps/web/components/queue/{admission.tsx,doctor-controls.tsx}`, `apps/web/app/(clinic)/reception/page.tsx`, existing queue/settings adapters.
   - **Prerequisites:** U-05 U-01, B-12–15; T010.
   - [Canonical field/state binding](data-model.md#queue-and-admission-fields).
   - **Constrained fields:** [UsableConfirmationQuery.appointment_id](data-model.md#queue-and-admission-fields), [UsableConfirmationQuery.date](data-model.md#queue-and-admission-fields), [UsableConfirmationQuery.lane](data-model.md#queue-and-admission-fields).
