@@ -526,8 +526,9 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     }
 
     console.log("US5_PHASE placement");
-    // U-05: success live region is mounted before command execution and keeps identity.
-    const placementStatusRegion = reception.locator("p[role='status']");
+    // Persistent reception-page announcement, excluding RecoveryNotice and transient loading statuses.
+    const placementStatusRegion = reception.locator(
+      "#clinic-content > div > p[role='status']:has(+ p[role='alert'])");
     await expect(placementStatusRegion).toHaveCount(1);
     await placementStatusRegion.evaluate(node => { (node as HTMLElement & { __u05?: string }).__u05 = "placement-live"; });
     const cursorBefore = await cursorOf(reception);
@@ -537,9 +538,10 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await placement.getByRole("button", { name: `Move ${nameOf(bravo)} up` }).click();
     await placement.getByLabel("Reason").fill("Synthetic U-05 Routine placement");
     await placement.getByRole("button", { name: "Save placement" }).click();
-    await expect(reception.getByText("The change was confirmed and the queue was refreshed.", { exact: true })).toBeVisible();
-    expect(await placementStatusRegion.evaluate(node => (node as HTMLElement & { __u05?: string }).__u05)).toBe("placement-live");
     await expect(placement).toHaveCount(0);
+    await expect(placementStatusRegion).toHaveText("The change was confirmed and the queue was refreshed.");
+    await expect(placementStatusRegion).toBeVisible();
+    expect(await placementStatusRegion.evaluate(node => (node as HTMLElement & { __u05?: string }).__u05)).toBe("placement-live");
     const placed = await queueOf(reception, today, "MAIN");
     expect(placed.entries.filter(entry => entry.classification === "ROUTINE").map(entry => entry.appointment_id))
       .toEqual([bravoBooked.id, alphaBooked.id]);
@@ -554,9 +556,10 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await placement.getByRole("button", { name: `Move ${nameOf(alpha)} up` }).click();
     await placement.getByLabel("Reason").fill("Synthetic U-05 Routine placement follow-up");
     await placement.getByRole("button", { name: "Save placement" }).click();
-    await expect(reception.getByText("The change was confirmed and the queue was refreshed.", { exact: true })).toBeVisible();
-    expect(await placementStatusRegion.evaluate(node => (node as HTMLElement & { __u05?: string }).__u05)).toBe("placement-live");
     await expect(placement).toHaveCount(0);
+    await expect(placementStatusRegion).toHaveText("The change was confirmed and the queue was refreshed.");
+    await expect(placementStatusRegion).toBeVisible();
+    expect(await placementStatusRegion.evaluate(node => (node as HTMLElement & { __u05?: string }).__u05)).toBe("placement-live");
     const placedAgain = await queueOf(reception, today, "MAIN");
     expect(placedAgain.entries.filter(entry => entry.classification === "ROUTINE").map(entry => entry.appointment_id))
       .toEqual([alphaBooked.id, bravoBooked.id]);
@@ -567,9 +570,10 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await placement.getByRole("button", { name: `Move ${nameOf(bravo)} up` }).click();
     await placement.getByLabel("Reason").fill("Synthetic U-05 Routine placement restore");
     await placement.getByRole("button", { name: "Save placement" }).click();
-    await expect(reception.getByText("The change was confirmed and the queue was refreshed.", { exact: true })).toBeVisible();
-    expect(await placementStatusRegion.evaluate(node => (node as HTMLElement & { __u05?: string }).__u05)).toBe("placement-live");
     await expect(placement).toHaveCount(0);
+    await expect(placementStatusRegion).toHaveText("The change was confirmed and the queue was refreshed.");
+    await expect(placementStatusRegion).toBeVisible();
+    expect(await placementStatusRegion.evaluate(node => (node as HTMLElement & { __u05?: string }).__u05)).toBe("placement-live");
     const placedRestored = await queueOf(reception, today, "MAIN");
     expect(placedRestored.entries.filter(entry => entry.classification === "ROUTINE").map(entry => entry.appointment_id))
       .toEqual([bravoBooked.id, alphaBooked.id]);
@@ -1249,7 +1253,10 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await placement.getByRole("button", { name: `Move ${nameOf(foxtrot)} up` }).click();
     await placement.getByLabel("Reason").fill("Synthetic U-05 placement after admission");
     await placement.getByRole("button", { name: "Save placement" }).click();
-    await expect(reception.getByText("The change was confirmed and the queue was refreshed.", { exact: true })).toBeVisible();
+    await expect(placement).toHaveCount(0);
+    await expect(placementStatusRegion).toHaveText("The change was confirmed and the queue was refreshed.");
+    await expect(placementStatusRegion).toBeVisible();
+    expect(await placementStatusRegion.evaluate(node => (node as HTMLElement & { __u05?: string }).__u05)).toBe("placement-live");
     const afterAdmittedPlacement = await queueOf(reception, today, "MAIN");
     expect(afterAdmittedPlacement.entries.filter(entry => entry.classification === "ROUTINE")
       .map(entry => entry.appointment_id)).toEqual([foxtrotBooked.id, alphaBooked.id]);
@@ -1319,6 +1326,9 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     // Every exit class is exercised while one real Placement is held on its
     // committed response, so the same guarded context must survive each attempt.
     await expect(reception.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
+    // Detached recovery remounted the page; mark its persistent announcement for the held placement.
+    await expect(placementStatusRegion).toHaveCount(1);
+    await placementStatusRegion.evaluate(node => { (node as HTMLElement & { __u05?: string }).__u05 = "placement-live"; });
     const routineBeforeExit = (await queueOf(owner, today, "MAIN")).entries
       .filter(entry => entry.classification === "ROUTINE");
     expect(routineBeforeExit.length).toBeGreaterThanOrEqual(2);
@@ -1352,8 +1362,10 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await expect(reception).toHaveURL(/\/reception$/);
     await expect(recoveryRegion).toBeFocused();
     releasePlacement();
-    await expect(reception.getByText("The change was confirmed and the queue was refreshed.", { exact: true })).toBeVisible();
     await expect(placement).toHaveCount(0);
+    await expect(placementStatusRegion).toHaveText("The change was confirmed and the queue was refreshed.");
+    await expect(placementStatusRegion).toBeVisible();
+    expect(await placementStatusRegion.evaluate(node => (node as HTMLElement & { __u05?: string }).__u05)).toBe("placement-live");
     await reception.unroute("**/api/queue/placement");
     const routineAfterExit = (await queueOf(owner, today, "MAIN")).entries
       .filter(entry => entry.classification === "ROUTINE");
