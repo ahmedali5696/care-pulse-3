@@ -21,9 +21,10 @@ type TerminalIntent = "complete" | "cancel";
  * Return; the terminal command is never auto-submitted and always needs its
  * own fresh attestation or reason plus a separate submit.
  */
-export function CompletionPanel({ visit, doctor, clinicalHandle, refreshVisit, onSettled }: {
+export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshVisit, onSettled }: {
   visit: VisitDetail;
   doctor: boolean;
+  stale: boolean;
   clinicalHandle: () => ClinicalFormHandle | null;
   refreshVisit: () => Promise<VisitDetail | null>;
   onSettled: () => void;
@@ -42,7 +43,8 @@ export function CompletionPanel({ visit, doctor, clinicalHandle, refreshVisit, o
   const reasonRef = useRef<HTMLInputElement>(null);
   const gateHeading = useRef<HTMLHeadingElement>(null);
   const formId = useId();
-  const locked = recovery.locked || command.pending;
+  // Stale (unrevalidated) facts block every terminal action.
+  const locked = recovery.locked || command.pending || stale;
 
   useEffect(() => { if (gate) gateHeading.current?.focus(); }, [gate]);
   const gateRef = useRef<TerminalIntent | null>(null);
@@ -144,7 +146,7 @@ export function CompletionPanel({ visit, doctor, clinicalHandle, refreshVisit, o
   }
 
   function discardAndContinue() {
-    if (gateBusy || recovery.isLocked()) return;
+    if (gateBusy || recovery.isLocked() || stale) return;
     clinicalHandle()?.discard();
     setGateBusy(true);
     void continueAfterGate();
@@ -172,9 +174,9 @@ export function CompletionPanel({ visit, doctor, clinicalHandle, refreshVisit, o
       <h2 id={`${formId}-gate`} ref={gateHeading} tabIndex={-1}>{t("unsavedTitle")}</h2>
       <p className={styles.muted}>{t("unsavedIntro")}</p>
       <div className={styles.actions}>
-        <button type="button" className="button-primary" disabled={gateBusy || recovery.locked}
+        <button type="button" className="button-primary" disabled={gateBusy || recovery.locked || stale}
           onClick={saveAndContinue}>{t("saveAndContinue")}</button>
-        <button type="button" className="button-secondary" disabled={gateBusy || recovery.locked}
+        <button type="button" className="button-secondary" disabled={gateBusy || recovery.locked || stale}
           onClick={discardAndContinue}>{t("discardAndContinue")}</button>
         <button type="button" className="button-secondary"
           onClick={() => { setGate(null); setGateBusy(false); clinicalHandle()?.focusEditor(); }}>

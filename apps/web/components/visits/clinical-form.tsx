@@ -24,8 +24,9 @@ export type ClinicalFormHandle = {
  * the terminal state. The parent owns the unsaved-edit gate before either
  * terminal action through the registered handle.
  */
-export function ClinicalForm({ visit, onSaved, registerHandle }: {
+export function ClinicalForm({ visit, stale, onSaved, registerHandle }: {
   visit: VisitDetail;
+  stale: boolean;
   onSaved: () => void;
   registerHandle: (handle: ClinicalFormHandle | null) => void;
 }) {
@@ -40,7 +41,8 @@ export function ClinicalForm({ visit, onSaved, registerHandle }: {
   const formId = useId();
   const terminal = visit.status !== "In Examination";
   const dirty = hasUnsavedClinical(visit, draft);
-  const locked = recovery.locked || command.pending;
+  // Stale (unrevalidated) facts keep the draft mounted but block saving.
+  const locked = recovery.locked || command.pending || stale;
 
   const baseline = useRef(visit);
   useEffect(() => {
@@ -63,7 +65,7 @@ export function ClinicalForm({ visit, onSaved, registerHandle }: {
   function save(onSettled?: (saved: boolean, unknown?: boolean) => void) {
     const changed = changedClinicalFields(visit, draft);
     if (Object.keys(changed).length === 0) { onSettled?.(true); return; }
-    if (recovery.isLocked() || command.pending) { onSettled?.(false); return; }
+    if (recovery.isLocked() || command.pending || stale) { onSettled?.(false); return; }
     settled.current = onSettled ?? null;
     unknownNotified.current = false;
     setNotice(null);
@@ -102,7 +104,7 @@ export function ClinicalForm({ visit, onSaved, registerHandle }: {
     return () => registerHandle(null);
     // The handle must always close over the current draft and visit.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dirty, draft, visit, command.pending]);
+  }, [dirty, draft, visit, command.pending, stale]);
 
   return <section className={styles.panel} aria-labelledby={`${formId}-title`}>
     <h2 id={`${formId}-title`} tabIndex={-1}>{t(terminal ? "correctTitle" : "clinicalTitle")}</h2>

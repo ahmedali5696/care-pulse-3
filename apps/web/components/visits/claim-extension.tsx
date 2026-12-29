@@ -18,9 +18,10 @@ import styles from "./visits.module.css";
  * current Visit/claim/source/policy/authorization/Appointment revisions;
  * frozen terms and price are server-owned and unchanged.
  */
-export function ClaimExtension({ visit, confirmed, onSettled }: {
+export function ClaimExtension({ visit, confirmed, stale, onSettled }: {
   visit: VisitDetail;
   confirmed: AppointmentContext | null;
+  stale: boolean;
   onSettled: () => void;
 }) {
   const t = useTranslations("visit");
@@ -34,7 +35,8 @@ export function ClaimExtension({ visit, confirmed, onSettled }: {
   const reasonRef = useRef<HTMLInputElement>(null);
   const deadlineRef = useRef<HTMLInputElement>(null);
   const formId = useId();
-  const locked = recovery.locked || command.pending;
+  // Stale (unrevalidated) facts block extension submits.
+  const locked = recovery.locked || command.pending || stale;
   const control = confirmed?.followup_control ?? null;
 
   if (!confirmed) {

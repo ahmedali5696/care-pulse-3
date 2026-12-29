@@ -22,7 +22,11 @@ from carepulse.policies.versions import append_version
 from runtime_identity_fixture import db_proof_headers, signed_test_transaction
 from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError
-from test_appointment_persistence import _patient, _persist_with_status
+from test_appointment_persistence import (
+    _activate_clinic,
+    _patient,
+    _persist_with_status,
+)
 from test_patients import create_patient, private_request
 from test_patients import effects as patient_effects
 from test_patients import patient_backend as patient_backend  # noqa: PLC0414
@@ -575,6 +579,144 @@ def test_signed_appointment_list_keyset_cursor_and_strict_query_boundaries(
             clinic, clinic.receptionist, method="GET", query={"limit": invalid}
         )
         assert status == 422
+    assert booking_effects(clinic) == before
+
+
+def test_in_examination_discovery_pages_cross_date_and_lane_with_bound_cursor(
+    booking_clinic,
+):
+    """U-06 T012: bounded cross-date discovery with no date selector."""
+    from test_pricing import _fresh_receptionist_session, _owner_changes_manager
+
+    clinic = booking_clinic
+    doctor = UUID(clinic.owner.staff_id)
+    first_day, second_day = SERVICE_DAY, SERVICE_DAY + timedelta(days=1)
+    candidates = {}
+    with clinic.migration.begin() as connection:
+        for day, lane, classification in (
+            (first_day, "MAIN", "ROUTINE"),
+            (first_day, "EMERGENCY", "EMERGENCY"),
+            (second_day, "MAIN", "ROUTINE"),
+            (second_day, "EMERGENCY", "EMERGENCY"),
+        ):
+            saved = _persist_with_status(
+                connection,
+                clinic.tenant,
+                _patient(connection, clinic.tenant),
+                doctor,
+                "In Examination",
+                service_date=day,
+                lane=lane,
+                classification=classification,
+            )
+            candidates[saved["id"]] = (day.isoformat(), lane)
+        # Distractors in the same tenant and days never enter discovery.
+        for status in ("Booked", "Waiting", "Completed"):
+            _persist_with_status(
+                connection,
+                clinic.tenant,
+                _patient(connection, clinic.tenant),
+                doctor,
+                status,
+                service_date=first_day,
+            )
+        # A foreign tenant's open examination is never discovered here.
+        operator = connection.scalar(
+            text(
+                "SELECT created_by_operator_id FROM public.organizations "
+                "WHERE id = :tenant"
+            ),
+            {"tenant": clinic.other},
+        )
+        foreign_doctor = _activate_clinic(connection, clinic.other, operator)
+        foreign = _persist_with_status(
+            connection,
+            clinic.other,
+            _patient(connection, clinic.other),
+            foreign_doctor,
+            "In Examination",
+            service_date=first_day,
+        )
+
+    def discover(actor):
+        items, cursor, pages = [], None, 0
+        while True:
+            query = {"status": "In Examination", "limit": "3"}
+            if cursor is not None:
+                query["cursor"] = cursor
+            status, reply = booking_request(clinic, actor, method="GET", query=query)
+            assert status == 200, reply
+            pages += 1
+            assert len(reply["data"]["items"]) <= 3
+            items.extend(reply["data"]["items"])
+            cursor = reply["data"]["next_cursor"]
+            if cursor is None:
+                return items, pages
+            assert pages < 10
+
+    before = booking_effects(clinic)
+    for actor in (clinic.owner, clinic.receptionist):
+        items, pages = discover(actor)
+        assert pages == 2
+        assert {
+            item["id"]: (item["service_date"], item["lane"]) for item in items
+        } == candidates
+        assert foreign["id"] not in {item["id"] for item in items}
+        assert all(item["status"] == "In Examination" for item in items)
+        assert {item["service_date"] for item in items} == {
+            first_day.isoformat(),
+            second_day.isoformat(),
+        }
+        assert {item["lane"] for item in items} == {"MAIN", "EMERGENCY"}
+        assert not any(
+            field in item
+            for item in items
+            for field in ("examination", "diagnosis", "medical_notes")
+        )
+    # The cursor is bound to tenant, role and the exact query scope.
+    status, first = booking_request(
+        clinic,
+        clinic.owner,
+        method="GET",
+        query={"status": "In Examination", "limit": "3"},
+    )
+    assert status == 200, first
+    cursor = first["data"]["next_cursor"]
+    assert cursor
+    tampered = cursor[:-1] + ("A" if cursor[-1] != "A" else "B")
+    for actor, query in (
+        (clinic.owner, {"status": "In Examination", "limit": "3", "cursor": tampered}),
+        (
+            clinic.receptionist,
+            {"status": "In Examination", "limit": "3", "cursor": cursor},
+        ),
+        (
+            clinic.owner,
+            {
+                "status": "In Examination",
+                "lane": "MAIN",
+                "limit": "3",
+                "cursor": cursor,
+            },
+        ),
+        (clinic.owner, {"status": "Booked", "limit": "3", "cursor": cursor}),
+        (
+            clinic.owner,
+            {
+                "status": "In Examination",
+                "service_date": first_day.isoformat(),
+                "limit": "3",
+                "cursor": cursor,
+            },
+        ),
+    ):
+        status, _ = booking_request(clinic, actor, method="GET", query=query)
+        assert status == 422
+    _owner_changes_manager(clinic, True, 0)
+    manager = _fresh_receptionist_session(clinic, 1)
+    items, pages = discover(manager)
+    assert pages == 2
+    assert {item["id"] for item in items} == set(candidates)
     assert booking_effects(clinic) == before
 
 

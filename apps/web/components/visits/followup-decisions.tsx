@@ -20,9 +20,10 @@ type DecisionKind = "DEFAULT" | "OPTED_OUT" | "DEADLINE";
  * DEADLINE a Cairo date on or after completion. The server can_revise flag
  * governs who may revise (Doctor-only genuine restriction).
  */
-export function FollowupDecisions({ visit, control, onSettled }: {
+export function FollowupDecisions({ visit, control, stale, onSettled }: {
   visit: VisitDetail;
   control: DecisionControl | null;
+  stale: boolean;
   onSettled: () => void;
 }) {
   const t = useTranslations("visit");
@@ -37,7 +38,8 @@ export function FollowupDecisions({ visit, control, onSettled }: {
   const reasonRef = useRef<HTMLInputElement>(null);
   const deadlineRef = useRef<HTMLInputElement>(null);
   const formId = useId();
-  const locked = recovery.locked || command.pending;
+  // Stale (unrevalidated) facts block decision submits.
+  const locked = recovery.locked || command.pending || stale;
 
   const diverged = useRef(false);
   const syncedControl = useRef("");

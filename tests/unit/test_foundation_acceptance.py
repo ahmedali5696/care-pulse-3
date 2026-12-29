@@ -871,12 +871,12 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
     core = inventory.REPORT_COUNTS["ordinary-db-core"]
     clinical = inventory.REPORT_COUNTS["ordinary-db-clinical"]
     assert not core.keys() & clinical.keys()
-    assert (sum(core.values()), sum(clinical.values())) == (541, 373)
+    assert (sum(core.values()), sum(clinical.values())) == (541, 376)
     assert (len(core), len(clinical)) == (17, 30)
     assert list(clinical)[:2] == ["w3_boundary_security", "w3_queue_scope"]
     db = core | clinical
     stack = inventory.REPORT_COUNTS["ordinary-stack"]
-    assert (sum(db.values()), sum(stack.values())) == (914, 697)
+    assert (sum(db.values()), sum(stack.values())) == (917, 698)
     assert (len(db), len(stack)) == (47, 53)
     assert stack["sessions"] == 60
     assert stack["b05-backend"] == 44
@@ -892,7 +892,7 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
     ) == (1, 1, 1, 1, 1, 1, 1)
     assert db["w3_intake"] == 10
     assert (db["w3_queue_policy"], db["w3_placement_races"]) == (11, 4)
-    assert (db["w3_visits"], db["w3_visit_races"], stack["w3_visit_bff"]) == (11, 10, 2)
+    assert (db["w3_visits"], db["w3_visit_races"], stack["w3_visit_bff"]) == (12, 10, 2)
     assert (
         db["w3_cancel_replace"],
         db["w3_cancel_replace_races"],
@@ -909,7 +909,7 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
         db["w3_day_review"],
         db["w3_cutoff_races"],
         stack["w3_reconciliation_bff"],
-    ) == (8, 6, 10, 3)
+    ) == (10, 6, 10, 3)
     assert (
         db["w3_migration"],
         db["w3_operation_boundaries"],
@@ -962,7 +962,7 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
     assert clinical["w4_preflight_cleanup"] == 10
     assert sum(len(counts) for counts in inventory.REPORT_COUNTS.values()) == 107
     assert (
-        sum(sum(counts.values()) for counts in inventory.REPORT_COUNTS.values()) == 1829
+        sum(sum(counts.values()) for counts in inventory.REPORT_COUNTS.values()) == 1833
     )
     assert not db.keys() & stack.keys()
     assert not (

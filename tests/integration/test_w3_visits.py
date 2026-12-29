@@ -484,3 +484,36 @@ def test_admin_completed_new_exam_qualifies_without_doctor_decision(followup_cli
     (claim,) = effects(clinic)["followup_claims"]
     assert claim["source_visit_id"] == str(visit)
     assert claim["state"] == "ACTIVE"
+
+
+def test_manager_is_operational_only_without_narrative_or_terminal_cancel(
+    booking_clinic,
+):
+    """U-06 T012: Manager parity with Receptionist; Doctor keeps narrative."""
+    clinic = booking_clinic
+    visit = admitted(clinic)
+    body = {
+        "expected_visit_revision": 0,
+        "diagnosis": "Synthetic manager-blind narrative",
+    }
+    status, reply = visit_request(clinic, clinic.owner, visit, "clinical", body)
+    assert status == 200, reply
+    _owner_changes_manager(clinic, True, 0)
+    manager = _fresh_receptionist_session(clinic, 1)
+    operational = detail(clinic, visit, manager)
+    assert not CLINICAL & operational.keys()
+    assert "Synthetic manager-blind narrative" not in json.dumps(operational)
+    assert operational["status"] == "In Examination"
+    assert_denied(clinic, manager, visit, "clinical", body, 403)
+    current = detail(clinic, visit)
+    assert_denied(
+        clinic, manager, visit, "cancel", terminal_body(current, cancel=True), 403
+    )
+    # Attested completion remains an operational action for the Manager.
+    status, reply = visit_request(
+        clinic, manager, visit, "complete", terminal_body(current)
+    )
+    assert status == 200, reply
+    assert reply["data"]["status"] == "Completed"
+    assert reply["data"]["completion_attestation"]["actor_role"] == "RECEPTIONIST"
+    assert not CLINICAL & detail(clinic, visit, manager).keys()

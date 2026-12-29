@@ -101,7 +101,9 @@ export default function VisitPage() {
       if (sequence === loadSequence.current && !sessionSignal.aborted) {
         if (loadedRef.current) {
           // Refresh failure keeps the last verified state and any permitted
-          // unsaved draft mounted; only initial load is generic unavailable.
+          // unsaved draft mounted, but marks it stale: every mutation control
+          // stays blocked until a fresh authorized read revalidates identity
+          // and revisions. Only initial load is generic unavailable.
           setRefreshFailed(true);
           setPhase("ready");
         } else {
@@ -169,7 +171,13 @@ export default function VisitPage() {
             <dd>{t.has(`values.${handoff?.lane ?? source?.lane}`)
               ? t(`values.${handoff?.lane ?? source?.lane}`) : handoff?.lane ?? source?.lane}</dd></div>}
       </dl>
-      {refreshFailed && <p role="alert" className={styles.error}>{t("refreshFailed")}</p>}
+      {refreshFailed && <div>
+        <p role="alert" className={styles.error}>{t("refreshFailed")}</p>
+        <div className={styles.actions}>
+          <button type="button" className="button-secondary" disabled={recovery.locked}
+            onClick={refresh}>{t("revalidate")}</button>
+        </div>
+      </div>}
       {priorDay && <p role="status" className={styles.status}>{t("priorDayOpen")}</p>}
       <nav className={styles.inPageLinks} aria-label={t("visitActions")}>
         <a href="#visit-actions">{t("visitActions")}</a>
@@ -178,17 +186,17 @@ export default function VisitPage() {
     </header>
     <div id="visit-actions" tabIndex={-1}>
       {doctor
-        ? <ClinicalForm key={visit.visit_id} visit={visit} onSaved={refresh}
+        ? <ClinicalForm key={visit.visit_id} visit={visit} stale={refreshFailed} onSaved={refresh}
             registerHandle={handle => { clinicalHandle.current = handle; }} />
         : <OperationalView visit={visit} />}
     </div>
-    <CompletionPanel visit={visit} doctor={doctor}
+    <CompletionPanel visit={visit} doctor={doctor} stale={refreshFailed}
       clinicalHandle={() => clinicalHandle.current}
       refreshVisit={load} onSettled={refresh} />
     <div id="visit-followup" tabIndex={-1}>
       <FollowupDecisions visit={visit} control={source?.decision_control ?? null}
-        onSettled={refresh} />
+        stale={refreshFailed} onSettled={refresh} />
     </div>
-    <ClaimExtension visit={visit} confirmed={confirmed} onSettled={refresh} />
+    <ClaimExtension visit={visit} confirmed={confirmed} stale={refreshFailed} onSettled={refresh} />
   </div>;
 }

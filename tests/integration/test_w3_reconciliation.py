@@ -11,7 +11,12 @@ from carepulse.db import transaction
 from carepulse.queue.contracts import CheckInAppointment
 from runtime_identity_fixture import signed_test_transaction
 from sqlalchemy import text
-from test_appointment_persistence import _draft, _query
+from test_appointment_persistence import (
+    _draft,
+    _patient,
+    _persist_with_status,
+    _query,
+)
 from test_booking import booking_clinic as booking_clinic  # noqa: PLC0414
 from test_database import admin as admin  # noqa: PLC0414
 from test_database import disposable_project as disposable_project  # noqa: PLC0414
@@ -31,7 +36,7 @@ from test_schedule import CAIRO
 from test_w3_cancel_replace_races import _checkpoint, _observe_waiter
 from test_w3_checkin import _new_patient, _seed_booked, queue_request
 from test_w3_checkin_races import _checkin, _ordered_race
-from test_w3_visits import effects
+from test_w3_visits import effects, terminal_body, visit_request
 
 
 def _seed(clinic, day):
@@ -447,3 +452,257 @@ def test_manual_absence_transaction_rollback_leaves_no_effects(followup_clinic):
     assert history["new_service_date"] == day.isoformat()
     assert _request(clinic, clinic.owner, target, body, key) == (status, reply)
     assert effects(clinic) == after
+
+
+def _persist_status(clinic, status, day, lane="MAIN", classification="ROUTINE"):
+    with clinic.migration.begin() as connection:
+        saved = _persist_with_status(
+            connection,
+            clinic.tenant,
+            _patient(connection, clinic.tenant),
+            UUID(clinic.owner.staff_id),
+            status,
+            service_date=day,
+            lane=lane,
+            classification=classification,
+        )
+        visit_id = connection.scalar(
+            text(
+                "SELECT id FROM public.visits "
+                "WHERE organization_id = :tenant AND appointment_id = :id"
+            ),
+            {"tenant": clinic.tenant, "id": UUID(saved["id"])},
+        )
+    return {**saved, "visit_id": str(visit_id) if visit_id else None}
+
+
+def _reconciliation(clinic, actor, day, lane=None, limit=50, offset=0):
+    query = {"date": day.isoformat(), "limit": limit, "offset": offset}
+    if lane is not None:
+        query["lane"] = lane
+    status, reply = queue_request(
+        clinic,
+        actor,
+        method="GET",
+        path="/v1/reconciliation",
+        purpose="RECONCILIATION_READ",
+        query=query,
+    )
+    assert status == 200, reply
+    return reply["data"]
+
+
+def test_selected_day_entries_link_open_visits_and_page_without_narrative(
+    booking_clinic,
+):
+    """U-06 T012: B-20 selected-day entries[].visit_id identity linkage."""
+    clinic = booking_clinic
+    day = datetime.now(CAIRO).date()
+    main_open = _persist_status(clinic, "In Examination", day)
+    emergency_open = _persist_status(
+        clinic, "In Examination", day, lane="EMERGENCY", classification="EMERGENCY"
+    )
+    booked = _persist_status(clinic, "Booked", day)
+    waiting = _persist_status(clinic, "Waiting", day)
+    other_day = _persist_status(clinic, "In Examination", day - timedelta(days=1))
+    assert main_open["visit_id"] and emergency_open["visit_id"]
+    assert booked["visit_id"] is None and waiting["visit_id"] is None
+
+    before = effects(clinic)
+    # Page the selected MAIN day one bounded page at a time to exhaustion.
+    paged = []
+    for offset in (0, 2):
+        page = _reconciliation(
+            clinic, clinic.owner, day, lane="MAIN", limit=2, offset=offset
+        )
+        assert page["total"] == 3
+        assert page["service_date"] == day.isoformat()
+        assert page["current_service_date"] == day.isoformat()
+        paged.extend(page["entries"])
+    assert {entry["appointment_id"] for entry in paged} == {
+        main_open["id"],
+        booked["id"],
+        waiting["id"],
+    }
+    by_id = {entry["appointment_id"]: entry for entry in paged}
+    assert by_id[main_open["id"]]["visit_id"] == main_open["visit_id"]
+    assert by_id[main_open["id"]]["status"] == "In Examination"
+    assert by_id[booked["id"]]["visit_id"] is None
+    assert by_id[waiting["id"]]["visit_id"] is None
+    assert other_day["id"] not in by_id
+
+    emergency = _reconciliation(clinic, clinic.receptionist, day, lane="EMERGENCY")
+    assert emergency["total"] == 1
+    (entry,) = emergency["entries"]
+    assert (entry["appointment_id"], entry["visit_id"], entry["lane"]) == (
+        emergency_open["id"],
+        emergency_open["visit_id"],
+        "EMERGENCY",
+    )
+
+    # Every staff role reads the same operational linkage; no narrative leaks.
+    _owner_changes_manager(clinic, True, 0)
+    manager = _fresh_receptionist_session(clinic, 1)
+    for actor in (clinic.owner, manager):
+        page = _reconciliation(clinic, actor, day, lane="MAIN", limit=2, offset=0)
+        assert {entry["appointment_id"] for entry in page["entries"]} <= set(by_id)
+    entry_keys = {
+        "appointment_id",
+        "patient_id",
+        "patient_name",
+        "service_date",
+        "status",
+        "classification",
+        "lane",
+        "service_type",
+        "booking_mode",
+        "starts_at",
+        "ends_at",
+        "booking_number",
+        "appointment_revision",
+        "claim_revision",
+        "visit_id",
+        "overdue",
+        "requires_review",
+    }
+    assert all(set(entry) == entry_keys for entry in paged + [entry])
+
+    # The linked Visit verifies against its Appointment, Patient and Doctor.
+    for opened in (main_open, emergency_open):
+        status, reply = visit_request(
+            clinic, clinic.owner, UUID(opened["visit_id"]), "read"
+        )
+        assert status == 200, reply
+        assert reply["data"]["visit_id"] == opened["visit_id"]
+        assert reply["data"]["appointment_id"] == opened["id"]
+        assert reply["data"]["patient_id"] == opened["patient_id"]
+        assert reply["data"]["doctor_staff_id"] == clinic.owner.staff_id
+        assert reply["data"]["service_date"] == day.isoformat()
+        assert reply["data"]["status"] == "In Examination"
+    assert effects(clinic) == before
+
+
+def test_prior_day_open_visit_survives_cairo_midnight_until_explicit_terminal(
+    booking_clinic,
+):
+    """U-06 T012: authoritative Cairo rollover never auto-closes an open Visit."""
+    clinic = booking_clinic
+    today = datetime.now(CAIRO).date()
+    day = today - timedelta(days=1)
+    completable = _persist_status(clinic, "In Examination", day)
+    cancellable = _persist_status(
+        clinic, "In Examination", day, lane="EMERGENCY", classification="EMERGENCY"
+    )
+    before = effects(clinic)
+
+    signature = "public.f01_b20_reconciliation()"
+    marker = "today:=(clock_timestamp() AT TIME ZONE 'Africa/Cairo')::date;"
+    with clinic.migration.begin() as connection:
+        original = connection.scalar(
+            text("SELECT pg_get_functiondef(CAST(:signature AS regprocedure))"),
+            {"signature": signature},
+        )
+        assert original.count(marker) == 1
+        connection.exec_driver_sql(
+            original.replace(
+                marker,
+                marker.replace(
+                    "clock_timestamp()",
+                    "COALESCE(NULLIF(current_setting('cp.b20_read_asof', true), '')::timestamptz, clock_timestamp())",
+                ),
+            ),
+            execution_options={"no_parameters": True},
+        )
+    try:
+        midnight = datetime.combine(today, time.min, CAIRO)
+        for instant, current, overdue in (
+            (midnight - timedelta(seconds=1), day, False),
+            (midnight, today, True),
+        ):
+            with signed_test_transaction(
+                clinic,
+                clinic.owner,
+                method="GET",
+                path="/v1/reconciliation",
+                purpose="RECONCILIATION_READ",
+                query=f"date={day}",
+            ) as (connection, _):
+                connection.execute(
+                    text("SELECT set_config('cp.b20_read_asof', :asof, true)"),
+                    {"asof": instant.isoformat()},
+                )
+                page = connection.scalar(text("SELECT public.f01_b20_reconciliation()"))
+            assert page["current_service_date"] == current.isoformat()
+            assert page["service_date"] == day.isoformat()
+            entries = {entry["appointment_id"]: entry for entry in page["entries"]}
+            assert set(entries) == {completable["id"], cancellable["id"]}
+            for entry in entries.values():
+                assert entry["status"] == "In Examination"
+                assert entry["overdue"] is overdue
+                # Open examinations never require review or auto-close.
+                assert entry["requires_review"] is False
+            assert entries[completable["id"]]["lane"] == "MAIN"
+            assert entries[cancellable["id"]]["lane"] == "EMERGENCY"
+            assert entries[completable["id"]]["visit_id"] == completable["visit_id"]
+            assert entries[cancellable["id"]]["visit_id"] == cancellable["visit_id"]
+        # Egypt DST start skips Cairo midnight (2026-04-24 00:00 EET becomes
+        # 01:00 EEST); the authoritative server date still flips exactly once.
+        for instant, current in (
+            ("2026-04-23T21:59:59+00:00", "2026-04-23"),
+            ("2026-04-23T22:00:00+00:00", "2026-04-24"),
+        ):
+            with signed_test_transaction(
+                clinic,
+                clinic.owner,
+                method="GET",
+                path="/v1/reconciliation",
+                purpose="RECONCILIATION_READ",
+                query="date=2026-04-23",
+            ) as (connection, _):
+                connection.execute(
+                    text("SELECT set_config('cp.b20_read_asof', :asof, true)"),
+                    {"asof": instant},
+                )
+                page = connection.scalar(text("SELECT public.f01_b20_reconciliation()"))
+            assert page["current_service_date"] == current
+            assert page["service_date"] == "2026-04-23"
+    finally:
+        with clinic.migration.begin() as connection:
+            connection.exec_driver_sql(
+                original, execution_options={"no_parameters": True}
+            )
+    # Midnight alone changed no status, lane, capacity, history or Visit state.
+    assert effects(clinic) == before
+
+    # Lawful release is only explicit: attested completion, or Doctor
+    # reasoned exceptional cancellation (Receptionist is denied).
+    status, reply = visit_request(
+        clinic, clinic.owner, UUID(completable["visit_id"]), "read"
+    )
+    assert status == 200, reply
+    status, reply = visit_request(
+        clinic,
+        clinic.owner,
+        UUID(completable["visit_id"]),
+        "complete",
+        terminal_body(reply["data"]),
+    )
+    assert status == 200, reply
+    assert reply["data"]["status"] == "Completed"
+
+    status, reply = visit_request(
+        clinic, clinic.owner, UUID(cancellable["visit_id"]), "read"
+    )
+    assert status == 200, reply
+    command = terminal_body(reply["data"], cancel=True)
+    status, denied = visit_request(
+        clinic, clinic.receptionist, UUID(cancellable["visit_id"]), "cancel", command
+    )
+    assert status == 403, denied
+    status, reply = visit_request(
+        clinic, clinic.owner, UUID(cancellable["visit_id"]), "cancel", command
+    )
+    assert status == 200, reply
+    assert reply["data"]["status"] == "Cancelled"
+    page = _reconciliation(clinic, clinic.owner, day)
+    assert page["total"] == 0 and page["entries"] == []

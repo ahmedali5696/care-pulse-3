@@ -1114,12 +1114,16 @@ test("intake and individual changes confirm attendance replacement and reschedul
         await route.continue().catch(() => undefined);
       });
       try {
+        // Drive explicit valid dates: native month-segment ArrowUp can land on
+        // an incomplete date (e.g. Dec 30 -> Jan 30 -> Feb 30), which the form
+        // correctly ignores, so no superseding detail read would be issued.
         await dateControl.focus();
-        await dateControl.press("ArrowUp");
+        await dateControl.fill(dayAfter(bookedF.service_date, 1));
         await expect.poll(() => heldDetails.length).toBe(1);
         const supersededFailed = reception.waitForEvent("requestfailed", request => request.url() === detailPath);
-        await dateControl.press("ArrowUp");
+        await dateControl.fill(dayAfter(bookedF.service_date, 2));
         await expect.poll(() => heldDetails.length).toBe(2);
+        await expect(dateControl).toHaveValue(dayAfter(bookedF.service_date, 2));
         await expect(dateControl).toBeFocused();
         await expect(form.getByRole("button", { name: "Confirm move", exact: true })).toBeDisabled();
         await expect(cancelForm(reception).getByRole("button", { name: "Confirm cancellation", exact: true })).toBeDisabled();

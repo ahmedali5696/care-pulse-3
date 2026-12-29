@@ -537,6 +537,77 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
     await expect(reception.getByRole("button", { name: "Complete visit", exact: true })).toHaveCount(0);
     await expect(reception.getByLabel("I confirm the examination actually occurred.", { exact: true })).toHaveCount(0);
 
+    console.log("US6_PHASE stale-refresh-blocks-mutations");
+    const hotel = await patient(owner, "Hotel");
+    const hotelVisit = await admitEmergency(owner, hotel);
+    await owner.goto("/visits/" + hotelVisit.visitId);
+    await expect(owner.getByRole("heading", { name: "Clinical documentation", exact: true })).toBeVisible();
+    await owner.getByLabel("Diagnosis", { exact: true }).fill("Synthetic stale draft");
+    await owner.getByLabel("Reason for exceptional cancellation", { exact: true })
+      .fill("Synthetic stale cancellation reason");
+    let staleMutations = 0;
+    owner.on("request", outgoing => {
+      if (["POST", "PATCH"].includes(outgoing.method()) &&
+          outgoing.url().includes("/api/visits/" + hotelVisit.visitId)) staleMutations += 1;
+    });
+    let failRefresh = true;
+    await owner.route("**/api/visits/" + hotelVisit.visitId, async route => {
+      if (route.request().method() !== "GET" || !failRefresh) { await route.continue(); return; }
+      await route.fulfill({ status: 502, contentType: "application/json",
+        body: JSON.stringify({ error: { code: "UNAVAILABLE", message: "Synthetic loss", request_id: randomUUID() } }) });
+    });
+    await owner.getByRole("button", { name: "Refresh visit", exact: true }).click();
+    await expect(owner.getByText(/could not be revalidated, so it may be out of date/)).toBeVisible();
+    await expect(owner.getByRole("button", { name: "Revalidate visit", exact: true })).toBeVisible();
+    // Drafts are preserved, but no mutation control is actionable while stale.
+    await expect(owner.getByLabel("Diagnosis", { exact: true })).toHaveValue("Synthetic stale draft");
+    await expect(owner.getByLabel("Reason for exceptional cancellation", { exact: true }))
+      .toHaveValue("Synthetic stale cancellation reason");
+    await expect(owner.getByRole("button", { name: "Save clinical documentation", exact: true })).toBeDisabled();
+    await expect(owner.getByRole("button", { name: "Complete visit", exact: true })).toBeDisabled();
+    await expect(owner.getByRole("button", { name: "Cancel visit exceptionally", exact: true })).toBeDisabled();
+    await expect(owner.getByLabel("I confirm the examination actually occurred.", { exact: true })).toBeDisabled();
+    expect(staleMutations).toBe(0);
+    // Successful revalidation restores actions with current revisions.
+    failRefresh = false;
+    await owner.getByRole("button", { name: "Revalidate visit", exact: true }).click();
+    await expect(owner.getByText(/could not be revalidated/)).toHaveCount(0);
+    await expect(owner.getByLabel("Diagnosis", { exact: true })).toHaveValue("Synthetic stale draft");
+    await expect(owner.getByRole("button", { name: "Save clinical documentation", exact: true })).toBeEnabled();
+    await expect(owner.getByRole("button", { name: "Complete visit", exact: true })).toBeEnabled();
+    await owner.getByRole("button", { name: "Save clinical documentation", exact: true }).click();
+    await expect(owner.getByText("Clinical documentation saved and verified.", { exact: true })).toBeVisible();
+    expect(staleMutations).toBe(1);
+    await owner.unroute("**/api/visits/" + hotelVisit.visitId);
+    // Decision and extension submits are likewise blocked while stale.
+    await openHistoryAppointment(reception, alpha, confirmed.id);
+    await reception.getByRole("link", { name: "Open source visit for confirmed Follow-up", exact: true }).click();
+    const staleExtension = section(reception, "Confirmed Follow-up extension");
+    await expect(staleExtension).toBeVisible();
+    await staleExtension.getByLabel("New deadline date (Cairo)", { exact: true })
+      .fill(dayAfter(extendedDeadline, 2));
+    await staleExtension.getByLabel("Reason for extension", { exact: true }).fill("Synthetic stale extension");
+    let failDecisionRefresh = true;
+    await reception.route("**/api/visits/" + alphaVisitId, async route => {
+      if (route.request().method() !== "GET" || !failDecisionRefresh) { await route.continue(); return; }
+      await route.fulfill({ status: 502, contentType: "application/json",
+        body: JSON.stringify({ error: { code: "UNAVAILABLE", message: "Synthetic loss", request_id: randomUUID() } }) });
+    });
+    await reception.getByRole("button", { name: "Refresh visit", exact: true }).click();
+    await expect(reception.getByText(/could not be revalidated, so it may be out of date/)).toBeVisible();
+    await expect(section(reception, "Follow-up source decision")
+      .getByRole("button", { name: "Save source decision", exact: true })).toBeDisabled();
+    await expect(staleExtension.getByRole("button", { name: "Extend Follow-up deadline", exact: true })).toBeDisabled();
+    await expect(staleExtension.getByLabel("Reason for extension", { exact: true }))
+      .toHaveValue("Synthetic stale extension");
+    failDecisionRefresh = false;
+    await reception.getByRole("button", { name: "Revalidate visit", exact: true }).click();
+    await expect(reception.getByText(/could not be revalidated/)).toHaveCount(0);
+    await expect(section(reception, "Follow-up source decision")
+      .getByRole("button", { name: "Save source decision", exact: true })).toBeEnabled();
+    await expect(staleExtension.getByRole("button", { name: "Extend Follow-up deadline", exact: true })).toBeEnabled();
+    await reception.unroute("**/api/visits/" + alphaVisitId);
+
     console.log("US6_PHASE older-active-reopen-arabic");
     const golf = await patient(owner, "Golf");
     const golfVisit = await admitEmergency(owner, golf);
