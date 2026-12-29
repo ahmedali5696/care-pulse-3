@@ -114,7 +114,20 @@ async function activate(page: Page, link: string, email: string, password: strin
 }
 
 async function login(page: Page, email: string, password: string) {
-  await page.goto("/auth/login");
+  // A delegation change invalidates this page's session; the shell's
+  // authority-loss handling replace()s to /auth/login on its own schedule,
+  // which can interrupt an explicit goto to the same URL. Synchronize with
+  // that redirect instead of racing it: only the exact interruption by a
+  // navigation to /auth/login is recoverable, anything else still fails.
+  if (new URL(page.url()).pathname !== "/auth/login") {
+    try {
+      await page.goto("/auth/login");
+    } catch (error) {
+      if (!String(error).includes(`interrupted by another navigation to "${origin}/auth/login"`)) throw error;
+      await page.waitForURL(origin + "/auth/login");
+    }
+  }
+  await page.waitForLoadState("load");
   await request(page, "/api/auth/login", "POST", { email, password });
   await page.goto("/reception");
   await expect(page.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
