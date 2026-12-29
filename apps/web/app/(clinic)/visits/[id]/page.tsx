@@ -9,7 +9,7 @@ import { ClaimExtension } from "../../../../components/visits/claim-extension";
 import { CompletionPanel } from "../../../../components/visits/completion";
 import { FollowupDecisions } from "../../../../components/visits/followup-decisions";
 import { OperationalView } from "../../../../components/visits/operational-view";
-import { takeVisitHandoff, type VisitHandoff } from "../../../../components/visits/visit-handoff";
+import { clearVisitHandoff, takeVisitHandoff, type VisitHandoff } from "../../../../components/visits/visit-handoff";
 import {
   UUID, isPriorDayOpen, readAppointmentContext, readVisitDetail,
   type AppointmentContext, type VisitDetail,
@@ -41,6 +41,10 @@ export default function VisitPage() {
   const doctor = session.role === "DOCTOR_OWNER";
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [phase, setPhase] = useState<"loading" | "ready" | "unavailable">("loading");
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const loadedRef = useRef<Loaded | null>(null);
+  const handoffRef = useRef<VisitHandoff | null>(null);
+  const handoffTaken = useRef(false);
   const loadSequence = useRef(0);
   const clinicalHandle = useRef<ClinicalFormHandle | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -50,7 +54,11 @@ export default function VisitPage() {
     const signal = AbortSignal.any([sessionSignal, AbortSignal.timeout(15_000)]);
     try {
       if (!UUID.test(visitId)) throw new ApiError(404, "UNAVAILABLE");
-      const handoff = takeVisitHandoff(visitId, session.session_marker);
+      if (!handoffTaken.current) {
+        handoffTaken.current = true;
+        handoffRef.current = takeVisitHandoff(visitId, session.session_marker);
+      }
+      const handoff = handoffRef.current;
       const { data } = await request<ApiEnvelope<unknown>>(`/api/visits/${visitId}`, { signal });
       const visit = readVisitDetail(data, visitId, doctor);
       if (handoff && (
@@ -83,13 +91,23 @@ export default function VisitPage() {
       }
       signal.throwIfAborted();
       if (sequence !== loadSequence.current || sessionSignal.aborted) return null;
-      setLoaded({ visit, source, confirmed, handoff });
+      const next = { visit, source, confirmed, handoff };
+      loadedRef.current = next;
+      setLoaded(next);
+      setRefreshFailed(false);
       setPhase("ready");
       return visit;
     } catch {
       if (sequence === loadSequence.current && !sessionSignal.aborted) {
-        setLoaded(null);
-        setPhase("unavailable");
+        if (loadedRef.current) {
+          // Refresh failure keeps the last verified state and any permitted
+          // unsaved draft mounted; only initial load is generic unavailable.
+          setRefreshFailed(true);
+          setPhase("ready");
+        } else {
+          setLoaded(null);
+          setPhase("unavailable");
+        }
       }
       return null;
     }
@@ -97,9 +115,10 @@ export default function VisitPage() {
 
   useEffect(() => {
     if (!ready) return;
-    setPhase("loading");
+    if (!loadedRef.current) setPhase("loading");
     void load();
   }, [ready, load]);
+  useEffect(() => () => clearVisitHandoff(), []);
 
   const refresh = useCallback(() => { void load(); }, [load]);
 
@@ -136,8 +155,6 @@ export default function VisitPage() {
           onClick={refresh}>{t("refresh")}</button>
       </div>
       <dl className={styles.details}>
-        {handoff?.patientName && <div><dt>{t("patient")}</dt>
-          <dd><bdi dir="auto">{handoff.patientName}</bdi></dd></div>}
         <div><dt>{t("serviceDate")}</dt>
           <dd className={styles.numeric}>{formatCairoDate(visit.service_date, locale)}</dd></div>
         <div><dt>{t("status")}</dt>
@@ -152,6 +169,7 @@ export default function VisitPage() {
             <dd>{t.has(`values.${handoff?.lane ?? source?.lane}`)
               ? t(`values.${handoff?.lane ?? source?.lane}`) : handoff?.lane ?? source?.lane}</dd></div>}
       </dl>
+      {refreshFailed && <p role="alert" className={styles.error}>{t("refreshFailed")}</p>}
       {priorDay && <p role="status" className={styles.status}>{t("priorDayOpen")}</p>}
       <nav className={styles.inPageLinks} aria-label={t("visitActions")}>
         <a href="#visit-actions">{t("visitActions")}</a>

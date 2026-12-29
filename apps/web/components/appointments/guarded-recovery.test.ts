@@ -15,7 +15,7 @@ test("detached recovery preserves exact command, rejects mismatched readback and
     discount_type: "NONE", discount_value: "0.00", discount_reason: null, is_free: false, pricing_version: 1,
   };
   const detailPath = "/api/appointments/" + appointment.id;
-  const command = { path: detailPath + "/reschedule", key: "synthetic-original-key",
+  const command = { path: detailPath + "/reschedule", key: "synthetic-original-key", method: "POST" as const,
     body: { service_date: appointment.service_date, expected_appointment_revision: 1, reason: "Synthetic move" } };
   const receipt = { appointment_id: appointment.id, appointment_revision: 2, status: "Booked", number: 3, service_date: appointment.service_date };
   type Receipt = typeof receipt;

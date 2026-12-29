@@ -107,7 +107,24 @@ export function readVisitDetail(value: unknown, expectedVisitId: string, doctor:
       clinical[field] = authored;
     }
   }
-  return { ...(value as unknown as VisitDetail), completion_attestation: attestation, clinical };
+  return {
+    visit_id: value.visit_id as string,
+    appointment_id: value.appointment_id as string,
+    patient_id: value.patient_id as string,
+    doctor_staff_id: value.doctor_staff_id as string,
+    status: value.status as VisitDetail["status"],
+    service_date: value.service_date as string,
+    admitted_at: value.admitted_at as string,
+    visit_revision: value.visit_revision as number,
+    appointment_revision: value.appointment_revision as number,
+    claim_revision: value.claim_revision as number | null,
+    source_decision_revision: value.source_decision_revision as number | null,
+    followup_revision: value.followup_revision as number | null,
+    authorization_revision: value.authorization_revision as number | null,
+    source_visit_id: value.source_visit_id as string | null,
+    completion_attestation: attestation,
+    clinical,
+  };
 }
 
 export function draftFromVisit(visit: VisitDetail): ClinicalDraft {
@@ -264,10 +281,13 @@ export type DecisionReceipt = {
 
 export function readDecisionReceipt(
   value: unknown, visitId: string, kind: string,
+  expected: { sourceDecisionRevision: number; visitRevision: number; followupRevision: number },
 ): DecisionReceipt {
   if (!record(value) || value.visit_id !== visitId || !revision(value.revision) ||
-      !revision(value.source_decision_revision) || !revision(value.visit_revision) ||
-      !revision(value.followup_revision) || !uuid(value.event_id) ||
+      value.revision !== expected.sourceDecisionRevision + 1 ||
+      value.source_decision_revision !== expected.sourceDecisionRevision + 1 ||
+      value.visit_revision !== expected.visitRevision ||
+      value.followup_revision !== expected.followupRevision || !uuid(value.event_id) ||
       (value.actor_role !== "DOCTOR_OWNER" && value.actor_role !== "RECEPTIONIST") ||
       !record(value.followup_decision) || value.followup_decision.kind !== kind) {
     throw unavailable();
@@ -285,13 +305,21 @@ export type ExtensionReceipt = {
 
 export function readExtensionReceipt(
   value: unknown, visitId: string, appointmentId: string, deadline: string,
+  expected: {
+    claimRevision: number; authorizationRevision: number;
+    sourceDecisionRevision: number; visitRevision: number;
+    followupRevision: number; appointmentRevision: number;
+  },
 ): ExtensionReceipt {
   if (!record(value) || value.visit_id !== visitId ||
       value.appointment_id !== appointmentId || value.extended_deadline !== deadline ||
-      !revision(value.revision) || !uuid(value.claim_id) ||
-      !revision(value.claim_revision) || !revision(value.authorization_revision) ||
-      !revision(value.source_decision_revision) || !revision(value.visit_revision) ||
-      !revision(value.followup_revision) || !revision(value.appointment_revision) ||
+      value.revision !== expected.authorizationRevision + 1 ||
+      value.authorization_revision !== expected.authorizationRevision + 1 ||
+      value.claim_revision !== expected.claimRevision || !uuid(value.claim_id) ||
+      value.source_decision_revision !== expected.sourceDecisionRevision ||
+      value.visit_revision !== expected.visitRevision ||
+      value.followup_revision !== expected.followupRevision ||
+      value.appointment_revision !== expected.appointmentRevision ||
       !uuid(value.event_id) ||
       (value.actor_role !== "DOCTOR_OWNER" && value.actor_role !== "RECEPTIONIST")) {
     throw unavailable();

@@ -31,7 +31,7 @@ export function ClaimExtension({ visit, confirmed, onSettled }: {
   const [deadline, setDeadline] = useState("");
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ role: "status" | "alert"; key: string } | null>(null);
-  const reasonRef = useRef<HTMLTextAreaElement>(null);
+  const reasonRef = useRef<HTMLInputElement>(null);
   const deadlineRef = useRef<HTMLInputElement>(null);
   const formId = useId();
   const locked = recovery.locked || command.pending;
@@ -83,8 +83,17 @@ export function ClaimExtension({ visit, confirmed, onSettled }: {
       expected_authorization_revision: control!.authorization_revision,
       expected_appointment_revision: confirmed!.revision,
     }, {
-      validate: data => readExtensionReceipt(data, visit.visit_id, confirmed!.id, deadline),
-      verifyCurrent: current => current.visit_id === visit.visit_id,
+      validate: data => readExtensionReceipt(data, visit.visit_id, confirmed!.id, deadline, {
+        claimRevision: control!.claim_revision,
+        authorizationRevision: control!.authorization_revision,
+        sourceDecisionRevision: control!.source_decision_revision,
+        visitRevision: visit.visit_revision,
+        followupRevision: control!.followup_revision,
+        appointmentRevision: confirmed!.revision,
+      }),
+      verifyCurrent: (current, receipt) =>
+        current.authorization_revision !== null &&
+        current.authorization_revision >= receipt.authorization_revision,
       onConfirmed: () => {
         setNotice({ role: "status", key: "extensionSaved" });
         setReason("");
@@ -144,8 +153,8 @@ export function ClaimExtension({ visit, confirmed, onSettled }: {
             </div>
             <div className={styles.field}>
               <label htmlFor={`${formId}-reason`}>{t("extensionReason")}</label>
-              <textarea id={`${formId}-reason`} ref={reasonRef} dir="auto"
-                value={reason} disabled={locked} maxLength={512}
+              <input id={`${formId}-reason`} ref={reasonRef} dir="auto" type="text"
+                value={reason} disabled={locked}
                 aria-invalid={fieldError === "extensionReasonRequired" || undefined}
                 onChange={event => { setReason(event.target.value); setFieldError(null); }} />
             </div>

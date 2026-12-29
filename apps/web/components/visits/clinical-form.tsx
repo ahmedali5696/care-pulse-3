@@ -13,7 +13,7 @@ import styles from "./visits.module.css";
 
 export type ClinicalFormHandle = {
   dirty: boolean;
-  save: (onSettled: (saved: boolean) => void) => void;
+  save: (onSettled: (saved: boolean, unknown?: boolean) => void) => void;
   discard: () => void;
   focusEditor: () => void;
 };
@@ -35,7 +35,8 @@ export function ClinicalForm({ visit, onSaved, registerHandle }: {
   const [draft, setDraft] = useState<ClinicalDraft>(() => draftFromVisit(visit));
   const [notice, setNotice] = useState<{ role: "status" | "alert"; key: string } | null>(null);
   const firstField = useRef<HTMLTextAreaElement>(null);
-  const settled = useRef<((saved: boolean) => void) | null>(null);
+  const settled = useRef<((saved: boolean, unknown?: boolean) => void) | null>(null);
+  const unknownNotified = useRef(false);
   const formId = useId();
   const terminal = visit.status !== "In Examination";
   const dirty = hasUnsavedClinical(visit, draft);
@@ -50,11 +51,21 @@ export function ClinicalForm({ visit, onSaved, registerHandle }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visit]);
 
-  function save(onSettled?: (saved: boolean) => void) {
+  useEffect(() => {
+    // Uncertain outcome stays in save recovery: notify the gate so it can
+    // unblock Return to editing, but keep the callback for reconciliation.
+    if (command.unknown && settled.current && !unknownNotified.current) {
+      unknownNotified.current = true;
+      settled.current(false, true);
+    }
+  }, [command.unknown]);
+
+  function save(onSettled?: (saved: boolean, unknown?: boolean) => void) {
     const changed = changedClinicalFields(visit, draft);
     if (Object.keys(changed).length === 0) { onSettled?.(true); return; }
     if (recovery.isLocked() || command.pending) { onSettled?.(false); return; }
     settled.current = onSettled ?? null;
+    unknownNotified.current = false;
     setNotice(null);
     command.send("PATCH", `/api/visits/${visit.visit_id}`, {
       ...changed, expected_visit_revision: visit.visit_revision,

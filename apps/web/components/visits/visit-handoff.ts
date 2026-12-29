@@ -30,12 +30,12 @@ export function rememberVisitHandoff(handoff: VisitHandoff): void {
 }
 
 export function takeVisitHandoff(visitId: string, sessionMarker: string): VisitHandoff | null {
+  // Consumed on first take: the destination page retains its verified copy
+  // across its own refreshes, so a later direct entry must reselect through
+  // admission or Patient History instead of reusing stale identity/selection.
   const candidate = pending;
-  if (!candidate) return null;
-  if (candidate.sessionMarker !== sessionMarker) {
-    pending = null;
-    return null;
-  }
+  pending = null;
+  if (!candidate || candidate.sessionMarker !== sessionMarker) return null;
   return candidate.visitId === visitId ? candidate : null;
 }
 

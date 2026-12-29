@@ -39,12 +39,24 @@ export function CompletionPanel({ visit, doctor, clinicalHandle, refreshVisit, o
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ role: "status" | "alert"; key: string } | null>(null);
   const attestationRef = useRef<HTMLInputElement>(null);
-  const reasonRef = useRef<HTMLTextAreaElement>(null);
+  const reasonRef = useRef<HTMLInputElement>(null);
   const gateHeading = useRef<HTMLHeadingElement>(null);
   const formId = useId();
   const locked = recovery.locked || command.pending;
 
   useEffect(() => { if (gate) gateHeading.current?.focus(); }, [gate]);
+  const gateRef = useRef<TerminalIntent | null>(null);
+  useEffect(() => { gateRef.current = gate; }, [gate]);
+  const revisionKey = `${visit.visit_revision}:${visit.appointment_revision}`;
+  const seenRevision = useRef(revisionKey);
+  useEffect(() => {
+    // Fresh facts require fresh terminal confirmation.
+    if (seenRevision.current !== revisionKey) {
+      seenRevision.current = revisionKey;
+      setAttested(false);
+      setReason("");
+    }
+  }, [revisionKey]);
 
   function dispatch(intent: TerminalIntent) {
     const completing = intent === "complete";
@@ -120,12 +132,13 @@ export function CompletionPanel({ visit, doctor, clinicalHandle, refreshVisit, o
     const handle = clinicalHandle();
     if (!handle || gateBusy) return;
     setGateBusy(true);
-    handle.save(saved => {
+    handle.save((saved, unknown) => {
       if (!saved) {
         setGateBusy(false);
         setNotice({ role: "alert", key: "saveFailedStay" });
         return;
       }
+      if (gateRef.current === null) return;
       void continueAfterGate();
     });
   }
@@ -163,8 +176,8 @@ export function CompletionPanel({ visit, doctor, clinicalHandle, refreshVisit, o
           onClick={saveAndContinue}>{t("saveAndContinue")}</button>
         <button type="button" className="button-secondary" disabled={gateBusy || recovery.locked}
           onClick={discardAndContinue}>{t("discardAndContinue")}</button>
-        <button type="button" className="button-secondary" disabled={gateBusy}
-          onClick={() => { setGate(null); clinicalHandle()?.focusEditor(); }}>
+        <button type="button" className="button-secondary"
+          onClick={() => { setGate(null); setGateBusy(false); clinicalHandle()?.focusEditor(); }}>
           {t("returnToEditing")}
         </button>
       </div>
@@ -210,8 +223,8 @@ export function CompletionPanel({ visit, doctor, clinicalHandle, refreshVisit, o
         onSubmit={event => { event.preventDefault(); attempt("cancel"); }}>
         <div className={styles.field}>
           <label htmlFor={`${formId}-reason`}>{t("cancelReason")}</label>
-          <textarea id={`${formId}-reason`} ref={reasonRef} dir="auto"
-            value={reason} disabled={locked} maxLength={512}
+          <input id={`${formId}-reason`} ref={reasonRef} dir="auto" type="text"
+            value={reason} disabled={locked}
             aria-invalid={fieldError === "cancelReasonRequired" || undefined}
             aria-describedby={fieldError === "cancelReasonRequired" ? `${formId}-reason-error` : undefined}
             onChange={event => { setReason(event.target.value); setFieldError(null); }} />

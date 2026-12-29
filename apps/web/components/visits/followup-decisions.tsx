@@ -34,13 +34,21 @@ export function FollowupDecisions({ visit, control, onSettled }: {
   const [deadline, setDeadline] = useState("");
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ role: "status" | "alert"; key: string } | null>(null);
-  const reasonRef = useRef<HTMLTextAreaElement>(null);
+  const reasonRef = useRef<HTMLInputElement>(null);
   const deadlineRef = useRef<HTMLInputElement>(null);
   const formId = useId();
   const locked = recovery.locked || command.pending;
 
+  const diverged = useRef(false);
+  const syncedControl = useRef("");
   useEffect(() => {
-    if (control && ["DEFAULT", "OPTED_OUT", "DEADLINE"].includes(control.kind)) {
+    if (!control) return;
+    const identity = `${control.source_visit_id}:${control.source_decision_revision}`;
+    if (syncedControl.current === identity) return;
+    syncedControl.current = identity;
+    // Adopt refreshed server values only when the user has not diverged;
+    // a settled save clears divergence through the notice path below.
+    if (!diverged.current && ["DEFAULT", "OPTED_OUT", "DEADLINE"].includes(control.kind)) {
       setKind(control.kind as DecisionKind);
       setDeadline(control.deadline_date ?? "");
     }
@@ -82,9 +90,16 @@ export function FollowupDecisions({ visit, control, onSettled }: {
       expected_source_decision_revision: control!.source_decision_revision,
       expected_followup_revision: control!.followup_revision,
     }, {
-      validate: data => readDecisionReceipt(data, visit.visit_id, kind),
-      verifyCurrent: current => current.visit_id === visit.visit_id,
+      validate: data => readDecisionReceipt(data, visit.visit_id, kind, {
+        sourceDecisionRevision: control!.source_decision_revision,
+        visitRevision: visit.visit_revision,
+        followupRevision: control!.followup_revision,
+      }),
+      verifyCurrent: (current, receipt) =>
+        current.source_decision_revision !== null &&
+        current.source_decision_revision >= receipt.source_decision_revision,
       onConfirmed: () => {
+        diverged.current = false;
         setNotice({ role: "status", key: "decisionSaved" });
         setReason("");
         onSettled();
@@ -129,7 +144,7 @@ export function FollowupDecisions({ visit, control, onSettled }: {
             <div className={styles.field}>
               <label htmlFor={`${formId}-kind`}>{t("decisionKind")}</label>
               <select id={`${formId}-kind`} value={kind} disabled={locked}
-                onChange={event => { setKind(event.target.value as DecisionKind); setFieldError(null); }}>
+                onChange={event => { diverged.current = true; setKind(event.target.value as DecisionKind); setFieldError(null); }}>
                 <option value="DEFAULT">{t("values.DEFAULT")}</option>
                 <option value="OPTED_OUT">{t("values.OPTED_OUT")}</option>
                 <option value="DEADLINE">{t("values.DEADLINE")}</option>
@@ -141,15 +156,15 @@ export function FollowupDecisions({ visit, control, onSettled }: {
                 value={deadline} min={completionDate} disabled={locked}
                 aria-invalid={fieldError === "decisionDeadlineRequired" || undefined}
                 aria-describedby={`${formId}-deadline-hint`}
-                onChange={event => { setDeadline(event.target.value); setFieldError(null); }} />
+                onChange={event => { diverged.current = true; setDeadline(event.target.value); setFieldError(null); }} />
               <span id={`${formId}-deadline-hint`} className={styles.muted}>
                 {t("decisionDeadlineHint", { date: formatCairoDate(completionDate, locale) })}</span>
             </div>}
             <div className={styles.field}>
               <label htmlFor={`${formId}-reason`}>
                 {t(kind === "DEFAULT" ? "decisionReasonOptional" : "decisionReason")}</label>
-              <textarea id={`${formId}-reason`} ref={reasonRef} dir="auto"
-                value={reason} disabled={locked} maxLength={512}
+              <input id={`${formId}-reason`} ref={reasonRef} dir="auto" type="text"
+                value={reason} disabled={locked}
                 aria-invalid={fieldError === "decisionReasonRequired" || undefined}
                 onChange={event => { setReason(event.target.value); setFieldError(null); }} />
             </div>

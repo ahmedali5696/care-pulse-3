@@ -720,6 +720,7 @@
     "conflict": "The visit changed since it was loaded. Review the current facts and confirm again.",
     "actionFailed": "The action was not accepted. Your entered values are preserved.",
     "refresh": "Refresh visit",
+    "refreshFailed": "The visit could not be refreshed. The last verified facts and any unsaved draft are preserved.",
     "values": {
       "In Examination": "In examination",
       "Completed": "Completed",
