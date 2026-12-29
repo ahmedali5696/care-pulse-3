@@ -327,6 +327,29 @@ export function readExtensionReceipt(
   return value as unknown as ExtensionReceipt;
 }
 
+/**
+ * Extension readback against the confirmed Appointment's followup_control.
+ * The source Visit read cannot verify an extension: its claim-family tokens
+ * bind only a claim targeting the Visit's own Appointment, so
+ * authorization_revision is null on the source Visit. Frozen approved terms
+ * must be unchanged and the current extension must cover the receipt.
+ */
+export function extensionReadbackMatches(
+  context: AppointmentContext, receipt: ExtensionReceipt,
+  frozenApprovedDeadline: string | null,
+): boolean {
+  const control = context.followup_control;
+  return context.id === receipt.appointment_id && control !== null &&
+    control.source_visit_id === receipt.visit_id &&
+    control.claim_id === receipt.claim_id &&
+    control.claim_revision === receipt.claim_revision &&
+    control.authorization_revision >= receipt.authorization_revision &&
+    control.source_decision_revision >= receipt.source_decision_revision &&
+    control.approved_deadline === frozenApprovedDeadline &&
+    control.current_extension !== null &&
+    control.current_extension.extended_deadline >= receipt.extended_deadline;
+}
+
 /** Reason rules mirror the server validator: nonblank, no control chars. */
 export function validReason(value: string): boolean {
   return value.trim().length > 0 && !/[\x00-\x1f\x7f]/.test(value);

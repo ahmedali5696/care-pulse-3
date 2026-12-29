@@ -2,11 +2,12 @@
 
 import { useId, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { ApiError } from "../../lib/api";
+import { ApiError, type ApiEnvelope } from "../../lib/api";
 import { formatCairoDate } from "../../lib/format";
 import { useProtectedSession } from "../clinic-shell";
 import {
-  canonicalDate, readExtensionReceipt, validReason,
+  canonicalDate, extensionReadbackMatches, readAppointmentContext,
+  readExtensionReceipt, validReason,
   type AppointmentContext, type ExtensionReceipt, type VisitDetail,
 } from "./visit-model";
 import { useVisitCommand } from "./visit-command";
@@ -93,9 +94,16 @@ export function ClaimExtension({ visit, confirmed, stale, onSettled }: {
         followupRevision: control!.followup_revision,
         appointmentRevision: confirmed!.revision,
       }),
-      verifyCurrent: (current, receipt) =>
-        current.authorization_revision !== null &&
-        current.authorization_revision >= receipt.authorization_revision,
+      // The source Visit read carries no claim authorization token for a
+      // claim targeting the confirmed Appointment; verify the settled
+      // extension and unchanged frozen terms on that Appointment instead.
+      verifyReadback: async (receipt, signal, request) => {
+        const { data } = await request<ApiEnvelope<unknown>>(
+          `/api/appointments/${confirmed!.id}`, { signal });
+        return extensionReadbackMatches(
+          readAppointmentContext(data, confirmed!.id), receipt,
+          control!.approved_deadline);
+      },
       onConfirmed: () => {
         setNotice({ role: "status", key: "extensionSaved" });
         setReason("");

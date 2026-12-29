@@ -1,6 +1,8 @@
 "use client";
 
-import { ApiError, createCommand, type ApiEnvelope } from "../../lib/api";
+import {
+  ApiError, createCommand, type ApiEnvelope, type bindProtectedRequest,
+} from "../../lib/api";
 import { useGuardedCommand } from "../appointments/guarded-command";
 import { useProtectedSession } from "../clinic-shell";
 import { readVisitDetail, type VisitDetail } from "./visit-model";
@@ -8,7 +10,15 @@ import { readVisitDetail, type VisitDetail } from "./visit-model";
 export type VisitCommandOptions<T> = {
   validate: (data: T) => T;
   /** Current-state facts the confirmed receipt must still match. */
-  verifyCurrent: (current: VisitDetail, receipt: T) => boolean;
+  verifyCurrent?: (current: VisitDetail, receipt: T) => boolean;
+  /**
+   * Readback against a different authorized record when the Visit read
+   * cannot observe the settled state (confirmed-claim extension).
+   */
+  verifyReadback?: (
+    receipt: T, signal: AbortSignal,
+    request: ReturnType<typeof bindProtectedRequest>,
+  ) => Promise<boolean>;
   onConfirmed: (receipt: T) => void;
   onConflict?: () => void;
   onDefinitiveError: (error: unknown) => void;
@@ -43,10 +53,19 @@ export function useVisitCommand<T>(visit: VisitDetail) {
         }
       },
       verify: async (receipt, signal, request) => {
+        if (options.verifyReadback) {
+          if (!await options.verifyReadback(receipt, signal, request)) {
+            throw new ApiError(503, "UNAVAILABLE");
+          }
+          return {
+            kind: "visit" as const, visitId: visit.visit_id,
+            status: visit.status, serviceDate: visit.service_date,
+          };
+        }
         const { data } = await request<ApiEnvelope<unknown>>(
           `/api/visits/${visit.visit_id}`, { signal });
         const current = readVisitDetail(data, visit.visit_id, doctor);
-        if (!options.verifyCurrent(current, receipt)) {
+        if (!options.verifyCurrent?.(current, receipt)) {
           throw new ApiError(503, "UNAVAILABLE");
         }
         return {
