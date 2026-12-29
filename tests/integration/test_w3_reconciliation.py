@@ -456,10 +456,11 @@ def test_manual_absence_transaction_rollback_leaves_no_effects(followup_clinic):
 
 def _persist_status(clinic, status, day, lane="MAIN", classification="ROUTINE"):
     with clinic.migration.begin() as connection:
+        patient_id = _patient(connection, clinic.tenant)
         saved = _persist_with_status(
             connection,
             clinic.tenant,
-            _patient(connection, clinic.tenant),
+            patient_id,
             UUID(clinic.owner.staff_id),
             status,
             service_date=day,
@@ -473,7 +474,12 @@ def _persist_status(clinic, status, day, lane="MAIN", classification="ROUTINE"):
             ),
             {"tenant": clinic.tenant, "id": UUID(saved["id"])},
         )
-    return {**saved, "visit_id": str(visit_id) if visit_id else None}
+    # persist_appointment's projection omits patient_id; carry the fixture's.
+    return {
+        **saved,
+        "patient_id": str(patient_id),
+        "visit_id": str(visit_id) if visit_id else None,
+    }
 
 
 def _reconciliation(clinic, actor, day, lane=None, limit=50, offset=0):
@@ -508,6 +514,9 @@ def test_selected_day_entries_link_open_visits_and_page_without_narrative(
     assert main_open["visit_id"] and emergency_open["visit_id"]
     assert booked["visit_id"] is None and waiting["visit_id"] is None
 
+    # Grant Manager before the read-only baseline: the grant itself audits.
+    _owner_changes_manager(clinic, True, 0)
+    manager = _fresh_receptionist_session(clinic, 1)
     before = effects(clinic)
     # Page the selected MAIN day one bounded page at a time to exhaustion.
     paged = []
@@ -526,6 +535,7 @@ def test_selected_day_entries_link_open_visits_and_page_without_narrative(
     }
     by_id = {entry["appointment_id"]: entry for entry in paged}
     assert by_id[main_open["id"]]["visit_id"] == main_open["visit_id"]
+    assert by_id[main_open["id"]]["patient_id"] == main_open["patient_id"]
     assert by_id[main_open["id"]]["status"] == "In Examination"
     assert by_id[booked["id"]]["visit_id"] is None
     assert by_id[waiting["id"]]["visit_id"] is None
@@ -534,15 +544,19 @@ def test_selected_day_entries_link_open_visits_and_page_without_narrative(
     emergency = _reconciliation(clinic, clinic.receptionist, day, lane="EMERGENCY")
     assert emergency["total"] == 1
     (entry,) = emergency["entries"]
-    assert (entry["appointment_id"], entry["visit_id"], entry["lane"]) == (
+    assert (
+        entry["appointment_id"],
+        entry["visit_id"],
+        entry["patient_id"],
+        entry["lane"],
+    ) == (
         emergency_open["id"],
         emergency_open["visit_id"],
+        emergency_open["patient_id"],
         "EMERGENCY",
     )
 
     # Every staff role reads the same operational linkage; no narrative leaks.
-    _owner_changes_manager(clinic, True, 0)
-    manager = _fresh_receptionist_session(clinic, 1)
     for actor in (clinic.owner, manager):
         page = _reconciliation(clinic, actor, day, lane="MAIN", limit=2, offset=0)
         assert {entry["appointment_id"] for entry in page["entries"]} <= set(by_id)

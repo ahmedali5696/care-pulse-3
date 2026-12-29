@@ -293,14 +293,19 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
     await expect(reception.getByRole("heading", { name: "Exceptional cancellation", exact: true })).toHaveCount(0);
     const attestation = reception.getByLabel("I confirm the examination actually occurred.", { exact: true });
     await expect(attestation).not.toBeChecked();
-    let completePosts = 0;
+    const completeDispatches: Array<{ attested: unknown; key: string | undefined }> = [];
     reception.on("request", outgoing => {
-      if (outgoing.method() === "POST" && outgoing.url().includes("/complete")) completePosts += 1;
+      if (outgoing.method() === "POST" && outgoing.url().includes(alphaVisitId + "/complete")) {
+        completeDispatches.push({
+          attested: outgoing.postDataJSON()?.examination_occurred,
+          key: outgoing.headers()["idempotency-key"],
+        });
+      }
     });
     await reception.getByRole("button", { name: "Complete visit", exact: true }).click();
     await expect(reception.getByText("Confirm that the examination actually occurred before completing.", { exact: true })).toBeVisible();
     await expect(attestation).toBeFocused();
-    expect(completePosts).toBe(0);
+    expect(completeDispatches).toEqual([]);
     // False attestation is denied on the wire as well.
     const alphaVisit = await request<Visit>(reception, "/api/visits/" + alphaVisitId);
     const alphaDetail = await request<Appointment>(reception, "/api/appointments/" + alphaAppointment.id);
@@ -309,11 +314,15 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       expected_appointment_revision: alphaDetail.revision,
       expected_visit_revision: alphaVisit.revision,
     }, 422);
+    expect(completeDispatches.map(dispatch => dispatch.attested)).toEqual([false]);
     await attestation.check();
     await reception.getByRole("button", { name: "Complete visit", exact: true }).click();
     await expect(reception.getByText("Visit completed and verified.", { exact: true }).first()).toBeVisible();
     await expect(reception.getByText("Receptionist", { exact: true }).first()).toBeVisible();
-    expect(completePosts).toBe(1);
+    // Exactly one attested dispatch, distinct from the denied false one.
+    expect(completeDispatches.map(dispatch => dispatch.attested)).toEqual([false, true]);
+    expect(new Set(completeDispatches.map(dispatch => dispatch.key)).size).toBe(2);
+    expect(completeDispatches.every(dispatch => dispatch.key)).toBe(true);
 
     console.log("US6_PHASE doctor-correction-history-reopen");
     await owner.goto("/visits/" + alphaVisitId);
@@ -401,7 +410,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
     await expect(owner.getByRole("heading", { name: "Clinical documentation", exact: true })).toBeVisible();
     let bravoCompletePosts = 0;
     owner.on("request", outgoing => {
-      if (outgoing.method() === "POST" && outgoing.url().includes("/complete")) bravoCompletePosts += 1;
+      if (outgoing.method() === "POST" && outgoing.url().includes(bravoVisit.visitId + "/complete")) bravoCompletePosts += 1;
     });
     await owner.getByLabel("Diagnosis", { exact: true }).fill("Synthetic gate draft");
     await owner.getByRole("button", { name: "Complete visit", exact: true }).click();
