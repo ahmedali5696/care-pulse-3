@@ -237,7 +237,7 @@ async function followupBook(page: Page, sourceId: string, date: string) {
 }
 
 function laneRegion(page: Page, lane: "MAIN" | "EMERGENCY") {
-  return page.getByRole("region", { name: lane === "MAIN" ? "MAIN lane" : "Emergency lane" });
+  return page.getByRole("region", { name: lane === "MAIN" ? "MAIN lane" : "Emergency lane", exact: true });
 }
 
 async function openHistoryAppointment(page: Page, record: Patient, appointmentId: string) {
@@ -277,11 +277,11 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
     const alphaRow = laneRegion(reception, "EMERGENCY").getByRole("listitem").filter({ hasText: nameOf(alpha) });
     await expect(alphaRow).toHaveCount(1);
     await alphaRow.getByRole("button", { name: "Admit" }).click();
-    const admissionPanel = reception.getByRole("region", { name: "Admit patient" });
+    const admissionPanel = reception.getByRole("region", { name: "Admit patient", exact: true });
     await expect(admissionPanel).toBeVisible();
     const [admissionResponse] = await Promise.all([
       reception.waitForResponse(reply => reply.url().includes("/api/queue/admit") && reply.request().method() === "POST"),
-      admissionPanel.getByRole("button", { name: "Confirm admission" }).click(),
+      admissionPanel.getByRole("button", { name: "Confirm admission", exact: true }).click(),
     ]);
     expect(admissionResponse.status()).toBe(200);
     const alphaVisitId = (await admissionResponse.json() as Envelope<{ visit_id: string }>).data.visit_id;
@@ -318,7 +318,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
     await attestation.check();
     await reception.getByRole("button", { name: "Complete visit", exact: true }).click();
     await expect(reception.getByText("Visit completed and verified.", { exact: true }).first()).toBeVisible();
-    await expect(reception.getByText("Receptionist", { exact: true }).first()).toBeVisible();
+    await expect(section(reception, "Recorded outcome").getByText("Receptionist", { exact: true })).toBeVisible();
     // Exactly one attested dispatch, distinct from the denied false one.
     expect(completeDispatches.map(dispatch => dispatch.attested)).toEqual([false, true]);
     expect(new Set(completeDispatches.map(dispatch => dispatch.key)).size).toBe(2);
@@ -347,11 +347,11 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
     await decision.getByLabel("Reason", { exact: true }).fill("Synthetic receptionist decision");
     await decision.getByRole("button", { name: "Save source decision", exact: true }).click();
     await expect(decision.getByText("Source decision saved and verified.", { exact: true })).toBeVisible();
-    await expect(decision.getByText("Opted out", { exact: true }).first()).toBeVisible();
+    await expect(decision.locator("dd").filter({ hasText: /^Opted out$/ })).toBeVisible();
     // Receptionist revises a Receptionist-origin decision.
     await decision.getByLabel("Decision", { exact: true }).selectOption("DEFAULT");
     await decision.getByRole("button", { name: "Save source decision", exact: true }).click();
-    await expect(decision.getByText("Clinic default", { exact: true }).first()).toBeVisible();
+    await expect(decision.locator("dd").filter({ hasText: /^Clinic default$/ })).toBeVisible();
     // Doctor records a genuine restriction.
     await owner.goto("/visits/" + alphaVisitId);
     const ownerDecision = section(owner, "Follow-up source decision");
@@ -362,7 +362,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
     await expect(ownerDecision.getByText("Source decision saved and verified.", { exact: true })).toBeVisible();
     await reception.goto("/visits/" + alphaVisitId);
     const restricted = section(reception, "Follow-up source decision");
-    await expect(restricted.getByText(/Doctor restriction/)).toBeVisible();
+    await expect(restricted.locator("dd").filter({ hasText: "Doctor restriction" })).toBeVisible();
     await expect(restricted.getByText("You cannot revise this decision. Only the authenticated Doctor can revise a genuine Doctor restriction.", { exact: true })).toBeVisible();
     await expect(restricted.getByRole("button", { name: "Save source decision", exact: true })).toHaveCount(0);
     const restrictedDetail = (await request<Appointment>(reception, "/api/appointments/" + alphaAppointment.id)).data;
@@ -378,7 +378,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
     const doctorDecision = section(owner, "Follow-up source decision");
     await doctorDecision.getByLabel("Decision", { exact: true }).selectOption("DEFAULT");
     await doctorDecision.getByRole("button", { name: "Save source decision", exact: true }).click();
-    await expect(doctorDecision.getByText("Clinic default", { exact: true }).first()).toBeVisible();
+    await expect(doctorDecision.locator("dd").filter({ hasText: /^Clinic default$/ })).toBeVisible();
 
     console.log("US6_PHASE confirmed-extension-frozen-terms");
     const confirmed = await followupBook(reception, alphaAppointment.id, dayAfter(today, 1));
@@ -459,7 +459,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
     await owner.getByRole("button", { name: "Save and continue", exact: true }).click();
     await expect(owner.getByText("The outcome is not yet confirmed. Check the original request before making another change.", { exact: true })).toBeVisible();
     expect(charlieCompletePosts).toBe(0);
-    await owner.getByRole("button", { name: "Check original request", exact: true }).first().click();
+    await section(owner, "Clinical documentation").getByRole("button", { name: "Check original request", exact: true }).click();
     await expect(owner.getByRole("heading", { name: "Unsaved clinical changes", exact: true })).toHaveCount(0);
     expect(charlieCompletePosts).toBe(0);
     expect((await request<Visit>(owner, "/api/visits/" + charlieVisit.visitId)).data.diagnosis).toBe("Synthetic unknown save");
@@ -501,6 +501,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
     const staffRoute = "/api/staff/receptionists/" + staffId;
     const staffCurrent = (await request<{ revision: number; security_revision: number }>(owner, staffRoute)).data;
     await request(owner, staffRoute + "/permissions", "PATCH", {
+      reason,
       expected_revision: staffCurrent.revision,
       expected_security_revision: staffCurrent.security_revision,
       operational_manager: true,
@@ -517,6 +518,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
     await expect(reception.getByText("Visit completed and verified.", { exact: true }).first()).toBeVisible();
     const staffGranted = (await request<{ revision: number; security_revision: number }>(owner, staffRoute)).data;
     await request(owner, staffRoute + "/permissions", "PATCH", {
+      reason,
       expected_revision: staffGranted.revision,
       expected_security_revision: staffGranted.security_revision,
       operational_manager: false,
@@ -566,7 +568,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
         body: JSON.stringify({ error: { code: "UNAVAILABLE", message: "Synthetic loss", request_id: randomUUID() } }) });
     });
     await owner.getByRole("button", { name: "Refresh visit", exact: true }).click();
-    await expect(owner.getByText(/could not be revalidated, so it may be out of date/)).toBeVisible();
+    await expect(owner.getByText("This visit could not be revalidated, so it may be out of date. The last verified facts and any unsaved draft are preserved, but actions are paused until a fresh check succeeds.", { exact: true })).toBeVisible();
     await expect(owner.getByRole("button", { name: "Revalidate visit", exact: true })).toBeVisible();
     // Drafts are preserved, but no mutation control is actionable while stale.
     await expect(owner.getByLabel("Diagnosis", { exact: true })).toHaveValue("Synthetic stale draft");
@@ -580,7 +582,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
     // Successful revalidation restores actions with current revisions.
     failRefresh = false;
     await owner.getByRole("button", { name: "Revalidate visit", exact: true }).click();
-    await expect(owner.getByText(/could not be revalidated/)).toHaveCount(0);
+    await expect(owner.getByText("This visit could not be revalidated, so it may be out of date. The last verified facts and any unsaved draft are preserved, but actions are paused until a fresh check succeeds.", { exact: true })).toHaveCount(0);
     await expect(owner.getByLabel("Diagnosis", { exact: true })).toHaveValue("Synthetic stale draft");
     await expect(owner.getByRole("button", { name: "Save clinical documentation", exact: true })).toBeEnabled();
     await expect(owner.getByRole("button", { name: "Complete visit", exact: true })).toBeEnabled();
@@ -603,7 +605,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
         body: JSON.stringify({ error: { code: "UNAVAILABLE", message: "Synthetic loss", request_id: randomUUID() } }) });
     });
     await reception.getByRole("button", { name: "Refresh visit", exact: true }).click();
-    await expect(reception.getByText(/could not be revalidated, so it may be out of date/)).toBeVisible();
+    await expect(reception.getByText("This visit could not be revalidated, so it may be out of date. The last verified facts and any unsaved draft are preserved, but actions are paused until a fresh check succeeds.", { exact: true })).toBeVisible();
     await expect(section(reception, "Follow-up source decision")
       .getByRole("button", { name: "Save source decision", exact: true })).toBeDisabled();
     await expect(staleExtension.getByRole("button", { name: "Extend Follow-up deadline", exact: true })).toBeDisabled();
@@ -611,11 +613,21 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       .toHaveValue("Synthetic stale extension");
     failDecisionRefresh = false;
     await reception.getByRole("button", { name: "Revalidate visit", exact: true }).click();
-    await expect(reception.getByText(/could not be revalidated/)).toHaveCount(0);
+    await expect(reception.getByText("This visit could not be revalidated, so it may be out of date. The last verified facts and any unsaved draft are preserved, but actions are paused until a fresh check succeeds.", { exact: true })).toHaveCount(0);
     await expect(section(reception, "Follow-up source decision")
       .getByRole("button", { name: "Save source decision", exact: true })).toBeEnabled();
     await expect(staleExtension.getByRole("button", { name: "Extend Follow-up deadline", exact: true })).toBeEnabled();
     await reception.unroute("**/api/visits/" + alphaVisitId);
+
+    // Close Hotel first: an open examination blocks the next admission
+    // (capacity/extra-case confirmation gate); Golf is the visit left open.
+    const hotelDetail = await request<Appointment>(owner, "/api/appointments/" + hotelVisit.appointment.id);
+    const hotelCurrent = await request<Visit>(owner, "/api/visits/" + hotelVisit.visitId);
+    await request(owner, "/api/visits/" + hotelVisit.visitId + "/complete", "POST", {
+      examination_occurred: true,
+      expected_appointment_revision: hotelDetail.revision,
+      expected_visit_revision: hotelCurrent.revision,
+    });
 
     console.log("US6_PHASE older-active-reopen-arabic");
     const golf = await patient(owner, "Golf");

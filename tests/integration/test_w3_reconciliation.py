@@ -514,10 +514,6 @@ def test_selected_day_entries_link_open_visits_and_page_without_narrative(
     assert main_open["visit_id"] and emergency_open["visit_id"]
     assert booked["visit_id"] is None and waiting["visit_id"] is None
 
-    # Grant Manager before the read-only baseline: the grant itself audits.
-    _owner_changes_manager(clinic, True, 0)
-    manager = _fresh_receptionist_session(clinic, 1)
-    before = effects(clinic)
     # Page the selected MAIN day one bounded page at a time to exhaustion.
     paged = []
     for offset in (0, 2):
@@ -555,6 +551,14 @@ def test_selected_day_entries_link_open_visits_and_page_without_narrative(
         emergency_open["patient_id"],
         "EMERGENCY",
     )
+
+    # Grant Manager only after the plain-Receptionist read above: the grant
+    # bumps the receptionist security_revision, permanently invalidating the
+    # original session; the fresh session carries the Manager capability.
+    # Grant before the read-only baseline because the grant itself audits.
+    _owner_changes_manager(clinic, True, 0)
+    manager = _fresh_receptionist_session(clinic, 1)
+    before = effects(clinic)
 
     # Every staff role reads the same operational linkage; no narrative leaks.
     for actor in (clinic.owner, manager):
