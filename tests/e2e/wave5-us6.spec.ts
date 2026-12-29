@@ -1,0 +1,558 @@
+import { execFileSync } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+const origin = "http://127.0.0.1:3000";
+const repository = resolve(__dirname, "../..");
+const ownerEmail = "wave5-us6-owner@example.invalid";
+const receptionEmail = "wave5-us6-receptionist@example.invalid";
+const reason = "Synthetic U-06 acceptance";
+const none = { discount_type: "NONE", discount_value: "0.00", discount_reason: null };
+
+type Envelope<T> = { data: T; revision: number };
+type Session = { id: string; organization_id: string; role: string; operational_manager: boolean; revision: number; session_marker: string };
+type Patient = { id: string; name_parts: string[] };
+type Appointment = {
+  id: string; patient_id: string; service_date: string; status: string; classification: string;
+  lane: string; number: number; revision: number; base_egp?: string; net_egp?: string;
+  decision_control?: {
+    source_visit_id: string; kind: string; can_revise: boolean; actor_role: string | null;
+    source_decision_revision: number; visit_revision: number; followup_revision: number;
+  } | null;
+  followup_control?: {
+    source_visit_id: string; approved_deadline: string | null;
+    current_extension: { extended_deadline: string } | null;
+  } | null;
+  followup_qualification?: {
+    price_quote: { base_egp: string; net_egp: string; price_revision: number };
+    followup_revision: number; source_visit_id: string;
+    source_decision_revision: number; visit_revision: number;
+  };
+};
+type QueueEntry = {
+  queue_entry_id: string; appointment_id: string; patient_id: string;
+  appointment_revision: number; queue_entry_revision: number;
+};
+type Queue = {
+  queue_day_revision: number; control_revision: number; capacity_policy_version: number;
+  admission_policy_version: number; entries: QueueEntry[];
+};
+type Visit = {
+  visit_id: string; appointment_id: string; status: string; diagnosis?: string | null;
+  completion_attestation: { actor_role: string } | null;
+};
+
+function disposableProject() {
+  const project = process.env.CP_CI_PROJECT ?? "";
+  if (process.env.CI !== "true" || !/^carepulse-ci-[0-9]+-[0-9]+$/.test(project) ||
+      process.env.COMPOSE_PROJECT_NAME !== project) throw new Error("U-06 requires disposable Compose CI");
+  return project;
+}
+
+function compose(profile: "test" | "sender", args: string[]) {
+  try {
+    return execFileSync("docker", ["compose", "-p", disposableProject(), "--profile", profile, "run", "--rm", "--no-deps", "-T", ...args], {
+      cwd: repository, encoding: "utf8", timeout: 30_000, maxBuffer: 64 * 1024, stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  } catch { throw new Error("Disposable U-06 fixture process failed"); }
+}
+
+function privateFixture(args: string[]) {
+  const migration = process.env.CP_MIGRATION_SECRET_FILE;
+  const config = process.env.CP_WAVE5_COMPOSE_CONFIG_PATH;
+  if (!migration || !config) throw new Error("Missing private U-06 fixture inputs");
+  return compose("test", ["-e", "CI=true", "-e", "CP_CI_PROJECT=" + disposableProject(),
+    "-e", "COMPOSE_PROJECT_NAME=" + disposableProject(), "-e", "CP_COMPOSE_CONFIG_PATH=/tmp/foundation-compose.json",
+    "-v", migration + ":/run/secrets/migration_password:ro", "-v", config + ":/tmp/foundation-compose.json:ro",
+    "test", "python", "tests/e2e/wave5-us1-fixture.py", ...args]);
+}
+
+async function request<T>(page: Page, path: string, method: "GET" | "POST" | "PATCH" = "GET", body?: object, expected = 200): Promise<Envelope<T>> {
+  const reply = await page.evaluate(async ({ path, method, body, key }) => {
+    const headers: Record<string, string> = { "X-Requested-With": "XMLHttpRequest" };
+    const route = new URL(path, location.origin).pathname;
+    if (route === "/api/queue" || route.startsWith("/api/queue/") ||
+        (route === "/api/patients" && ["GET", "POST"].includes(method)) ||
+        (/^\/api\/patients\/[^/]+$/.test(route) && ["GET", "PATCH"].includes(method)) ||
+        (route === "/api/appointments" && ["GET", "POST"].includes(method)) ||
+        (method === "GET" && (/^\/api\/(appointments|visits)\/[^/]+$/.test(route) || ["/api/settings/pricing", "/api/slots"].includes(route))) ||
+        (method === "PATCH" && /^\/api\/visits\/[^/]+$/.test(route)) ||
+        (method === "POST" && /^\/api\/visits\/[^/]+\/(complete|cancel-exceptional|extend-followup)$/.test(route))) {
+      const session = await fetch("/api/session", { cache: "no-store" });
+      if (session.status !== 200) throw new Error("Synthetic session discovery failed");
+      const marker = (await session.json()).data.session_marker;
+      if (typeof marker !== "string" || !/^[0-9a-f]{64}$/.test(marker)) throw new Error("Invalid session projection");
+      headers["X-CarePulse-Expected-Session"] = marker;
+    }
+    if (body) headers["Content-Type"] = "application/json";
+    if (method !== "GET") headers["Idempotency-Key"] = key;
+    const response = await fetch(path, { method, headers, credentials: "same-origin", cache: "no-store",
+      ...(body ? { body: JSON.stringify(body) } : {}) });
+    return { status: response.status, payload: await response.json() };
+  }, { path, method, body, key: randomUUID() });
+  expect(reply.status).toBe(expected);
+  return reply.payload as Envelope<T>;
+}
+
+async function activate(page: Page, link: string, email: string, password: string) {
+  try {
+    const url = new URL(link);
+    if (url.origin !== origin || url.pathname !== "/auth/invite-accept" || url.search || !url.hash) throw new Error();
+    const params = new URLSearchParams(url.hash.slice(1));
+    const intent = { organization_id: params.get("organization_id"), invitation_id: params.get("proof_reference"),
+      proof: params.get("proof"), name: "Synthetic U-06 staff", password };
+    if (!intent.organization_id || !intent.invitation_id || !intent.proof) throw new Error();
+    if (privateFixture(["clear-source"]) !== "SOURCE_RESET") throw new Error();
+    await page.goto("/auth/login");
+    await request(page, "/api/auth/invite-accept", "POST", intent);
+    await request(page, "/api/auth/login", "POST", { email, password });
+    await page.goto("/reception");
+    await expect(page.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
+  } catch { throw new Error("Synthetic U-06 activation/login failed"); }
+}
+
+async function login(page: Page, email: string, password: string) {
+  await page.goto("/auth/login");
+  await request(page, "/api/auth/login", "POST", { email, password });
+  await page.goto("/reception");
+  await expect(page.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
+}
+
+async function inviteReceptionist(owner: Page, reception: Page, organization: string, password: string) {
+  const { data: staff } = await request<{ id: string; revision: number; security_revision: number }>(
+    owner, "/api/staff/receptionists", "POST", { email: receptionEmail, name: "Synthetic U-06 Receptionist", reason }, 201);
+  await request(owner, "/api/staff/receptionists/" + staff.id + "/invite", "POST", {
+    reason, expected_revision: staff.revision, expected_security_revision: staff.security_revision,
+  });
+  if (!/^[0-9a-f-]{36}$/i.test(organization) ||
+      compose("sender", ["sender", "--organization-id", organization]) !== "SENT") throw new Error("Synthetic U-06 invitation unavailable");
+  const link = compose("test", ["test", "python", "tests/e2e/extract_mailpit_invitation.py", "--recipient", receptionEmail, "--kind", "invite"]);
+  await activate(reception, link, receptionEmail, password);
+  const actor = (await request<Session>(reception, "/api/session")).data;
+  expect(actor).toMatchObject({ organization_id: organization, role: "RECEPTIONIST", operational_manager: false });
+  return staff.id;
+}
+
+async function pricing(page: Page) {
+  const current = await request<{ price_revision: number }>(page, "/api/settings/pricing");
+  const full = await request<{ followup_last_day_inclusive: number; followup_revision: number }>(page, "/api/settings/pricing");
+  return request(page, "/api/settings/pricing", "PATCH", {
+    standard_new_exam_egp: "100.00", preferential_followup_egp: "40.00",
+    expected_price_revision: current.revision, reason,
+    ...(full.data.followup_last_day_inclusive !== 7 ?
+      { followup_last_day_inclusive: 7, expected_followup_revision: full.data.followup_revision } : {}),
+  });
+}
+
+async function scheduleOpen(owner: Page) {
+  const current = await request(owner, "/api/settings/schedule");
+  const weekdays = [1, 2, 3, 4, 5, 6, 7];
+  const config = {
+    booking_mode: "OPEN", duration_minutes: null, holiday_booking_enabled: false, allow_overlap: false,
+    no_show_cutoff: { enabled: false, local_time: null }, working_weekdays: weekdays,
+    weekly_work_periods: weekdays.map(weekday => ({ weekday, starts_at: "00:00", ends_at: "23:59" })),
+    weekly_breaks: [], weekly_manual_slots: [], open_override_dates: [], override_work_periods: [],
+    manual_slots_by_date: {}, holidays: ["2035-01-01"],
+  };
+  const { data: preview } = await request<{ preview_id: string; revisions: { schedule: number; capacity: number | null } }>(
+    owner, "/api/settings/schedule/preview", "POST", {
+      expected_schedule_revision: current.revision, reason, config, overlap_capacity_confirmation: null,
+    });
+  await request(owner, "/api/settings/schedule/activate", "POST", {
+    preview_id: preview.preview_id, expected_schedule_revision: preview.revisions.schedule,
+    expected_capacity_revision: preview.revisions.capacity, reason,
+  });
+}
+
+async function patient(owner: Page, suffix: string) {
+  return (await request<Patient>(owner, "/api/patients", "POST", {
+    name_parts: ["Synthetic", "US6", suffix], phone_raw: "01012345678", date_of_birth: "1990-01-01",
+  }, 201)).data;
+}
+
+const nameOf = (record: Patient) => record.name_parts.join(" ");
+
+function cairoToday() {
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Cairo", calendar: "gregory",
+    numberingSystem: "latn", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+  const part = (type: string) => parts.find(entry => entry.type === type)?.value;
+  return [part("year"), part("month"), part("day")].join("-");
+}
+
+function dayAfter(date: string, days: number) {
+  const fixtureDate = new Date(date + "T12:00:00Z");
+  fixtureDate.setUTCDate(fixtureDate.getUTCDate() + days);
+  return fixtureDate.toISOString().slice(0, 10);
+}
+
+async function emergency(page: Page, record: Patient) {
+  const priceRevision = (await request<{ price_revision: number }>(page, "/api/settings/pricing")).data.price_revision;
+  return (await request<Appointment>(page, "/api/intake/emergency", "POST", {
+    patient_id: record.id, physical_presence_confirmed: true, discount: none,
+    expected_base_egp: "100.00", expected_net_egp: "100.00", expected_price_revision: priceRevision,
+  }, 201)).data;
+}
+
+async function queueOf(page: Page, date: string, lane: "MAIN" | "EMERGENCY") {
+  return (await request<Queue>(page, `/api/queue?date=${date}&lane=${lane}&limit=100&offset=0`)).data;
+}
+
+async function admitEmergency(page: Page, record: Patient) {
+  const appointment = await emergency(page, record);
+  const queue = await queueOf(page, appointment.service_date, "EMERGENCY");
+  const selected = queue.entries.find(entry => entry.appointment_id === appointment.id);
+  const head = queue.entries[0]?.appointment_id;
+  if (!selected || !head) throw new Error("Synthetic queue entry missing");
+  const admission = await request(page, "/api/settings/admission");
+  const { data: admitted } = await request<{ visit_id: string; status: string }>(page, "/api/queue/admit", "POST", {
+    appointment_id: appointment.id, patient_id: record.id, date: appointment.service_date, lane: "EMERGENCY",
+    expected_appointment_revision: selected.appointment_revision,
+    expected_queue_day_revision: queue.queue_day_revision,
+    expected_control_revision: queue.control_revision,
+    expected_capacity_revision: queue.capacity_policy_version,
+    expected_admission_revision: admission.revision,
+    expected_queue_entry_revision: selected.queue_entry_revision,
+    expected_head_appointment_id: head,
+    ...(head !== appointment.id ? { non_head_reason: "Synthetic U-06 admission" } : {}),
+    physical_presence_confirmed: true,
+  });
+  expect(admitted.status).toBe("In Examination");
+  return { appointment, visitId: admitted.visit_id };
+}
+
+async function followupBook(page: Page, sourceId: string, date: string) {
+  const source = await request<Appointment>(page, "/api/appointments/" + sourceId + "?intended_service_date=" + date);
+  const q = source.data.followup_qualification;
+  if (!q) throw new Error("Synthetic Follow-up qualification missing");
+  const slots = (await request<{ schedule_revision: number }>(page, "/api/slots?service_date=" + date)).data;
+  return (await request<Appointment>(page, "/api/appointments", "POST", {
+    patient_id: source.data.patient_id, service_date: date, requested_service_type: "FOLLOW_UP", discount: none,
+    expected_base_egp: q.price_quote.base_egp, expected_net_egp: q.price_quote.net_egp,
+    expected_price_revision: q.price_quote.price_revision, expected_schedule_revision: slots.schedule_revision,
+    expected_followup_revision: q.followup_revision, source_visit_id: q.source_visit_id,
+    expected_source_decision_revision: q.source_decision_revision, expected_visit_revision: q.visit_revision,
+  }, 201)).data;
+}
+
+function laneRegion(page: Page, lane: "MAIN" | "EMERGENCY") {
+  return page.getByRole("region", { name: lane === "MAIN" ? "MAIN lane" : "Emergency lane" });
+}
+
+async function openHistoryAppointment(page: Page, record: Patient, appointmentId: string) {
+  await page.goto("/patients/" + record.id);
+  await expect(page.getByRole("heading", { name: "Appointment history", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: new RegExp(appointmentId) }).click();
+  await expect(page.getByRole("heading", { name: "Appointment details", exact: true })).toBeVisible();
+}
+
+function section(page: Page, heading: string): Locator {
+  return page.locator("section", { has: page.getByRole("heading", { name: heading, exact: true }) });
+}
+
+test("visit workspace, terminal actions and Follow-up decisions stay role-safe and session-bound", async ({ browser }) => {
+  test.setTimeout(420_000);
+  disposableProject();
+  const file = process.env.CP_WAVE5_US6_INVITE_LINK_FILE;
+  if (!file) throw new Error("Missing private U-06 Owner invitation");
+  const password = "Synthetic!" + randomBytes(24).toString("base64url");
+  const ownerContext = await browser.newContext({ baseURL: origin, locale: "en-US" });
+  const receptionContext = await browser.newContext({ baseURL: origin, locale: "en-US" });
+  try {
+    const owner = await ownerContext.newPage();
+    const reception = await receptionContext.newPage();
+    await activate(owner, readFileSync(file, "utf8").trim(), ownerEmail, password);
+    const session = (await request<Session>(owner, "/api/session")).data;
+    expect(session.role).toBe("DOCTOR_OWNER");
+    const staffId = await inviteReceptionist(owner, reception, session.organization_id, password);
+    await pricing(owner);
+    await scheduleOpen(owner);
+    const today = cairoToday();
+
+    console.log("US6_PHASE admission-handoff-operational-completion");
+    const alpha = await patient(owner, "Alpha");
+    const alphaAppointment = await emergency(reception, alpha);
+    await reception.goto("/reception");
+    const alphaRow = laneRegion(reception, "EMERGENCY").getByRole("listitem").filter({ hasText: nameOf(alpha) });
+    await expect(alphaRow).toHaveCount(1);
+    await alphaRow.getByRole("button", { name: "Admit" }).click();
+    const admissionPanel = reception.getByRole("region", { name: "Admit patient" });
+    await expect(admissionPanel).toBeVisible();
+    const [admissionResponse] = await Promise.all([
+      reception.waitForResponse(reply => reply.url().includes("/api/queue/admit") && reply.request().method() === "POST"),
+      admissionPanel.getByRole("button", { name: "Confirm admission" }).click(),
+    ]);
+    expect(admissionResponse.status()).toBe(200);
+    const alphaVisitId = (await admissionResponse.json() as Envelope<{ visit_id: string }>).data.visit_id;
+    const openVisit = reception.getByRole("link", { name: "Open visit", exact: true });
+    await expect(openVisit).toBeVisible();
+    await openVisit.click();
+    await expect(reception.getByRole("heading", { name: "Operational visit view", exact: true })).toBeVisible();
+    await expect(reception.getByLabel("Diagnosis", { exact: true })).toHaveCount(0);
+    await expect(reception.getByRole("heading", { name: "Exceptional cancellation", exact: true })).toHaveCount(0);
+    const attestation = reception.getByLabel("I confirm the examination actually occurred.", { exact: true });
+    await expect(attestation).not.toBeChecked();
+    let completePosts = 0;
+    reception.on("request", outgoing => {
+      if (outgoing.method() === "POST" && outgoing.url().includes("/complete")) completePosts += 1;
+    });
+    await reception.getByRole("button", { name: "Complete visit", exact: true }).click();
+    await expect(reception.getByText("Confirm that the examination actually occurred before completing.", { exact: true })).toBeVisible();
+    await expect(attestation).toBeFocused();
+    expect(completePosts).toBe(0);
+    // False attestation is denied on the wire as well.
+    const alphaVisit = await request<Visit>(reception, "/api/visits/" + alphaVisitId);
+    const alphaDetail = await request<Appointment>(reception, "/api/appointments/" + alphaAppointment.id);
+    await request(reception, "/api/visits/" + alphaVisitId + "/complete", "POST", {
+      examination_occurred: false,
+      expected_appointment_revision: alphaDetail.revision,
+      expected_visit_revision: alphaVisit.revision,
+    }, 422);
+    await attestation.check();
+    await reception.getByRole("button", { name: "Complete visit", exact: true }).click();
+    await expect(reception.getByText("Visit completed and verified.", { exact: true }).first()).toBeVisible();
+    await expect(reception.getByText("Receptionist", { exact: true }).first()).toBeVisible();
+    expect(completePosts).toBe(1);
+
+    console.log("US6_PHASE doctor-correction-history-reopen");
+    await owner.goto("/visits/" + alphaVisitId);
+    await expect(owner.getByRole("heading", { name: "Correct clinical documentation", exact: true })).toBeVisible();
+    await owner.getByLabel("Diagnosis", { exact: true }).fill("Synthetic U-06 diagnosis");
+    await owner.getByRole("button", { name: "Save correction", exact: true }).click();
+    await expect(owner.getByText("Clinical documentation saved and verified.", { exact: true })).toBeVisible();
+    const corrected = (await request<Visit>(owner, "/api/visits/" + alphaVisitId)).data;
+    expect(corrected).toMatchObject({ status: "Completed", diagnosis: "Synthetic U-06 diagnosis" });
+    await openHistoryAppointment(owner, alpha, alphaAppointment.id);
+    await owner.getByRole("link", { name: "Open visit", exact: true }).click();
+    await expect(owner.getByRole("heading", { name: nameOf(alpha), exact: true })).toBeVisible();
+    await expect(owner.getByText("Completed", { exact: true }).first()).toBeVisible();
+
+    console.log("US6_PHASE source-decision-matrix");
+    await reception.goto("/visits/" + alphaVisitId);
+    const decision = section(reception, "Follow-up source decision");
+    await expect(decision.getByText("No decision recorded", { exact: true }).first()).toBeVisible();
+    await decision.getByLabel("Decision", { exact: true }).selectOption("OPTED_OUT");
+    await decision.getByRole("button", { name: "Save source decision", exact: true }).click();
+    await expect(decision.getByText("A reason is required for this decision.", { exact: true })).toBeVisible();
+    await decision.getByLabel("Reason", { exact: true }).fill("Synthetic receptionist decision");
+    await decision.getByRole("button", { name: "Save source decision", exact: true }).click();
+    await expect(decision.getByText("Source decision saved and verified.", { exact: true })).toBeVisible();
+    await expect(decision.getByText("Opted out", { exact: true }).first()).toBeVisible();
+    // Receptionist revises a Receptionist-origin decision.
+    await decision.getByLabel("Decision", { exact: true }).selectOption("DEFAULT");
+    await decision.getByRole("button", { name: "Save source decision", exact: true }).click();
+    await expect(decision.getByText("Clinic default", { exact: true }).first()).toBeVisible();
+    // Doctor records a genuine restriction.
+    await owner.goto("/visits/" + alphaVisitId);
+    const ownerDecision = section(owner, "Follow-up source decision");
+    await ownerDecision.getByLabel("Decision", { exact: true }).selectOption("DEADLINE");
+    await ownerDecision.getByLabel("Deadline date (Cairo)", { exact: true }).fill(dayAfter(today, 7));
+    await ownerDecision.getByLabel("Reason", { exact: true }).fill("Synthetic doctor restriction");
+    await ownerDecision.getByRole("button", { name: "Save source decision", exact: true }).click();
+    await expect(ownerDecision.getByText("Source decision saved and verified.", { exact: true })).toBeVisible();
+    await reception.goto("/visits/" + alphaVisitId);
+    const restricted = section(reception, "Follow-up source decision");
+    await expect(restricted.getByText(/Doctor restriction/)).toBeVisible();
+    await expect(restricted.getByText("You cannot revise this decision. Only the authenticated Doctor can revise a genuine Doctor restriction.", { exact: true })).toBeVisible();
+    await expect(restricted.getByRole("button", { name: "Save source decision", exact: true })).toHaveCount(0);
+    const restrictedDetail = (await request<Appointment>(reception, "/api/appointments/" + alphaAppointment.id)).data;
+    expect(restrictedDetail.decision_control?.can_revise).toBe(false);
+    await request(reception, "/api/visits/" + alphaVisitId, "PATCH", {
+      followup_decision: { kind: "DEFAULT" },
+      expected_visit_revision: restrictedDetail.decision_control!.visit_revision,
+      expected_source_decision_revision: restrictedDetail.decision_control!.source_decision_revision,
+      expected_followup_revision: restrictedDetail.decision_control!.followup_revision,
+    }, 403);
+    // Doctor revises the restriction back so a confirmed claim can be booked.
+    await owner.goto("/visits/" + alphaVisitId);
+    const doctorDecision = section(owner, "Follow-up source decision");
+    await doctorDecision.getByLabel("Decision", { exact: true }).selectOption("DEFAULT");
+    await doctorDecision.getByRole("button", { name: "Save source decision", exact: true }).click();
+    await expect(doctorDecision.getByText("Clinic default", { exact: true }).first()).toBeVisible();
+
+    console.log("US6_PHASE confirmed-extension-frozen-terms");
+    const confirmed = await followupBook(reception, alphaAppointment.id, dayAfter(today, 1));
+    const confirmedBefore = (await request<Appointment>(reception, "/api/appointments/" + confirmed.id)).data;
+    const approvedDeadline = confirmedBefore.followup_control?.approved_deadline;
+    expect(approvedDeadline).toBe(dayAfter(today, 7));
+    await openHistoryAppointment(reception, alpha, confirmed.id);
+    await reception.getByRole("link", { name: "Open source visit for confirmed Follow-up", exact: true }).click();
+    const extension = section(reception, "Confirmed Follow-up extension");
+    await expect(extension).toBeVisible();
+    await extension.getByLabel("New deadline date (Cairo)", { exact: true }).fill(approvedDeadline!);
+    await extension.getByLabel("Reason for extension", { exact: true }).fill("Synthetic extension");
+    await extension.getByRole("button", { name: "Extend Follow-up deadline", exact: true }).click();
+    await expect(extension.getByText("Enter a later, non-shortening deadline date.", { exact: true })).toBeVisible();
+    const extendedDeadline = dayAfter(approvedDeadline!, 3);
+    await extension.getByLabel("New deadline date (Cairo)", { exact: true }).fill(extendedDeadline);
+    await extension.getByRole("button", { name: "Extend Follow-up deadline", exact: true }).click();
+    await expect(extension.getByText("Follow-up extension saved and verified. Frozen terms are unchanged.", { exact: true })).toBeVisible();
+    const confirmedAfter = (await request<Appointment>(reception, "/api/appointments/" + confirmed.id)).data;
+    expect(confirmedAfter.followup_control?.approved_deadline).toBe(approvedDeadline);
+    expect(confirmedAfter.followup_control?.current_extension?.extended_deadline).toBe(extendedDeadline);
+    expect(confirmedAfter.base_egp).toBe(confirmedBefore.base_egp);
+    expect(confirmedAfter.net_egp).toBe(confirmedBefore.net_egp);
+
+    console.log("US6_PHASE unsaved-edit-gate");
+    const bravo = await patient(owner, "Bravo");
+    const bravoVisit = await admitEmergency(owner, bravo);
+    await owner.goto("/visits/" + bravoVisit.visitId);
+    await expect(owner.getByRole("heading", { name: "Clinical documentation", exact: true })).toBeVisible();
+    let bravoCompletePosts = 0;
+    owner.on("request", outgoing => {
+      if (outgoing.method() === "POST" && outgoing.url().includes("/complete")) bravoCompletePosts += 1;
+    });
+    await owner.getByLabel("Diagnosis", { exact: true }).fill("Synthetic gate draft");
+    await owner.getByRole("button", { name: "Complete visit", exact: true }).click();
+    await expect(owner.getByRole("heading", { name: "Unsaved clinical changes", exact: true })).toBeVisible();
+    expect(bravoCompletePosts).toBe(0);
+    await owner.getByRole("button", { name: "Return to editing", exact: true }).click();
+    await expect(owner.getByLabel("Diagnosis", { exact: true })).toHaveValue("Synthetic gate draft");
+    await expect(owner.getByLabel("Examination", { exact: true })).toBeFocused();
+    await owner.getByRole("button", { name: "Complete visit", exact: true }).click();
+    await owner.getByRole("button", { name: "Discard and continue", exact: true }).click();
+    await expect(owner.getByRole("heading", { name: "Unsaved clinical changes", exact: true })).toHaveCount(0);
+    await expect(owner.getByLabel("Diagnosis", { exact: true })).toHaveValue("");
+    const bravoAttestation = owner.getByLabel("I confirm the examination actually occurred.", { exact: true });
+    await expect(bravoAttestation).not.toBeChecked();
+    expect(bravoCompletePosts).toBe(0);
+    await owner.getByLabel("Diagnosis", { exact: true }).fill("Synthetic gate saved");
+    await owner.getByRole("button", { name: "Complete visit", exact: true }).click();
+    await owner.getByRole("button", { name: "Save and continue", exact: true }).click();
+    await expect(owner.getByRole("heading", { name: "Unsaved clinical changes", exact: true })).toHaveCount(0);
+    await expect(bravoAttestation).not.toBeChecked();
+    expect(bravoCompletePosts).toBe(0);
+    expect((await request<Visit>(owner, "/api/visits/" + bravoVisit.visitId)).data.diagnosis).toBe("Synthetic gate saved");
+    await bravoAttestation.check();
+    await owner.getByRole("button", { name: "Complete visit", exact: true }).click();
+    await expect(owner.getByText("Visit completed and verified.", { exact: true }).first()).toBeVisible();
+    expect(bravoCompletePosts).toBe(1);
+
+    console.log("US6_PHASE gate-save-unknown");
+    const charlie = await patient(owner, "Charlie");
+    const charlieVisit = await admitEmergency(owner, charlie);
+    await owner.goto("/visits/" + charlieVisit.visitId);
+    await expect(owner.getByRole("heading", { name: "Clinical documentation", exact: true })).toBeVisible();
+    let patchAttempts = 0;
+    await owner.route("**/api/visits/" + charlieVisit.visitId, async route => {
+      if (route.request().method() !== "PATCH" || patchAttempts > 0) { await route.continue(); return; }
+      patchAttempts += 1;
+      await route.fulfill({ status: 502, contentType: "application/json",
+        body: JSON.stringify({ error: { code: "UNAVAILABLE", message: "Synthetic loss", request_id: randomUUID() } }) });
+    });
+    let charlieCompletePosts = 0;
+    owner.on("request", outgoing => {
+      if (outgoing.method() === "POST" && outgoing.url().includes(charlieVisit.visitId + "/complete")) charlieCompletePosts += 1;
+    });
+    await owner.getByLabel("Diagnosis", { exact: true }).fill("Synthetic unknown save");
+    await owner.getByRole("button", { name: "Complete visit", exact: true }).click();
+    await owner.getByRole("button", { name: "Save and continue", exact: true }).click();
+    await expect(owner.getByText("The outcome is not yet confirmed. Check the original request before making another change.", { exact: true })).toBeVisible();
+    expect(charlieCompletePosts).toBe(0);
+    await owner.getByRole("button", { name: "Check original request", exact: true }).first().click();
+    await expect(owner.getByRole("heading", { name: "Unsaved clinical changes", exact: true })).toHaveCount(0);
+    expect(charlieCompletePosts).toBe(0);
+    expect((await request<Visit>(owner, "/api/visits/" + charlieVisit.visitId)).data.diagnosis).toBe("Synthetic unknown save");
+    await owner.unroute("**/api/visits/" + charlieVisit.visitId);
+    const charlieAttestation = owner.getByLabel("I confirm the examination actually occurred.", { exact: true });
+    await expect(charlieAttestation).not.toBeChecked();
+    await charlieAttestation.check();
+    await owner.getByRole("button", { name: "Complete visit", exact: true }).click();
+    await expect(owner.getByText("Visit completed and verified.", { exact: true }).first()).toBeVisible();
+    expect(charlieCompletePosts).toBe(1);
+
+    console.log("US6_PHASE exceptional-cancellation");
+    const delta = await patient(owner, "Delta");
+    const deltaVisit = await admitEmergency(owner, delta);
+    await owner.goto("/visits/" + deltaVisit.visitId);
+    await expect(owner.getByRole("heading", { name: "Exceptional cancellation", exact: true })).toBeVisible();
+    await owner.getByRole("button", { name: "Cancel visit exceptionally", exact: true }).click();
+    await expect(owner.getByText("Enter the case-specific reason.", { exact: true })).toBeVisible();
+    await owner.getByLabel("Reason for exceptional cancellation", { exact: true })
+      .fill("Synthetic confirmed ended without examination");
+    await owner.getByRole("button", { name: "Cancel visit exceptionally", exact: true }).click();
+    await expect(owner.getByText("Visit exceptionally cancelled and verified. History is retained.", { exact: true }).first()).toBeVisible();
+    expect((await request<Visit>(owner, "/api/visits/" + deltaVisit.visitId)).data.status).toBe("Cancelled");
+    await expect(section(owner, "Follow-up source decision")
+      .getByText("No eligible Follow-up source decision is available for this visit.", { exact: true })).toBeVisible();
+
+    console.log("US6_PHASE manager-parity-no-narrative");
+    const echo = await patient(owner, "Echo");
+    const echoVisit = await admitEmergency(owner, echo);
+    await owner.goto("/visits/" + echoVisit.visitId);
+    await owner.getByLabel("Diagnosis", { exact: true }).fill("Synthetic private narrative");
+    await owner.getByRole("button", { name: "Save clinical documentation", exact: true }).click();
+    await expect(owner.getByText("Clinical documentation saved and verified.", { exact: true })).toBeVisible();
+    const operational = (await request<Record<string, unknown>>(reception, "/api/visits/" + echoVisit.visitId)).data;
+    for (const field of ["examination", "findings", "diagnosis", "medical_notes", "treatment", "tests", "recommendation"]) {
+      expect(operational).not.toHaveProperty(field);
+    }
+    expect(JSON.stringify(operational)).not.toContain("Synthetic private narrative");
+    const staffRoute = "/api/staff/receptionists/" + staffId;
+    const staffCurrent = (await request<{ revision: number; security_revision: number }>(owner, staffRoute)).data;
+    await request(owner, staffRoute + "/permissions", "PATCH", {
+      expected_revision: staffCurrent.revision,
+      expected_security_revision: staffCurrent.security_revision,
+      operational_manager: true,
+    });
+    await login(reception, receptionEmail, password);
+    expect((await request<Session>(reception, "/api/session")).data.operational_manager).toBe(true);
+    await reception.goto("/visits/" + echoVisit.visitId);
+    await expect(reception.getByRole("heading", { name: "Operational visit view", exact: true })).toBeVisible();
+    await expect(reception.getByText("Synthetic private narrative")).toHaveCount(0);
+    await expect(reception.getByRole("heading", { name: "Exceptional cancellation", exact: true })).toHaveCount(0);
+    const managerAttestation = reception.getByLabel("I confirm the examination actually occurred.", { exact: true });
+    await managerAttestation.check();
+    await reception.getByRole("button", { name: "Complete visit", exact: true }).click();
+    await expect(reception.getByText("Visit completed and verified.", { exact: true }).first()).toBeVisible();
+    const staffGranted = (await request<{ revision: number; security_revision: number }>(owner, staffRoute)).data;
+    await request(owner, staffRoute + "/permissions", "PATCH", {
+      expected_revision: staffGranted.revision,
+      expected_security_revision: staffGranted.security_revision,
+      operational_manager: false,
+    });
+    await login(reception, receptionEmail, password);
+    expect((await request<Session>(reception, "/api/session")).data.operational_manager).toBe(false);
+
+    console.log("US6_PHASE stale-and-bad-reference");
+    const foxtrot = await patient(owner, "Foxtrot");
+    const foxtrotVisit = await admitEmergency(owner, foxtrot);
+    await reception.goto("/visits/" + foxtrotVisit.visitId);
+    await expect(reception.getByRole("heading", { name: "Operational visit view", exact: true })).toBeVisible();
+    const foxtrotDetail = await request<Appointment>(owner, "/api/appointments/" + foxtrotVisit.appointment.id);
+    const foxtrotCurrent = await request<Visit>(owner, "/api/visits/" + foxtrotVisit.visitId);
+    await request(owner, "/api/visits/" + foxtrotVisit.visitId + "/complete", "POST", {
+      examination_occurred: true,
+      expected_appointment_revision: foxtrotDetail.revision,
+      expected_visit_revision: foxtrotCurrent.revision,
+    });
+    const staleAttestation = reception.getByLabel("I confirm the examination actually occurred.", { exact: true });
+    await staleAttestation.check();
+    await reception.getByRole("button", { name: "Complete visit", exact: true }).click();
+    await expect(reception.getByText("Visit completed and verified.", { exact: true }).first()).toBeVisible();
+    await expect(reception.getByRole("button", { name: "Complete visit", exact: true })).toHaveCount(0);
+    await reception.goto("/visits/" + randomUUID());
+    await expect(reception.getByText("This visit is unavailable.", { exact: true })).toBeVisible();
+    await expect(reception.getByRole("button", { name: "Complete visit", exact: true })).toHaveCount(0);
+    await expect(reception.getByLabel("I confirm the examination actually occurred.", { exact: true })).toHaveCount(0);
+
+    console.log("US6_PHASE older-active-reopen-arabic");
+    const golf = await patient(owner, "Golf");
+    const golfVisit = await admitEmergency(owner, golf);
+    await openHistoryAppointment(owner, golf, golfVisit.appointment.id);
+    await owner.getByRole("link", { name: "Open visit", exact: true }).click();
+    await expect(owner.getByRole("heading", { name: nameOf(golf), exact: true })).toBeVisible();
+    await expect(owner.getByText("In examination", { exact: true }).first()).toBeVisible();
+    await owner.getByRole("button", { name: "العربية", exact: true }).click();
+    await expect(owner.locator("html")).toHaveAttribute("dir", "rtl");
+    await expect(owner.getByRole("heading", { name: "التوثيق الإكلينيكي", exact: true })).toBeVisible();
+    await owner.getByRole("button", { name: "English", exact: true }).click();
+    await expect(owner.getByRole("heading", { name: "Clinical documentation", exact: true })).toBeVisible();
+    // Leave the older active visit open: midnight review never closes it here.
+    expect((await request<Visit>(owner, "/api/visits/" + golfVisit.visitId)).data.status).toBe("In Examination");
+  } finally {
+    await ownerContext.close();
+    await receptionContext.close();
+  }
+});

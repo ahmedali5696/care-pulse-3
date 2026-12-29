@@ -181,6 +181,7 @@ function Evidence({ evidence }: { evidence: RecoveryEvidence }) {
   const patientDetail = useTranslations("patientDetail");
   const history = useTranslations("patientHistory");
   const queue = useTranslations("queue");
+  const visit = useTranslations("visit");
   const locale = useLocale();
   if (evidence.kind === "queue") return <dl>
     <div><dt>{queue("recoveryDate")}</dt><dd>{formatCairoDate(evidence.date, locale)}</dd></div>
@@ -192,6 +193,11 @@ function Evidence({ evidence }: { evidence: RecoveryEvidence }) {
     {evidence.committed && evidence.current && evidence.current.control_revision !== evidence.committed.control_revision &&
       <div><dt>{queue("recoveryCurrentState")}</dt>
         <dd>{queue(evidence.current.paused ? "paused" : "open")} · {queue("controlRevision")} {evidence.current.control_revision}</dd></div>}
+  </dl>;
+  if (evidence.kind === "visit") return <dl>
+    <div><dt>{visit("status")}</dt>
+      <dd>{visit.has("values." + evidence.status) ? visit("values." + evidence.status) : evidence.status}</dd></div>
+    <div><dt>{visit("serviceDate")}</dt><dd>{formatCairoDate(evidence.serviceDate, locale)}</dd></div>
   </dl>;
   if (evidence.kind === "booking") return <ServiceSnapshot receipt={evidence.receipt} />;
   if (evidence.kind === "appointment") return <dl>

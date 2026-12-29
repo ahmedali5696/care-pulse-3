@@ -230,7 +230,7 @@ export function ClinicShell({ initialSession, children }: { initialSession: Sess
     if (new URL(anchor.href).origin === window.location.origin && !permitExit()) event.preventDefault();
   }
   const role = t(roleKey(session));
-  const location = t(pathname === "/reconciliation" ? "reconciliation" : pathname === "/reception" ? "reception" : pathname === "/intake" ? "intake" : pathname === "/appointments" ? "appointments" : pathname === "/patients" || pathname.startsWith("/patients/") ? "patients" : "workspace");
+  const location = t(pathname === "/reconciliation" ? "reconciliation" : pathname === "/reception" ? "reception" : pathname === "/intake" ? "intake" : pathname === "/appointments" ? "appointments" : pathname === "/patients" || pathname.startsWith("/patients/") ? "patients" : pathname.startsWith("/visits/") ? "visit" : "workspace");
   const cleared = phase === "lost" || phase === "signingOut" || phase === "logoutFailed" || !sameAuthority(session, initialSession);
   return <>
     {!cleared && <div ref={shell} className={styles.shell} hidden={phase !== "ready"} onClickCapture={guardLink}>

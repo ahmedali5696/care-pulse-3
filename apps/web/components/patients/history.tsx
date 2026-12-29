@@ -1,10 +1,12 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { ApiError, type apiRequest, type ApiEnvelope } from "../../lib/api";
 import { formatCairoDate, formatCairoInstant, parseQualifiedInstant } from "../../lib/format";
 import { useProtectedSession } from "../clinic-shell";
+import { rememberVisitHandoff } from "../visits/visit-handoff";
 import styles from "./patients.module.css";
 
 type Appointment = {
@@ -17,7 +19,11 @@ type HistoryEntry = {
   old_service_date: string | null; new_service_date: string;
   old_number: number | null; new_number: number; appointment_revision: number; reason?: null;
 };
-type AppointmentDetail = Appointment & { history: HistoryEntry[]; decision_control?: { source_visit_id: string } };
+type AppointmentDetail = Appointment & {
+  history: HistoryEntry[];
+  decision_control?: { source_visit_id: string } | null;
+  followup_control?: { source_visit_id: string } | null;
+};
 type AppointmentPage = { items: Appointment[]; next_cursor: string | null };
 type VisitReference = { visit_id: string; appointment_id: string; patient_id: string; doctor_staff_id: string };
 type VisitState = { phase: "loading" | "unavailable" | "absent" } | { phase: "verified"; id: string };
@@ -82,14 +88,29 @@ async function verifyOwnVisit(detail: AppointmentDetail, request: typeof apiRequ
   return { phase: "verified", id: visitId };
 }
 
-function AppointmentDetails({ appointmentId, patientId, onClose }: { appointmentId: string; patientId: string; onClose: () => void }) {
+async function verifyConfirmedSource(detail: AppointmentDetail, request: typeof apiRequest, signal: AbortSignal): Promise<VisitState> {
+  const visitId = detail.followup_control?.source_visit_id;
+  if (!visitId) return { phase: "absent" };
+  if (!UUID.test(visitId)) return { phase: "unavailable" };
+  const { data: visit } = await request<ApiEnvelope<VisitReference>>(`/api/visits/${visitId}`, { signal });
+  if (visit.visit_id !== visitId || visit.patient_id !== detail.patient_id ||
+      visit.doctor_staff_id !== detail.doctor_staff_id) {
+    return { phase: "unavailable" };
+  }
+  return { phase: "verified", id: visitId };
+}
+
+function AppointmentDetails({ appointmentId, patientId, patientName, onClose }: {
+  appointmentId: string; patientId: string; patientName?: string; onClose: () => void;
+}) {
   const t = useTranslations("patientHistory");
-  const { signal: sessionSignal, request: protectedRequest } = useProtectedSession();
+  const { session, signal: sessionSignal, request: protectedRequest, recovery } = useProtectedSession();
   const request = useRef<AbortController | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const [detail, setDetail] = useState<AppointmentDetail | null>(null);
   const [phase, setPhase] = useState<"loading" | "ready" | "unavailable">("loading");
   const [visit, setVisit] = useState<VisitState>({ phase: "loading" });
+  const [sourceVisit, setSourceVisit] = useState<VisitState>({ phase: "loading" });
 
   const reopen = useCallback(async () => {
     request.current?.abort();
@@ -99,6 +120,7 @@ function AppointmentDetails({ appointmentId, patientId, onClose }: { appointment
     setDetail(null);
     setPhase("loading");
     setVisit({ phase: "loading" });
+    setSourceVisit({ phase: "loading" });
     try {
       const { data: fresh } = await protectedRequest<ApiEnvelope<AppointmentDetail>>(`/api/appointments/${appointmentId}`, { signal });
       if (fresh.id !== appointmentId || fresh.patient_id !== patientId) throw new ApiError(404, "UNAVAILABLE");
@@ -112,6 +134,11 @@ function AppointmentDetails({ appointmentId, patientId, onClose }: { appointment
         signal.throwIfAborted();
         setVisit(verified);
       } catch { if (!controller.signal.aborted && !sessionSignal.aborted) setVisit({ phase: "unavailable" }); }
+      try {
+        const verifiedSource = await verifyConfirmedSource(fresh, protectedRequest, signal);
+        signal.throwIfAborted();
+        setSourceVisit(verifiedSource);
+      } catch { if (!controller.signal.aborted && !sessionSignal.aborted) setSourceVisit({ phase: "unavailable" }); }
     } catch { if (!controller.signal.aborted && !sessionSignal.aborted) setPhase("unavailable"); }
   }, [appointmentId, patientId, sessionSignal, protectedRequest]);
 
@@ -137,11 +164,36 @@ function AppointmentDetails({ appointmentId, patientId, onClose }: { appointment
       {detail && (visit.phase === "verified" ? <>{t("verifiedVisit")}: <bdi dir="ltr" className={styles.numeric}>{visit.id}</bdi></>
         : t(visit.phase === "loading" ? "checkingVisit" : visit.phase === "unavailable" ? "visitUnavailable" : "noVisit"))}
     </p>
+    {detail && visit.phase === "verified" && <div className={styles.actions}>
+      <Link href={`/visits/${visit.id}`} prefetch={false} className="button-primary"
+        aria-disabled={recovery.locked}
+        onNavigate={event => {
+          if (recovery.isLocked()) { event.preventDefault(); return; }
+          rememberVisitHandoff({
+            sessionMarker: session.session_marker, visitId: visit.id,
+            appointmentId: detail.id, patientId: detail.patient_id,
+            doctorStaffId: detail.doctor_staff_id, serviceDate: detail.service_date,
+            patientName, bookingNumber: detail.number, lane: detail.lane,
+          });
+        }}>{t("openVisit")}</Link>
+    </div>}
+    {detail && sourceVisit.phase === "verified" && <div className={styles.actions}>
+      <Link href={`/visits/${sourceVisit.id}`} prefetch={false} className="button-secondary"
+        aria-disabled={recovery.locked}
+        onNavigate={event => {
+          if (recovery.isLocked()) { event.preventDefault(); return; }
+          rememberVisitHandoff({
+            sessionMarker: session.session_marker, visitId: sourceVisit.id,
+            patientId: detail.patient_id, doctorStaffId: detail.doctor_staff_id,
+            patientName, confirmedAppointmentId: detail.id,
+          });
+        }}>{t("openConfirmedSource")}</Link>
+    </div>}
     {detail && <HistoryEntries entries={detail.history} />}
   </section>;
 }
 
-export function PatientHistory({ patientId }: { patientId: string }) {
+export function PatientHistory({ patientId, patientName }: { patientId: string; patientName?: string }) {
   const { t, date, label } = useHistoryLabels();
   const { signal: sessionSignal, request: protectedRequest } = useProtectedSession();
   const request = useRef<AbortController | null>(null);
@@ -208,7 +260,7 @@ export function PatientHistory({ patientId }: { patientId: string }) {
             }}>{t("openDetail")}</button>
         </li>)}
       </ul>}
-    {selected && <AppointmentDetails key={`${selected.id}:${selected.opening}`} appointmentId={selected.id} patientId={patientId} onClose={() => {
+    {selected && <AppointmentDetails key={`${selected.id}:${selected.opening}`} appointmentId={selected.id} patientId={patientId} patientName={patientName} onClose={() => {
       origin.current?.focus();
       setSelected(null);
     }} />}

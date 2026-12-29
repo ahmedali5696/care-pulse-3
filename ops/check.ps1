@@ -171,7 +171,7 @@ print('PASS approved manifests, complete locks, installed Python closure, privat
         }
         'web' {
             Invoke-Checked pnpm @('typecheck')
-            foreach ($webSuite in @('apps/web/auth/signing.test.ts', 'apps/web/mail/delivery-material.test.ts', 'apps/web/lib/format.test.ts', 'apps/web/components/appointments/guarded-recovery.test.ts', 'apps/web/components/queue/discovery-page.test.ts', 'apps/web/components/queue/missed-turn.test.ts', 'apps/web/components/queue/visit-identity.test.ts')) {
+            foreach ($webSuite in @('apps/web/auth/signing.test.ts', 'apps/web/mail/delivery-material.test.ts', 'apps/web/lib/format.test.ts', 'apps/web/components/appointments/guarded-recovery.test.ts', 'apps/web/components/queue/discovery-page.test.ts', 'apps/web/components/queue/missed-turn.test.ts', 'apps/web/components/queue/visit-identity.test.ts', 'apps/web/components/visits/visit-model.test.ts')) {
                 $tapReport = Join-Path $(if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }) ((Split-Path $webSuite -Leaf) + '.tap')
                 & node --no-warnings --experimental-strip-types --test --test-reporter=tap $webSuite | Tee-Object -FilePath $tapReport
                 if ($LASTEXITCODE -ne 0) { throw "Node tests failed: $webSuite (exit $LASTEXITCODE)" }
@@ -377,7 +377,7 @@ print('PASS approved signed Owner, Receptionist and recovery routes')
                 throw 'Missing required U-02 source-isolation fixture'
             }
             if ($env:CP_FOUNDATION_LANE -eq 'ordinary-stack') {
-                foreach ($suite in @('tests/e2e/wave5-us1.spec.ts', 'tests/e2e/wave5-us1-fixture.py', 'tests/e2e/wave5-us2.spec.ts', 'tests/e2e/wave5-us3.spec.ts', 'tests/e2e/wave5-us4.spec.ts', 'tests/e2e/wave5-us5.spec.ts')) {
+                foreach ($suite in @('tests/e2e/wave5-us1.spec.ts', 'tests/e2e/wave5-us1-fixture.py', 'tests/e2e/wave5-us2.spec.ts', 'tests/e2e/wave5-us3.spec.ts', 'tests/e2e/wave5-us4.spec.ts', 'tests/e2e/wave5-us5.spec.ts', 'tests/e2e/wave5-us6.spec.ts')) {
                     if (-not (Test-Path -LiteralPath $suite -PathType Leaf)) { throw "Missing required Wave 5 verification: $suite" }
                 }
             }
@@ -2344,6 +2344,7 @@ if [ "$foundation_lane" = ordinary-stack ]; then
   wave5_us4_clinic_id="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["organization_id"])' "$private/wave5-us4-clinic.json")"
   [[ "$wave5_us4_clinic_id" =~ ^[a-f0-9-]{36}$ ]]
   run_wave5_browser wave5-us5 us5 05
+  run_wave5_browser wave5-us6 us6 06
 fi
 docker compose logs --no-color api > "$private/auth-logs"
 if grep -Fq '__foundation_bff_must_not_forward__' "$private/auth-logs"; then

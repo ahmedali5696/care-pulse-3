@@ -2,6 +2,7 @@
 
 import json
 from hashlib import sha256
+from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import UUID, uuid4
@@ -14,27 +15,63 @@ from sqlalchemy import create_engine, text
 from test_patients import PATIENT, browser_request
 from test_patients import invited_patients as invited_patients  # noqa: PLC0414
 from test_pricing import _patch as pricing_patch
-from test_sessions import _WEB, _database, _mutation_headers
+from test_sessions import (
+    _WEB,
+    EXPECTED_SESSION,
+    _database,
+    _login,
+    _mutation_headers,
+    discover_session_marker,
+)
 from test_w3_bff import _denied
 
 
-def _raw_patch(cookie, path, body, key, *, claimed_purpose=None):
+def _raw_visit(cookie, path, body, key, *, method="PATCH", marker=None):
     headers = {
         **_mutation_headers(),
         "Cookie": cookie,
         "Content-Type": "application/json",
         "Idempotency-Key": key,
+        # U-06 R02: every Visit write pair is session-bound.
+        EXPECTED_SESSION: marker
+        if marker is not None
+        else discover_session_marker(cookie),
     }
-    if claimed_purpose:
-        headers["X-CarePulse-Purpose"] = claimed_purpose
     try:
         response = urlopen(
-            Request(_WEB + path, data=body, headers=headers, method="PATCH"), timeout=6
+            Request(_WEB + path, data=body, headers=headers, method=method),
+            timeout=6,
         )
     except HTTPError as denied:
         response = denied
     with response:
         return response.status, json.loads(response.read(8192))
+
+
+def _raw_patch(cookie, path, body, key, *, claimed_purpose=None, marker=None):
+    if claimed_purpose:
+        # Purpose is derived by the BFF classifier; a claimed header must not
+        # widen authority, so it is sent only to prove it is ignored.
+        headers = {
+            **_mutation_headers(),
+            "Cookie": cookie,
+            "Content-Type": "application/json",
+            "Idempotency-Key": key,
+            EXPECTED_SESSION: marker
+            if marker is not None
+            else discover_session_marker(cookie),
+            "X-CarePulse-Purpose": claimed_purpose,
+        }
+        try:
+            response = urlopen(
+                Request(_WEB + path, data=body, headers=headers, method="PATCH"),
+                timeout=6,
+            )
+        except HTTPError as denied:
+            response = denied
+        with response:
+            return response.status, json.loads(response.read(8192))
+    return _raw_visit(cookie, path, body, key, marker=marker)
 
 
 def _proofs(tenant, key):
@@ -316,3 +353,114 @@ def test_browser_visit_patch_families_sign_original_bytes_and_preserve_source_re
     assert _raw_patch(staff, path, source_raw, source_key) == (200, decided)
     assert _raw_patch(owner, path, raw, clinical_key) == (200, written)
     assert _effects(sessions.clinic) == committed
+
+
+def test_visit_writes_reject_replaced_session_before_dispatch_and_at_replay(
+    invited_patients,
+):
+    """U-06 R02: a marker from a replaced session never forwards a Visit write.
+
+    The same owner holds two live sessions. Commands captured under the first
+    session's marker but presented with the second session's cookie must fail
+    closed with a sanitized 401 before forwarding (zero private proofs, zero
+    effects), both on first dispatch and on exact replay. The current
+    session's marker succeeds and replays identically.
+    """
+    sessions = invited_patients
+    owner = sessions.owner
+    replaced_marker = discover_session_marker(owner)
+    current = _login(
+        SimpleNamespace(email=sessions.owner_email, password=sessions.owner_password)
+    )
+    current_marker = discover_session_marker(current)
+    assert current_marker != replaced_marker
+
+    admitted = _admitted_visit(sessions)
+    visit = UUID(admitted["visit_id"])
+    path = f"/api/visits/{visit}"
+    status, initial = browser_request(current, path)
+    assert status == 200, initial
+
+    def exercise(method, target, payload, expected_status):
+        raw = json.dumps(payload).encode()
+        key = str(uuid4())
+        before = _effects(sessions.clinic)
+        # Session replacement before dispatch: captured marker, new cookie.
+        _denied(
+            _raw_visit(
+                current, target, raw, key, method=method, marker=replaced_marker
+            ),
+            401,
+            "UNAUTHENTICATED",
+        )
+        assert _proofs(sessions.clinic, key) == []
+        assert _effects(sessions.clinic) == before
+        # The live session dispatches the identical captured command.
+        status, receipt = _raw_visit(
+            current, target, raw, key, method=method, marker=current_marker
+        )
+        assert status == expected_status, receipt
+        committed = _effects(sessions.clinic)
+        proofs = _proofs(sessions.clinic, key)
+        assert len(proofs) == 1
+        # Session replacement at replay cannot adopt the original command.
+        _denied(
+            _raw_visit(
+                current, target, raw, key, method=method, marker=replaced_marker
+            ),
+            401,
+            "UNAUTHENTICATED",
+        )
+        assert _proofs(sessions.clinic, key) == proofs
+        assert _effects(sessions.clinic) == committed
+        # Exact replay under the original (current) session is identical.
+        assert _raw_visit(
+            current, target, raw, key, method=method, marker=current_marker
+        ) == (expected_status, receipt)
+        assert _effects(sessions.clinic) == committed
+        return receipt
+
+    # Clinical PATCH family.
+    written = exercise(
+        "PATCH",
+        path,
+        {
+            "expected_visit_revision": initial["revision"],
+            "diagnosis": "Synthetic R02 diagnosis",
+        },
+        200,
+    )
+    # Completion POST pair.
+    status, operational = browser_request(current, path)
+    assert status == 200, operational
+    completed = exercise(
+        "POST",
+        path + "/complete",
+        {
+            "examination_occurred": True,
+            "expected_appointment_revision": operational["data"][
+                "appointment_revision"
+            ],
+            "expected_visit_revision": operational["revision"],
+        },
+        200,
+    )
+    assert completed["data"]["status"] == "Completed"
+    # Follow-up decision PATCH family after completion.
+    status, pricing = browser_request(current, "/api/settings/pricing")
+    assert status == 200, pricing
+    decided = exercise(
+        "PATCH",
+        path,
+        {
+            "followup_decision": {
+                "kind": "OPTED_OUT",
+                "reason": "Synthetic R02 decision",
+            },
+            "expected_visit_revision": written["revision"],
+            "expected_source_decision_revision": 0,
+            "expected_followup_revision": pricing["data"]["followup_revision"],
+        },
+        200,
+    )
+    assert decided["data"]["actor_role"] == "DOCTOR_OWNER"

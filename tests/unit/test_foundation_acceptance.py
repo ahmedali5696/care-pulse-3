@@ -876,9 +876,9 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
     assert list(clinical)[:2] == ["w3_boundary_security", "w3_queue_scope"]
     db = core | clinical
     stack = inventory.REPORT_COUNTS["ordinary-stack"]
-    assert (sum(db.values()), sum(stack.values())) == (914, 691)
-    assert (len(db), len(stack)) == (47, 52)
-    assert stack["sessions"] == 56
+    assert (sum(db.values()), sum(stack.values())) == (914, 697)
+    assert (len(db), len(stack)) == (47, 53)
+    assert stack["sessions"] == 60
     assert stack["b05-backend"] == 44
     assert stack["b06"] == 62
     assert (
@@ -888,10 +888,11 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
         stack["wave5-us3"],
         stack["wave5-us4"],
         stack["wave5-us5"],
-    ) == (1, 1, 1, 1, 1, 1)
+        stack["wave5-us6"],
+    ) == (1, 1, 1, 1, 1, 1, 1)
     assert db["w3_intake"] == 10
     assert (db["w3_queue_policy"], db["w3_placement_races"]) == (11, 4)
-    assert (db["w3_visits"], db["w3_visit_races"], stack["w3_visit_bff"]) == (11, 10, 1)
+    assert (db["w3_visits"], db["w3_visit_races"], stack["w3_visit_bff"]) == (11, 10, 2)
     assert (
         db["w3_cancel_replace"],
         db["w3_cancel_replace_races"],
@@ -959,9 +960,9 @@ def test_current_inventory_has_exact_disjoint_ordinary_reports():
         stack["w4_metrics_missing_bound"],
     ) == (3, 3, 1)
     assert clinical["w4_preflight_cleanup"] == 10
-    assert sum(len(counts) for counts in inventory.REPORT_COUNTS.values()) == 106
+    assert sum(len(counts) for counts in inventory.REPORT_COUNTS.values()) == 107
     assert (
-        sum(sum(counts.values()) for counts in inventory.REPORT_COUNTS.values()) == 1823
+        sum(sum(counts.values()) for counts in inventory.REPORT_COUNTS.values()) == 1829
     )
     assert not db.keys() & stack.keys()
     assert not (

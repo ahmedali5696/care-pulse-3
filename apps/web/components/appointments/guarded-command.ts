@@ -5,7 +5,7 @@ import { ApiError, isUnknownOutcome, type ApiEnvelope, type Command } from "../.
 import { useProtectedSession } from "../clinic-shell";
 import { createGuardedRecovery, type GuardedReadback } from "./guarded-recovery";
 
-export type GuardedCommand = Command & { method: "POST" };
+export type GuardedCommand = Command & { method: "POST" | "PATCH" };
 export type GuardedOptions<T> = GuardedReadback<T> & {
   onConfirmed: (receipt: T) => void;
   onConflict?: () => void;
@@ -51,7 +51,7 @@ export function useGuardedCommand<T>() {
       }
       if (confirmed === undefined) {
         const { data } = await request<ApiEnvelope<T>>(command.path, {
-          method: "POST", body: command.body, idempotencyKey: command.key, signal: requestSignal,
+          method: command.method, body: command.body, idempotencyKey: command.key, signal: requestSignal,
         });
         retainLock = true;
         requestSignal.throwIfAborted();

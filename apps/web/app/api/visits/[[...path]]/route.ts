@@ -20,7 +20,10 @@ async function delegate(request: Request, context: RouteContext): Promise<Respon
   if (!purpose) return failure(403);
   return forwardPrivate(request, {
     path: `/v1/visits/${segments.join("/")}`, purpose, method: request.method,
-    requiresSessionMarker: purpose === "VISIT_READ",
+    // U-06 four-pair R02 extension: every allowed Visit pair (GET plus
+    // PATCH both families and the three terminal/extension POSTs) is
+    // session-bound; unsupported pairs already failed closed above.
+    requiresSessionMarker: true,
   });
 }
 

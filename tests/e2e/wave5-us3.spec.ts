@@ -86,7 +86,9 @@ async function request<T>(page: Page, path: string, method: "GET" | "POST" | "PA
         (/^\/api\/patients\/[^/]+$/.test(route) && ["GET", "PATCH"].includes(method)) ||
         (/^\/api\/patients\/[^/]+\/(archive|unarchive)$/.test(route) && method === "POST") ||
         (route === "/api/appointments" && ["GET", "POST"].includes(method)) ||
-        (method === "GET" && (/^\/api\/(appointments|visits)\/[^/]+$/.test(route) || ["/api/settings/pricing", "/api/slots"].includes(route)))) {
+        (method === "GET" && (/^\/api\/(appointments|visits)\/[^/]+$/.test(route) || ["/api/settings/pricing", "/api/slots"].includes(route))) ||
+        (method === "PATCH" && /^\/api\/visits\/[^/]+$/.test(route)) ||
+        (method === "POST" && /^\/api\/visits\/[^/]+\/(complete|cancel-exceptional|extend-followup)$/.test(route))) {
       const session = await fetch("/api/session", { cache: "no-store" });
       if (session.status !== 200) throw new Error("Synthetic session discovery failed");
       const marker = (await session.json()).data.session_marker;

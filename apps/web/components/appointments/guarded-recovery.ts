@@ -5,6 +5,7 @@ type ProtectedRequest = ReturnType<typeof bindProtectedRequest>;
 export type GuardedEvidence =
   | { kind: "booking"; receipt: BookingReceipt }
   | { kind: "appointment"; detail: AppointmentDetail }
+  | { kind: "visit"; visitId: string; status: string; serviceDate: string }
   | {
       kind: "queue"; date: string; lane: "MAIN" | "EMERGENCY";
       queueDayRevision: number; visitId?: string;
@@ -18,7 +19,7 @@ export type GuardedReadback<T> = {
 };
 export type DetachedGuardedRecovery = (request: ProtectedRequest, signal: AbortSignal) => Promise<GuardedEvidence>;
 
-export function createGuardedRecovery<T>(command: Command, { validate, verify, reconcile }: GuardedReadback<T>) {
+export function createGuardedRecovery<T>(command: Command & { method?: "POST" | "PATCH" }, { validate, verify, reconcile }: GuardedReadback<T>) {
   let receipt: T | undefined;
   return {
     remember(confirmed: T) { receipt = confirmed; },
@@ -28,7 +29,7 @@ export function createGuardedRecovery<T>(command: Command, { validate, verify, r
         await reconcile(signal, request);
         signal.throwIfAborted();
         const { data } = await request<ApiEnvelope<T>>(command.path, {
-          method: "POST", body: command.body, idempotencyKey: command.key, signal,
+          method: command.method ?? "POST", body: command.body, idempotencyKey: command.key, signal,
         });
         signal.throwIfAborted();
         receipt = validate(data);

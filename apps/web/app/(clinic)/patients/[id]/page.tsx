@@ -126,7 +126,7 @@ function PatientDetail({ id }: { id: string }) {
           ? <ReadOnlyIntake patient={patient} />
           : <PatientForm patient={patient} onSaved={acceptSavedPatient} onRefresh={refreshPatient} />}
         <ArchiveAction patient={patient} onSaved={acceptSavedPatient} onRefresh={refreshPatient} />
-        <PatientHistory key={`${patient.id}:${patient.lifecycle_revision}`} patientId={patient.id} />
+        <PatientHistory key={`${patient.id}:${patient.lifecycle_revision}`} patientId={patient.id} patientName={patient.name_parts.join(" ")} />
       </div>
     </div>}
   </div>;

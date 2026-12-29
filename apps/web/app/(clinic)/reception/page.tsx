@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { ApiError, type ApiEnvelope } from "../../../lib/api";
@@ -14,6 +15,7 @@ import {
   fetchLaneSnapshot, laneHead, readVisit, sameControls,
   type AdmitProjection, type QueueEntry, type QueueLane, type VisitSummary,
 } from "../../../components/queue/queue-model";
+import { rememberVisitHandoff } from "../../../components/visits/visit-handoff";
 import styles from "../../../components/queue/queue.module.css";
 
 type Lanes = { MAIN: QueueLane | null; EMERGENCY: QueueLane | null };
@@ -40,6 +42,7 @@ export default function ReceptionPage() {
   const [admitted, setAdmitted] = useState<AdmitProjection | null>(null);
   const [visit, setVisit] = useState<VisitSummary | null>(null);
   const [visitPhase, setVisitPhase] = useState<"idle" | "loading" | "ready" | "unavailable">("idle");
+  const [visitCheck, setVisitCheck] = useState(0);
   const [announcement, setAnnouncement] = useState<Announcement | null>(null);
   const owner = session.role === "DOCTOR_OWNER";
 
@@ -97,7 +100,7 @@ export default function ReceptionPage() {
       }
     })();
     return () => controller.abort();
-  }, [admitted, request, signal]);
+  }, [admitted, request, signal, visitCheck]);
 
   function refresh(result?: "confirmed" | "conflict") {
     pendingAnnouncement.current = result ?? null;
@@ -256,6 +259,22 @@ export default function ReceptionPage() {
           : visitPhase === "unavailable" ? t("visitUnavailable")
           : visit ? `${t("visitStatus")}: ${t.has("values." + visit.status) ? t("values." + visit.status) : visit.status} · ${t("visitRevision")}: ${visit.visit_revision}` : ""}
       </p>
+      {visitPhase === "ready" && visit && <div className={styles.actions}>
+        <Link href={`/visits/${visit.visit_id}`} prefetch={false} className="button-primary"
+          aria-disabled={recovery.locked}
+          onNavigate={event => {
+            if (recovery.isLocked()) { event.preventDefault(); return; }
+            rememberVisitHandoff({
+              sessionMarker: session.session_marker, visitId: visit.visit_id,
+              appointmentId: admitted.appointment_id, patientId: admitted.patient_id,
+              serviceDate: admitted.service_date, lane: admitted.lane,
+            });
+          }}>{t("openVisit")}</Link>
+      </div>}
+      {visitPhase === "unavailable" && <div className={styles.actions}>
+        <button type="button" className="button-secondary" disabled={recovery.locked}
+          onClick={() => setVisitCheck(previous => previous + 1)}>{t("visitRecheck")}</button>
+      </div>}
     </section>}
   </div>;
 }

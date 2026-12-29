@@ -988,9 +988,13 @@ def browser_request(
         and (
             route in ("/api/patients", "/api/appointments")
             or re.fullmatch(rf"/api/patients/{detail}/(archive|unarchive)", route)
+            or re.fullmatch(
+                rf"/api/visits/{detail}/(complete|cancel-exceptional|extend-followup)",
+                route,
+            )
         )
         or method == "PATCH"
-        and re.fullmatch(rf"/api/patients/{detail}", route)
+        and re.fullmatch(rf"/api/(patients|visits)/{detail}", route)
     )
     if cookie and required:
         if marker is not None:
