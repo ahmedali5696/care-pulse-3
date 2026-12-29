@@ -133,6 +133,24 @@ async function login(page: Page, email: string, password: string) {
   await expect(page.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
 }
 
+// Explicit authority-loss witness after a delegation change (Manager grant
+// or revoke) invalidates this page's session. The shell revalidates on
+// focus/visibility/online/pathname/API-401 — there is no interval — so a
+// focus event is the deterministic trigger; the redirect itself must still
+// be the app's own replace() to /auth/login, never a test goto. Afterwards
+// the old cookie must be denied by /api/session before any fresh login.
+async function expectAuthorityLoss(page: Page) {
+  if (new URL(page.url()).pathname !== "/auth/login") {
+    // If the redirect is already in flight this evaluate can lose its
+    // context; waitForURL below is the assertion that still must hold.
+    await page.evaluate(() => window.dispatchEvent(new Event("focus"))).catch(() => undefined);
+  }
+  await page.waitForURL(origin + "/auth/login");
+  const denied = await request<unknown>(page, "/api/session", "GET", undefined, 401) as unknown as
+    { error: { code: string } };
+  expect(denied.error.code).toBe("UNAUTHENTICATED");
+}
+
 async function inviteReceptionist(owner: Page, reception: Page, organization: string, password: string) {
   const { data: staff } = await request<{ id: string; revision: number; security_revision: number }>(
     owner, "/api/staff/receptionists", "POST", { email: receptionEmail, name: "Synthetic U-06 Receptionist", reason }, 201);
@@ -519,6 +537,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       expected_security_revision: staffCurrent.security_revision,
       operational_manager: true,
     });
+    await expectAuthorityLoss(reception);
     await login(reception, receptionEmail, password);
     expect((await request<Session>(reception, "/api/session")).data.operational_manager).toBe(true);
     await reception.goto("/visits/" + echoVisit.visitId);
@@ -536,6 +555,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       expected_security_revision: staffGranted.security_revision,
       operational_manager: false,
     });
+    await expectAuthorityLoss(reception);
     await login(reception, receptionEmail, password);
     expect((await request<Session>(reception, "/api/session")).data.operational_manager).toBe(false);
 
