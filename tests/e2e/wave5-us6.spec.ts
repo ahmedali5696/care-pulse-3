@@ -101,6 +101,7 @@ async function request<T>(page: Page, path: string, method: "GET" | "POST" | "PA
       ...(body ? { body: JSON.stringify(body) } : {}) });
     return { status: response.status, payload: await response.json() };
   }, { path, method, body, key: randomUUID() });
+  if (reply.status !== expected) console.log("US6_PHASE status-" + reply.status);
   expect(reply.status).toBe(expected);
   return reply.payload as Envelope<T>;
 }
