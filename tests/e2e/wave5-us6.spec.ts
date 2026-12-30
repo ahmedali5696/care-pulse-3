@@ -857,8 +857,11 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
     const limaBContext = await browser.newContext({ baseURL: origin, locale: "en-US" });
     const limaB = await limaBContext.newPage();
     try {
-      if (privateFixture(["clear-source"]) !== "SOURCE_RESET") throw new Error("Synthetic U-06 source reset unavailable");
-      await login(limaB, ownerEmail, password);
+      // Second context for the same single Doctor account, reusing the
+      // owner's authenticated session cookies. A fresh login here would be
+      // the fifth owner-identity attempt in the throttle window (429); the
+      // C1 race needs independent editor state, not a new identity session.
+      await limaBContext.addCookies(await ownerContext.cookies());
       await limaB.goto("/visits/" + limaVisit.visitId);
       await expect(limaB.getByRole("heading", { name: "Clinical documentation", exact: true })).toBeVisible();
       await owner.getByLabel("Diagnosis", { exact: true }).fill("Synthetic Lima A diagnosis");
