@@ -166,6 +166,7 @@ def test_wave4_ampersand_ref_retains_exact_workflow_identity(env):
         "w3-visits",
         "w3-visit-races",
         "w3-visit-bff",
+        "w3-followup-decisions",
         "w3-legacy-source",
         "w3-cancel-replace",
         "w3-cancel-replace-races",

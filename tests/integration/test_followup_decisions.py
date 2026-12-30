@@ -2211,6 +2211,182 @@ def test_confirmed_extension_appends_authorization_without_clinical_or_price_cha
         for event in events
     )
 
+    # --- Settlement across Waiting / In Examination / terminal states ---
+    # Same test identity: the Booked extension above is now followed on the
+    # real signed stack through check-in, admission (extension committed
+    # before admission verified afterward, then extended again in
+    # examination), and lawful terminal transitions whose signed detail
+    # carries the historical-only shape (null legacy/dedicated evidence,
+    # retained claim advanced by one, exact terminal history row).
+    from test_w3_admission import _admit, admit_body
+    from test_w3_checkin import queue_request
+
+    def detail_of(appointment_id):
+        status, reply = booking_request(
+            clinic,
+            clinic.owner,
+            method="GET",
+            path=f"/v1/appointments/{appointment_id}",
+        )
+        assert status == 200, reply
+        return reply["data"]
+
+    def extend_from_detail(src, appointment_id, deadline):
+        detail = detail_of(appointment_id)
+        control = detail["followup_control"]
+        command = _extension(
+            src,
+            appointment_id,
+            source_revision=control["source_decision_revision"],
+            visit_revision=control["visit_revision"],
+            followup_revision=control["followup_revision"],
+            claim_revision=control["claim_revision"],
+            authorization_revision=control["authorization_revision"],
+            appointment_revision=detail["revision"],
+            deadline=deadline,
+        )
+        status, written = _signed_visit_request(
+            clinic,
+            clinic.receptionist,
+            path=f"/v1/visits/{src['visit']}/extend-followup",
+            method="POST",
+            body=command.model_dump(mode="json", exclude_unset=True),
+            key=str(uuid4()),
+        )
+        assert status == 201, written
+        return written["data"], detail_of(appointment_id)
+
+    def frozen_of(claim_id):
+        with transaction(clinic.migration, clinic.tenant) as connection:
+            return _frozen_claim(connection, claim_id, clinic.tenant)
+
+    def assert_terminal_shape(detail, receipt, frozen):
+        control = detail["followup_control"]
+        assert control["claim_revision"] == receipt["claim_revision"] + 1
+        assert control["approved_deadline"] is None
+        assert control["current_extension"] is None
+        assert control["extension_evidence"] is None
+        assert control["can_extend"] is False
+        assert any(
+            entry["appointment_revision"] == detail["revision"]
+            and entry["new_status"] == detail["status"]
+            and entry["new_service_date"] == detail["service_date"]
+            for entry in detail["history"]
+        ), detail["history"]
+        assert frozen_of(detail["followup_control"]["claim_id"]) == frozen
+
+    status, booked = booking_request(
+        clinic,
+        clinic.owner,
+        body=followup_body(source, offset=0),
+        key=str(uuid4()),
+    )
+    assert status == 201, booked
+    same_day_saved = booked["data"]
+    with transaction(clinic.migration, clinic.tenant) as connection:
+        same_day_claim = connection.scalar(
+            text("""
+                SELECT id FROM public.followup_claims
+                WHERE organization_id=:tenant AND appointment_id=:appointment
+            """),
+            {"tenant": clinic.tenant, "appointment": UUID(same_day_saved["id"])},
+        )
+    same_day = {
+        "id": UUID(same_day_saved["id"]),
+        "claim": same_day_claim,
+        "saved": same_day_saved,
+    }
+    same_day_frozen = frozen_of(same_day_claim)
+    status, queue = queue_request(
+        clinic,
+        clinic.owner,
+        method="GET",
+        path="/v1/queue",
+        purpose="QUEUE_READ",
+        query={"date": same_day_saved["service_date"], "lane": "MAIN"},
+    )
+    assert status == 200, queue
+    status, checked_in = queue_request(
+        clinic,
+        clinic.owner,
+        method="POST",
+        path=f"/v1/appointments/{same_day['id']}/check-in",
+        purpose="QUEUE_CHECK_IN",
+        body={
+            "physical_presence_confirmed": True,
+            "expected_appointment_revision": same_day_saved["revision"],
+            "expected_queue_day_revision": queue["revision"],
+        },
+        key=str(uuid4()),
+    )
+    assert status == 200, checked_in
+    waiting_detail = detail_of(same_day["id"])
+    assert waiting_detail["status"] == "Waiting"
+    waiting_deadline = source["day"] + timedelta(days=9)
+    waiting_receipt, waiting_after = extend_from_detail(
+        source, same_day["id"], waiting_deadline
+    )
+    waiting_control = waiting_after["followup_control"]
+    assert waiting_after["status"] == "Waiting"
+    assert waiting_control["approved_deadline"] == same_day_frozen[2].isoformat()
+    assert waiting_control["extension_evidence"] == {
+        "approved_deadline": same_day_frozen[2].isoformat(),
+        "effective_deadline": waiting_deadline.isoformat(),
+        "latest_extension": {
+            "event_id": waiting_receipt["event_id"],
+            "authorization_revision": waiting_control["authorization_revision"],
+            "extended_deadline": waiting_deadline.isoformat(),
+        },
+    }
+    assert frozen_of(same_day_claim) == same_day_frozen
+
+    _admit(clinic, clinic.owner, admit_body(clinic, checked_in["data"]))
+    exam_detail = detail_of(same_day["id"])
+    assert exam_detail["status"] == "In Examination"
+    exam_control = exam_detail["followup_control"]
+    assert exam_control["approved_deadline"] is None
+    assert exam_control["current_extension"] is None
+    assert (
+        exam_control["extension_evidence"]["latest_extension"]["event_id"]
+        == waiting_receipt["event_id"]
+    )
+    assert (
+        exam_control["extension_evidence"]["effective_deadline"]
+        == waiting_deadline.isoformat()
+    )
+    exam_deadline = waiting_deadline + timedelta(days=2)
+    exam_receipt, exam_after = extend_from_detail(source, same_day["id"], exam_deadline)
+    assert (
+        exam_after["followup_control"]["extension_evidence"]["latest_extension"][
+            "event_id"
+        ]
+        == exam_receipt["event_id"]
+    )
+    assert frozen_of(same_day_claim) == same_day_frozen
+    with transaction(clinic.migration, clinic.tenant) as connection:
+        assert connection.execute(
+            text(
+                "SELECT clinical_revision, followup_decision FROM public.visits WHERE id=:visit"
+            ),
+            {"visit": source["visit"]},
+        ).one() == (0, None)
+
+    terminal_claim(clinic, same_day_saved, status="Completed", pre_admitted=True)
+    terminal_detail = detail_of(same_day["id"])
+    assert terminal_detail["status"] == "Completed"
+    assert_terminal_shape(terminal_detail, exam_receipt, same_day_frozen)
+
+    source2 = _source(clinic)
+    confirmed2 = _confirmed(clinic, source2)
+    frozen2 = frozen_of(confirmed2["claim"])
+    cancel_receipt, _ = extend_from_detail(
+        source2, confirmed2["id"], source2["day"] + timedelta(days=9)
+    )
+    terminal_claim(clinic, confirmed2["saved"], status="Cancelled")
+    cancelled_detail = detail_of(confirmed2["id"])
+    assert cancelled_detail["status"] == "Cancelled"
+    assert_terminal_shape(cancelled_detail, cancel_receipt, frozen2)
+
 
 @pytest.mark.parametrize(
     ("case", "status", "code"),

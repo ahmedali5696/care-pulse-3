@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { ApiError, bindProtectedRequest, type ApiEnvelope } from "../../lib/api";
 import { formatCairoDate } from "../../lib/format";
@@ -143,6 +143,10 @@ export function ClaimExtension({ visit, confirmed, claimId, frozenApprovedDeadli
   const [notice, setNotice] = useState<{ role: "status" | "alert"; key: string } | null>(null);
   const [preflighting, setPreflighting] = useState(false);
   const preflightLock = useRef(false);
+  const preflightController = useRef<AbortController | null>(null);
+  // Abandoning the form (navigation/unmount) fences any in-flight preflight:
+  // after the await the submit rechecks this signal before freezing/dispatch.
+  useEffect(() => () => preflightController.current?.abort(), []);
   const reasonRef = useRef<HTMLInputElement>(null);
   const deadlineRef = useRef<HTMLInputElement>(null);
   const formId = useId();
@@ -210,10 +214,12 @@ export function ClaimExtension({ visit, confirmed, claimId, frozenApprovedDeadli
       deadline: submittedDeadline, reason: submittedReason, doctor,
     });
     const renderedExpected = rendered.expected;
+    const controller = new AbortController();
+    preflightController.current = controller;
     try {
-      const signal = AbortSignal.any([sessionSignal, AbortSignal.timeout(15_000)]);
+      const signal = AbortSignal.any([sessionSignal, controller.signal, AbortSignal.timeout(15_000)]);
       const fresh = await readPreflightPair(renderedExpected, signal, request);
-      if (sessionSignal.aborted) return;
+      if (sessionSignal.aborted || controller.signal.aborted) return;
       const freshControl = fresh.target.followup_control;
       const freshEvidence = freshControl?.extension_evidence ?? null;
       const freshDoctorCap = !doctor && freshControl?.decision_kind === "DEADLINE" &&
@@ -285,13 +291,14 @@ export function ClaimExtension({ visit, confirmed, claimId, frozenApprovedDeadli
       // Failed/abandoned preflight: zero POST, no recoverable write entry.
       // Incoherent linkage refreshes to verified facts; transient failure
       // keeps the rendered facts for a fresh explicit submit.
-      if (!sessionSignal.aborted) {
+      if (!sessionSignal.aborted && !controller.signal.aborted) {
         const incoherent = error instanceof DeniedTargetError ||
           (error instanceof ApiError && error.status === 409);
         setNotice({ role: "alert", key: incoherent ? "conflict" : "actionFailed" });
         if (incoherent) onSettled();
       }
     } finally {
+      if (preflightController.current === controller) preflightController.current = null;
       preflightLock.current = false;
       setPreflighting(false);
     }

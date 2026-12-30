@@ -67,12 +67,14 @@ async function readSourceContext(
   const reply = await request<ApiEnvelope<unknown>>(
     `/api/appointments/${visit.appointment_id}`, { signal });
   const context = readAppointmentContext(reply.data, visit.appointment_id);
-  // A mismatched owning Appointment is incoherent linked state, not absent
-  // enrichment: fail recoverably so actions stay stale-locked.
+  // A mismatched owning Appointment is definitive linked-identity denial,
+  // not absent enrichment and not a recoverable stale read: the caller
+  // clears protected identity, drafts and actions. Transient failures
+  // (network/timeout/5xx from the request itself) remain recoverable.
   if (context.patient_id !== visit.patient_id ||
       context.doctor_staff_id !== visit.doctor_staff_id ||
       context.service_date !== visit.service_date) {
-    throw new ApiError(503, "UNAVAILABLE");
+    throw new DeniedTargetError();
   }
   return context;
 }

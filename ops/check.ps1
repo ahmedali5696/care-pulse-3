@@ -135,7 +135,7 @@ images = re.findall(r'^\s*(?:FROM|image:)\s+(\S+)', Path('compose.yaml').read_te
 require(images == ['postgres:17.11-bookworm@sha256:858bb5e98eed02eb8cafbcdc007f9a65d1b613972028944a8ec2133ccaf80d27','axllent/mailpit:v1.31.6@sha256:23fe39e81bde596a918000b3135c0f85dc8bb4c9ea6be274b051143f3e300387','clamav/clamav:1.5.4-debian13-slim@sha256:d7ede3cefeaf3b8a72ebcdee849d13f504bbca3f3b3cfade5bc7b6ee06a4f62c'], 'compose.yaml approved image references')
 # Fingerprint whole files so added commands cannot evade line-prefix checks.
 approved_bootstrap_files = {
-    '.github/workflows/foundation.yml': '2d75c799e35a8a853400a54d95dff1cbcca06d0ddc1bc12e1ff8c0f9953b5204',
+    '.github/workflows/foundation.yml': '7fabc7aad48c3235e6f86034eb370b0711942638dc7367bb2a337769723b3e33',
     '.github/workflows/fast-feedback.yml': 'f1b2a9e798fc7e0d5477a61c852e6ee295d00d4bd685cb7f8f52ca802ba972e6',
     'compose.yaml': '3e2ec9c60cb7cb57d54f6364d870b6d8b19911a78727c79fe36aa838dd66c79c',
     'compose.compat.yaml': 'b5db3597e5b57d9cde63858cd66960950a37eca35b546619ee7e5fc962d8ddf2',
@@ -566,6 +566,7 @@ if [ "$1" = integration-diagnostic ]; then
     w3-visits) focused_target='tests/integration/test_w3_visits.py' ;;
     w3-visit-races) focused_target='tests/integration/test_w3_visit_races.py' ;;
     w3-visit-bff) focused_target='tests/integration/test_w3_visit_bff.py'; stack_focused=true ;;
+    w3-followup-decisions) focused_target='tests/integration/test_followup_decisions.py' ;;
     w3-legacy-source) focused_target='tests/integration/test_followup_persistence.py::test_v2_no_decision_and_actual_staff_events_preserve_clinical_content[doctor]' ;;
     w3-cancel-replace) focused_target='tests/integration/test_w3_cancel_replace.py' ;;
     w3-cancel-replace-races) focused_target='tests/integration/test_w3_cancel_replace_races.py' ;;
