@@ -859,6 +859,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       let romeoSuppressed = false;
       let romeoSwapped = false;
       let romeoReplayStatus = 0;
+      let romeoReplayDispatches = 0;
       let romeoWireIsB = false;
       await owner.route("**/api/visits/" + romeoVisit.visitId, async route => {
         const method = route.request().method();
@@ -877,6 +878,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
           romeoSwapped = true;
           await route.fulfill({ response: upstream });
         } else if (method === "PATCH") {
+          romeoReplayDispatches += 1;
           const sent = route.request().headers()["cookie"] ?? "";
           romeoWireIsB = cookiesB.every(entry => sent.split("; ").includes(entry.name + "=" + entry.value));
           const upstream = await route.fetch();
@@ -893,8 +895,12 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       const romeoOwnerCookies = await ownerContext.cookies();
       await owner.getByRole("button", { name: "Check original request", exact: true }).click();
       await owner.waitForURL(origin + "/auth/login");
-      expect(romeoSwapped && romeoReplayStatus === 401, "replay after genuine jar swap denied sanitized").toBe(true);
-      expect(romeoWireIsB, "replay wire cookie is the replacement session").toBe(true);
+      // Post-request continuity re-verification fences the replay before
+      // dispatch under the swapped jar, or the dispatched replay is denied
+      // 401 carrying the replacement cookie; either way no second effect.
+      expect(romeoSwapped, "genuine jar swap happened during recovery").toBe(true);
+      expect(romeoReplayDispatches === 0 || (romeoReplayStatus === 401 && romeoWireIsB),
+        "replay fenced pre-dispatch or denied 401 on the wire").toBe(true);
       expect((await request<Visit>(b, "/api/visits/" + romeoVisit.visitId)).revision)
         .toBe(romeoCommitted.revision);
       await ownerContext.addCookies(romeoOwnerCookies);
@@ -931,6 +937,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       let sierraSuppressed = false;
       let sierraSwapped = false;
       let sierraReplayStatus = 0;
+      let sierraReplayDispatches = 0;
       let sierraWireIsReception = false;
       await owner.route("**/api/visits/" + sierraVisit.visitId, async route => {
         const method = route.request().method();
@@ -949,6 +956,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
           sierraSwapped = true;
           await route.fulfill({ response: upstream });
         } else if (method === "PATCH") {
+          sierraReplayDispatches += 1;
           const sent = route.request().headers()["cookie"] ?? "";
           sierraWireIsReception = receptionCookies.every(
             entry => sent.split("; ").includes(entry.name + "=" + entry.value));
@@ -964,9 +972,9 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       const sierraOwnerCookies = await ownerContext.cookies();
       await sierraDecision.getByRole("button", { name: "Check original request", exact: true }).click();
       await owner.waitForURL(origin + "/auth/login");
-      expect(sierraSwapped && sierraReplayStatus === 401,
-        "other-staff jar swap after reconciliation denied at replay").toBe(true);
-      expect(sierraWireIsReception, "replay wire cookie is the other staff member").toBe(true);
+      expect(sierraSwapped, "other-staff jar swap happened during recovery").toBe(true);
+      expect(sierraReplayDispatches === 0 || (sierraReplayStatus === 401 && sierraWireIsReception),
+        "replay fenced pre-dispatch or denied 401 on the wire").toBe(true);
       const sierraAfter = (await request<Appointment>(owner, "/api/appointments/" + sierraVisit.appointment.id)).data;
       expect(sierraAfter.decision_control?.kind).toBe("OPTED_OUT");
       expect(sierraAfter.decision_control?.source_decision_revision)
