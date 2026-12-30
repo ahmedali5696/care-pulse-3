@@ -857,12 +857,31 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       await owner.goto("/visits/" + romeoVisit.visitId);
       await expect(owner.getByRole("heading", { name: "Clinical documentation", exact: true })).toBeVisible();
       let romeoSuppressed = false;
+      let romeoSwapped = false;
+      let romeoReplayStatus = 0;
+      let romeoWireIsB = false;
       await owner.route("**/api/visits/" + romeoVisit.visitId, async route => {
-        if (route.request().method() === "PATCH" && !romeoSuppressed) {
+        const method = route.request().method();
+        if (method === "PATCH" && !romeoSuppressed) {
           romeoSuppressed = true;
           const upstream = await route.fetch();
           expect(upstream.status()).toBe(200);
           await route.abort("failed");
+        } else if (method === "GET" && romeoSuppressed && !romeoSwapped) {
+          // Recovery reconciliation read: answer it under the original
+          // session first, then genuinely swap this context's jar to B so
+          // only the exact replay that follows carries the replacement.
+          const upstream = await route.fetch();
+          expect(upstream.status()).toBe(200);
+          await ownerContext.addCookies(cookiesB);
+          romeoSwapped = true;
+          await route.fulfill({ response: upstream });
+        } else if (method === "PATCH") {
+          const sent = route.request().headers()["cookie"] ?? "";
+          romeoWireIsB = cookiesB.every(entry => sent.split("; ").includes(entry.name + "=" + entry.value));
+          const upstream = await route.fetch();
+          romeoReplayStatus = upstream.status();
+          await route.fulfill({ response: upstream });
         } else await route.continue();
       });
       await owner.getByLabel("Diagnosis", { exact: true }).fill("Synthetic Romeo committed");
@@ -870,10 +889,12 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       await expect(owner.getByText("The outcome is not yet confirmed. Check the original request before making another change.", { exact: true })).toBeVisible();
       const romeoCommitted = await request<Visit>(b, "/api/visits/" + romeoVisit.visitId);
       expect(romeoCommitted.data.diagnosis).toBe("Synthetic Romeo committed");
+      expect(romeoSwapped, "jar untouched before recovery reconciliation").toBe(false);
       const romeoOwnerCookies = await ownerContext.cookies();
-      await ownerContext.addCookies(cookiesB);
       await owner.getByRole("button", { name: "Check original request", exact: true }).click();
       await owner.waitForURL(origin + "/auth/login");
+      expect(romeoSwapped && romeoReplayStatus === 401, "replay after genuine jar swap denied sanitized").toBe(true);
+      expect(romeoWireIsB, "replay wire cookie is the replacement session").toBe(true);
       expect((await request<Visit>(b, "/api/visits/" + romeoVisit.visitId)).revision)
         .toBe(romeoCommitted.revision);
       await ownerContext.addCookies(romeoOwnerCookies);
@@ -906,20 +927,32 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       await expect(sierraDecision).toBeVisible();
       await sierraDecision.getByLabel("Decision", { exact: true }).selectOption("OPTED_OUT");
       await sierraDecision.getByLabel("Reason", { exact: true }).fill("Synthetic Sierra decision");
-      const receptionCookieHeader = (await receptionContext.cookies())
-        .map(entry => entry.name + "=" + entry.value).join("; ");
+      const receptionCookies = await receptionContext.cookies();
       let sierraSuppressed = false;
+      let sierraSwapped = false;
       let sierraReplayStatus = 0;
+      let sierraWireIsReception = false;
       await owner.route("**/api/visits/" + sierraVisit.visitId, async route => {
-        if (route.request().method() === "PATCH" && !sierraSuppressed) {
+        const method = route.request().method();
+        if (method === "PATCH" && !sierraSuppressed) {
           sierraSuppressed = true;
           const upstream = await route.fetch();
           expect(upstream.status()).toBe(200);
           await route.abort("failed");
-        } else if (route.request().method() === "PATCH") {
-          const upstream = await route.fetch({
-            headers: { ...route.request().headers(), cookie: receptionCookieHeader },
-          });
+        } else if (method === "GET" && sierraSuppressed && !sierraSwapped) {
+          // Genuine browser-jar replacement by another authorized staff
+          // member after reconciliation, before exact replay (distinct
+          // from Kilo's injected wire cookie, which stays a protocol proof).
+          const upstream = await route.fetch();
+          expect(upstream.status()).toBe(200);
+          await ownerContext.addCookies(receptionCookies);
+          sierraSwapped = true;
+          await route.fulfill({ response: upstream });
+        } else if (method === "PATCH") {
+          const sent = route.request().headers()["cookie"] ?? "";
+          sierraWireIsReception = receptionCookies.every(
+            entry => sent.split("; ").includes(entry.name + "=" + entry.value));
+          const upstream = await route.fetch();
           sierraReplayStatus = upstream.status();
           await route.fulfill({ response: upstream });
         } else await route.continue();
@@ -931,7 +964,9 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       const sierraOwnerCookies = await ownerContext.cookies();
       await sierraDecision.getByRole("button", { name: "Check original request", exact: true }).click();
       await owner.waitForURL(origin + "/auth/login");
-      expect(sierraReplayStatus).toBe(401);
+      expect(sierraSwapped && sierraReplayStatus === 401,
+        "other-staff jar swap after reconciliation denied at replay").toBe(true);
+      expect(sierraWireIsReception, "replay wire cookie is the other staff member").toBe(true);
       const sierraAfter = (await request<Appointment>(owner, "/api/appointments/" + sierraVisit.appointment.id)).data;
       expect(sierraAfter.decision_control?.kind).toBe("OPTED_OUT");
       expect(sierraAfter.decision_control?.source_decision_revision)
