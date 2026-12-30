@@ -1534,9 +1534,9 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       return { release, held: () => held };
     };
     {
-      const gate = await holdTargetGet();
       await expect(preflightExtension.getByLabel("New deadline date (Cairo)", { exact: true }))
         .toBeEnabled({ timeout: 30_000 });
+      const gate = await holdTargetGet();
       await preflightExtension.getByLabel("New deadline date (Cairo)", { exact: true })
         .fill(dayAfter(extendedDeadline, 4));
       await preflightExtension.getByLabel("Reason for extension", { exact: true })
@@ -1551,9 +1551,9 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       expect(preflightPosts).toBe(beforeDouble + 1);
     }
     {
-      const gate = await holdTargetGet();
       await expect(preflightExtension.getByLabel("New deadline date (Cairo)", { exact: true }))
         .toBeEnabled({ timeout: 30_000 });
+      const gate = await holdTargetGet();
       await preflightExtension.getByLabel("New deadline date (Cairo)", { exact: true })
         .fill(dayAfter(extendedDeadline, 5));
       await preflightExtension.getByLabel("Reason for extension", { exact: true })
@@ -1571,9 +1571,9 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       expect(preflightPosts).toBe(beforeTimeout + 1);
     }
     {
-      const gate = await holdTargetGet();
       await expect(preflightExtension.getByLabel("New deadline date (Cairo)", { exact: true }))
         .toBeEnabled({ timeout: 30_000 });
+      const gate = await holdTargetGet();
       await preflightExtension.getByLabel("New deadline date (Cairo)", { exact: true })
         .fill(dayAfter(extendedDeadline, 6));
       await preflightExtension.getByLabel("Reason for extension", { exact: true })
@@ -1606,9 +1606,9 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       // owner's session while the preflight target read is held. The
       // released read cannot freeze or dispatch a POST under the lost
       // authority; the shell redirects and no extension lands.
-      const gate = await holdTargetGet();
       await expect(preflightExtension.getByLabel("New deadline date (Cairo)", { exact: true }))
         .toBeEnabled({ timeout: 30_000 });
+      const gate = await holdTargetGet();
       await preflightExtension.getByLabel("New deadline date (Cairo)", { exact: true })
         .fill(dayAfter(extendedDeadline, 7));
       await preflightExtension.getByLabel("Reason for extension", { exact: true })
