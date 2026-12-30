@@ -1769,6 +1769,10 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
         expected_appointment_revision: yonderDetail0.data.revision,
         expected_visit_revision: yonderCurrent0.revision,
       });
+      // Tango's restoring permission change invalidated this session;
+      // log in fresh before driving the Receptionist surface.
+      if (privateFixture(["clear-source"]) !== "SOURCE_RESET") throw new Error("Synthetic U-06 source reset unavailable");
+      await login(reception, receptionEmail, password);
       await reception.goto("/visits/" + yonderVisit.visitId);
       const yonderDecision = section(reception, "Follow-up source decision");
       await expect(yonderDecision).toBeVisible();
