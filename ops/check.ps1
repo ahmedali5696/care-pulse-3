@@ -1509,6 +1509,8 @@ PY
     else
       browser_status=$?
     fi
+    sed 's/\x1b\[[0-9;]*m//g' "$private/$story-playwright.log" | \
+      grep -aE 'US[0-9]+_(PHASE|AWAIT|BFCACHE)\b|BFCACHE_NATIVE_[A-Z_]+' || true
     return 0
   fi
   # C6: capture raw Playwright output privately; publish only allowlisted
