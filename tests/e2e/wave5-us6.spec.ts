@@ -1273,6 +1273,10 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       expect((await request<Visit>(owner, "/api/visits/" + uniformVisit.visitId)).data.diagnosis)
         .toBe("Synthetic Uniform draft");
       await owner.unroute("**/api/visits/" + uniformVisit.visitId);
+      // Abandonment fenced the continuation refresh, so the displayed
+      // revision is pre-save; a fresh read must publish before submitting.
+      await owner.getByRole("button", { name: "Refresh visit", exact: true }).click();
+      await expect(owner.getByLabel("I confirm the examination actually occurred.", { exact: true })).toBeEnabled();
       await owner.getByLabel("I confirm the examination actually occurred.", { exact: true }).check();
       await owner.getByRole("button", { name: "Complete visit", exact: true }).click();
       await expect(owner.getByText("Visit completed and verified.", { exact: true }).first()).toBeVisible();
