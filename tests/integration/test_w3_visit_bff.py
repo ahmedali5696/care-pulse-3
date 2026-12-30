@@ -112,7 +112,10 @@ def _admitted_visit(sessions, *, patch_pricing=True):
             owner,
             "/api/settings/pricing",
             method="PATCH",
-            body=pricing_patch(standard_new_exam_egp="100.00"),
+            body={
+                **pricing_patch(standard_new_exam_egp="100.00"),
+                "preferential_followup_egp": "40.00",
+            },
             key=str(uuid4()),
         )
         assert status == 200, pricing
