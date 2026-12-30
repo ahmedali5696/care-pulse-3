@@ -1,3 +1,4 @@
+import { appendFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
 
 type Gate = { held: boolean; release: () => void };
@@ -22,7 +23,7 @@ export async function persistedHistoryReturn(page: Page) {
     persisted = await page.evaluate(() =>
       (window as Window & { __nativePersistedReturn?: boolean }).__nativePersistedReturn === true).catch(() => false);
   }
-  console.log(persisted ? "BFCACHE_NATIVE_RESTORED" : "BFCACHE_NATIVE_NOT_RESTORED_UNVERIFIED");
+  const lines = [persisted ? "BFCACHE_NATIVE_RESTORED" : "BFCACHE_NATIVE_NOT_RESTORED_UNVERIFIED"];
   if (!persisted) {
     const reasons = await page.evaluate(() => {
       type Navigation = PerformanceNavigationTiming & { notRestoredReasons?: { reasons?: { reason?: string }[] } | null };
@@ -30,8 +31,17 @@ export async function persistedHistoryReturn(page: Page) {
       return (navigation?.notRestoredReasons?.reasons ?? []).slice(0, 32)
         .map(entry => typeof entry.reason === "string" && /^[a-z][a-z-]{0,79}$/.test(entry.reason) ? entry.reason : "redacted");
     });
-    for (const reason of reasons) console.log("BFCACHE_NATIVE_REASON " + reason);
-    if (!reasons.length) console.log("BFCACHE_NATIVE_REASON unavailable");
+    if (reasons.length) for (const reason of reasons) lines.push("BFCACHE_NATIVE_REASON " + reason);
+    else lines.push("BFCACHE_NATIVE_REASON unavailable");
+  }
+  for (const line of lines) console.log(line);
+  // The line reporter only dumps captured stdout on failure, so on success
+  // the outcome would never reach the published log. When the controller
+  // provides an outcome file (browser-diagnostic runs only), append the
+  // same sanitized lines there for allowlisted publication.
+  const outcomeFile = process.env.CP_BFCACHE_OUTCOME_FILE;
+  if (outcomeFile) {
+    try { appendFileSync(outcomeFile, lines.join("\n") + "\n"); } catch { /* observability only */ }
   }
   return persisted;
 }

@@ -1503,6 +1503,7 @@ PY
     browser_setup_phase=playwright-output
     mkdir -m 0700 "$private/$story-playwright-output"
     if env "CP_WAVE5_${story^^}_INVITE_LINK_FILE=$private/$suite-invite-link" CP_WAVE5_COMPOSE_CONFIG_PATH="$private/compose.json" \
+      CP_BFCACHE_OUTCOME_FILE="$private/$story-bfcache-outcome.log" \
       PLAYWRIGHT_JUNIT_OUTPUT_FILE="$private/foundation-results/$suite.xml" \
       pnpm --filter @carepulse/web "test:$suite" --reporter=line,junit --output "$private/$story-playwright-output" > "$private/$story-playwright.log" 2>&1; then
       browser_status=0
@@ -1511,6 +1512,9 @@ PY
     fi
     sed 's/\x1b\[[0-9;]*m//g' "$private/$story-playwright.log" | \
       grep -aE 'US[0-9]+_(PHASE|AWAIT|BFCACHE)\b|BFCACHE_NATIVE_[A-Z_]+' || true
+    if [ -f "$private/$story-bfcache-outcome.log" ]; then
+      grep -aE '^BFCACHE_NATIVE_[A-Z_]+( [a-z0-9-]+)?$' "$private/$story-bfcache-outcome.log" || true
+    fi
     return 0
   fi
   # C6: capture raw Playwright output privately; publish only allowlisted
