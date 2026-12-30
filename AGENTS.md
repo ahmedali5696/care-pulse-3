@@ -52,6 +52,12 @@ Do not implement deferred work, modify approved decisions, or close Issues witho
 - After two speculative corrections for the same failure, stop guessing. Require new root-cause evidence before another correction. Continue justified diagnosis, scoped corrections supported by that evidence, and required CI retries.
 - Prove ordered races with transaction checkpoints and PostgreSQL lock observations. Never mask failures with retries, skips, relaxed assertions, or arbitrary timeout increases.
 
+## Consecutive Full CI Failure Gate
+
+- Track consecutive failed Full Foundation runs and all-jobs rerun attempts within the same implementation scope across commits, SHAs, agents and sessions; record the scope, run IDs, attempts and outcomes in the existing task evidence. Only a successful Full Foundation resets the counter. Diagnostics, Fast Feedback, cancellations and other incomplete runs do not reset it.
+- After two consecutive failures, stop before another Full Foundation dispatch or any action expected to trigger one. Perform and record a comprehensive review of both failures and the remaining scope, including unreached execution phases, latent defects, fixture prerequisites, contracts, authorization, state transitions, recovery and regression coverage. Apply the existing CI failure triage and anti-loop rules throughout.
+- Consolidate the evidence-supported, authorized corrections and complete focused runtime verification of the affected behavior and regression coverage before another Full Foundation run. Record the corrections, commands, results and remaining gaps in the task evidence. If focused runtime verification is unavailable, record why and obtain explicit PO disposition before proceeding; missing acceptance evidence remains open and no other authorization or acceptance requirement is waived.
+
 ## Local synthetic test accounts (PO-authorized, 2026-12-20)
 
 The PO explicitly authorized recording these experimental accounts here to ease the local
