@@ -221,9 +221,9 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
       <h2 id={`${formId}-gate`} ref={gateHeading} tabIndex={-1}>{t("unsavedTitle")}</h2>
       <p className={styles.muted}>{t("unsavedIntro")}</p>
       <div className={styles.actions}>
-        <button type="button" className="button-primary" disabled={actionsLocked || stale}
+        <button type="button" className="button-primary" disabled={gateBusy || recovery.locked || stale}
           onClick={saveAndContinue}>{t("saveAndContinue")}</button>
-        <button type="button" className="button-secondary" disabled={actionsLocked || stale}
+        <button type="button" className="button-secondary" disabled={gateBusy || recovery.locked || stale}
           onClick={discardAndContinue}>{t("discardAndContinue")}</button>
         <button type="button" className="button-secondary"
           onClick={returnToEditing}>{t("returnToEditing")}</button>
