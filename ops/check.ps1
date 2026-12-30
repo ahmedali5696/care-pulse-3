@@ -135,7 +135,7 @@ images = re.findall(r'^\s*(?:FROM|image:)\s+(\S+)', Path('compose.yaml').read_te
 require(images == ['postgres:17.11-bookworm@sha256:858bb5e98eed02eb8cafbcdc007f9a65d1b613972028944a8ec2133ccaf80d27','axllent/mailpit:v1.31.6@sha256:23fe39e81bde596a918000b3135c0f85dc8bb4c9ea6be274b051143f3e300387','clamav/clamav:1.5.4-debian13-slim@sha256:d7ede3cefeaf3b8a72ebcdee849d13f504bbca3f3b3cfade5bc7b6ee06a4f62c'], 'compose.yaml approved image references')
 # Fingerprint whole files so added commands cannot evade line-prefix checks.
 approved_bootstrap_files = {
-    '.github/workflows/foundation.yml': '8123cd36d79b946e8d8dfba467679fee2c64bf6d65b130d63194fc5120a37061',
+    '.github/workflows/foundation.yml': '2d75c799e35a8a853400a54d95dff1cbcca06d0ddc1bc12e1ff8c0f9953b5204',
     '.github/workflows/fast-feedback.yml': 'f1b2a9e798fc7e0d5477a61c852e6ee295d00d4bd685cb7f8f52ca802ba972e6',
     'compose.yaml': '3e2ec9c60cb7cb57d54f6364d870b6d8b19911a78727c79fe36aa838dd66c79c',
     'compose.compat.yaml': 'b5db3597e5b57d9cde63858cd66960950a37eca35b546619ee7e5fc962d8ddf2',
@@ -368,7 +368,7 @@ print('PASS approved signed Owner, Receptionist and recovery routes')
                 if (-not (Test-Path -LiteralPath $suite -PathType Leaf)) { throw "Missing required B-03 verification: $suite" }
             }
             if ($Check -eq 'browser-diagnostic' -and
-                ($env:CP_BROWSER_DIAGNOSTIC -cnotin @('wave5-us2', 'wave5-us4') -or
+                ($env:CP_BROWSER_DIAGNOSTIC -cnotin @('wave5-us2', 'wave5-us4', 'wave5-us6') -or
                 -not (Test-Path -LiteralPath "tests/e2e/$($env:CP_BROWSER_DIAGNOSTIC).spec.ts" -PathType Leaf))) {
                 throw 'Missing or invalid required Wave 5 browser verification'
             }
@@ -504,7 +504,7 @@ elif [[ "$foundation_lane" != standard ]]; then
 fi
 if [ "$1" = browser-diagnostic ]; then
   if [[ "${CP_FOUNDATION_MODE:-}" != browser-diagnostic || "${CP_FOUNDATION_LANE:-}" != standard ||
-        ! "${CP_BROWSER_DIAGNOSTIC:-}" =~ ^wave5-us[24]$ || "${CP_POSTGRES_DIAGNOSTIC:-full}" != full ||
+        ! "${CP_BROWSER_DIAGNOSTIC:-}" =~ ^wave5-us(2|4|6)$ || "${CP_POSTGRES_DIAGNOSTIC:-full}" != full ||
         -n "${CP_COMPAT_DIAGNOSTIC:-}" || -n "${CP_FOUNDATION_RECEIPT_PATH:-}" ||
         "${CP_B04_SPIKE:-false}" != false || "${CP_T133_MODE:-false}" != false || -n "${CP_T133_SHA:-}" ||
         "${CP_NATIVE_EVIDENCE_TRANSFER:-false}" != false || -n "${CP_NATIVE_EVIDENCE_PUBLIC_KEY:-}" ||
@@ -1777,7 +1777,7 @@ awaits = {'owner-context', 'reception-context', 'owner-page', 'reception-page', 
 phase = stage = state = location = 'unavailable'
 category = 'runner-or-unclassified'
 story = sys.argv[2]
-if story not in {'us2', 'us4'}:
+if story not in {'us2', 'us4', 'us6'}:
     raise SystemExit('FAIL invalid browser diagnostic story')
 filename = f'wave5-{story}.spec.ts'
 with Path(sys.argv[1]).open(encoding='utf-8', errors='replace') as log:
@@ -1803,6 +1803,8 @@ if story == 'us4':
     from ops.foundation_acceptance import us4_capture_failure_marker
     with Path(sys.argv[1]).open(encoding='utf-8', errors='replace') as log:
         print(us4_capture_failure_marker(log) or 'US4 capture failure detail unavailable')
+elif story == 'us6':
+    print(f'US6 failure: category={category} location={location}')
 else:
     print(f'US2 failure: category={category} location={location}')
 PY

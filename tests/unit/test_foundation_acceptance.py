@@ -376,7 +376,7 @@ def test_us4_diagnostic_cannot_seal_full_receipt(tmp_path, us4_env, mode):
     assert not path.exists()
 
 
-@pytest.mark.parametrize("selector", ["wave5-us4", "wave5-us2"])
+@pytest.mark.parametrize("selector", ["wave5-us4", "wave5-us2", "wave5-us6"])
 def test_browser_selector_cannot_seal_with_default_full_input(tmp_path, env, selector):
     path = tmp_path / acceptance.RECEIPT_FILE
     with pytest.raises(ValueError, match="not a full acceptance lane"):
@@ -451,6 +451,52 @@ def test_us4_diagnostic_report_requires_exact_case(
     else:
         with pytest.raises(ValueError):
             acceptance.main([command, str(report)], context)
+        assert not capsys.readouterr().out
+
+
+@pytest.mark.parametrize("change", [None, "wrong-case", "skipped"])
+def test_us6_diagnostic_report_requires_exact_case(
+    tmp_path, env, monkeypatch, capsys, change
+):
+    ref = "refs/heads/feature/wave-5-frontend-and-e2e"
+    context = {
+        **env,
+        "GITHUB_REF": ref,
+        "GITHUB_WORKFLOW_REF": f"{env['GITHUB_REPOSITORY']}/.github/workflows/foundation.yml@{ref}",
+        "INPUT_POSTGRES_DIAGNOSTIC": "wave5-us6",
+        "CP_ENV": "test",
+        "CP_SYNTHETIC_TEST_PROFILE": "true",
+        "CP_CI_PROJECT": "carepulse-ci-123456-2",
+        "CP_FOUNDATION_MODE": "browser-diagnostic",
+        "CP_FOUNDATION_LANE": "standard",
+        "CP_BROWSER_DIAGNOSTIC": "wave5-us6",
+        "RUNNER_TEMP": str(tmp_path),
+    }
+    report = tmp_path / "foundation-ci-private" / "foundation-results" / "wave5-us6.xml"
+    report.parent.mkdir(parents=True)
+    monkeypatch.setattr(acceptance, "_assert_checkout_sha", lambda _: None)
+    case = (
+        '<testcase classname="wave5-us6.spec.ts" '
+        'name="visit workspace, terminal actions and Follow-up decisions stay role-safe and session-bound"/>'
+    )
+    if change == "wrong-case":
+        case = case.replace(' name="', ' name="different-', 1)
+    elif change == "skipped":
+        case = case.replace("/>", "><skipped/></testcase>")
+    report.write_text(
+        '<testsuites><testsuite tests="1" errors="0" failures="0" skipped="0">'
+        + case
+        + "</testsuite></testsuites>",
+        encoding="utf-8",
+    )
+    if change is None:
+        acceptance.main(["verify-us6-diagnostic", str(report)], context)
+        assert capsys.readouterr().out == (
+            "PASS US6 diagnostic exact case identity, 1 passed, zero skips (before scoped cleanup)\n"
+        )
+    else:
+        with pytest.raises(ValueError):
+            acceptance.main(["verify-us6-diagnostic", str(report)], context)
         assert not capsys.readouterr().out
 
 

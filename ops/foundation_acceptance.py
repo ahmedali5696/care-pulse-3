@@ -107,10 +107,12 @@ DIAGNOSTICS = {
     "compat-us3",
     "wave5-us2",
     "wave5-us4",
+    "wave5-us6",
 }
 BROWSER_DIAGNOSTICS = {
     "verify-us2-diagnostic": "wave5-us2",
     "verify-us4-diagnostic": "wave5-us4",
+    "verify-us6-diagnostic": "wave5-us6",
 }
 US2_PAGINATION_LABELS = {
     "abort-handler-count",
@@ -740,7 +742,7 @@ def main(argv: list[str], env: dict[str, str]) -> None:
         )
     else:
         raise ValueError(
-            "usage: validate-request | verify-coverage <lane> <folder> | verify-us2-diagnostic <report> | verify-us4-diagnostic <report> | seal <receipt-path> | aggregate <download-root>"
+            "usage: validate-request | verify-coverage <lane> <folder> | verify-us2-diagnostic <report> | verify-us4-diagnostic <report> | verify-us6-diagnostic <report> | seal <receipt-path> | aggregate <download-root>"
         )
 
 
