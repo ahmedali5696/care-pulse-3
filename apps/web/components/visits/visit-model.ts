@@ -338,6 +338,10 @@ export function readExtensionEvidence(
       value.effective_deadline < value.approved_deadline) return null;
   const latest = readLatestExtension(value.latest_extension, enclosingRevision);
   if (value.latest_extension !== null && latest === null) return null;
+  // Approved nullability: latest_extension is null only at revision zero
+  // or for the revision-one NEW_DATE tail; a later revision without its
+  // verified tail contradicts the enclosing authorization revision.
+  if (latest === null && enclosingRevision > 1) return null;
   if (latest && latest.extended_deadline !== value.effective_deadline) return null;
   return {
     approved_deadline: value.approved_deadline,

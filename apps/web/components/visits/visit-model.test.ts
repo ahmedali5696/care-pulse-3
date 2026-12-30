@@ -214,6 +214,10 @@ test("extension evidence enforces nested allowlists, canonical dates and enclosi
   assert.equal(readExtensionEvidence(extensionEvidence({
     latest_extension: { event_id: EVENT_ID, authorization_revision: 2, extended_deadline: "2027-01-07" },
   }), 2), null);
+  assert.equal(readExtensionEvidence(extensionEvidence({ latest_extension: null }), 2), null);
+  assert.equal(readExtensionEvidence(extensionEvidence({ latest_extension: null }), 5), null);
+  assert.equal(readExtensionEvidence(extensionEvidence({ latest_extension: null }), 1)?.latest_extension, null);
+  assert.equal(readExtensionEvidence(extensionEvidence({ latest_extension: null }), 0)?.latest_extension, null);
   assert.equal(readExtensionEvidence(extensionEvidence({
     approved_deadline: "2027-02-30",
   }), 2), null);

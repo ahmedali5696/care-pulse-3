@@ -26,16 +26,20 @@ function sameSource(current: VisitDetail, expected: VisitDetail): boolean {
     current.service_date === expected.service_date;
 }
 
-function sameSelectedTarget(expected: FrozenSelection, target: AppointmentContext): boolean {
+function sameSelectedIdentity(expected: FrozenSelection, target: AppointmentContext): boolean {
   const control = target.followup_control;
+  return control?.claim_id === expected.claimId &&
+    control?.source_visit_id === expected.visit.visit_id &&
+    target.patient_id === expected.visit.patient_id &&
+    target.doctor_staff_id === expected.visit.doctor_staff_id;
+}
+
+function sameSelectedTarget(expected: FrozenSelection, target: AppointmentContext): boolean {
   // The dedicated evidence carries the frozen deadline for Booked, Waiting
   // and In Examination targets; the legacy outer deadline is null once the
   // target is admitted and must not be the selection authority.
-  return control?.claim_id === expected.claimId &&
-    control?.source_visit_id === expected.visit.visit_id &&
-    control?.extension_evidence?.approved_deadline === expected.frozenApproved &&
-    target.patient_id === expected.visit.patient_id &&
-    target.doctor_staff_id === expected.visit.doctor_staff_id;
+  return sameSelectedIdentity(expected, target) &&
+    target.followup_control?.extension_evidence?.approved_deadline === expected.frozenApproved;
 }
 
 /**
@@ -79,7 +83,15 @@ async function readFrozenPair(
   const { data } = await request<ApiEnvelope<unknown>>(
     `/api/appointments/${expected.target.id}`, { signal });
   const target = readAppointmentContext(data, expected.target.id);
-  if (!sameSelectedTarget(expected, target)) throw new DeniedTargetError();
+  // Identity/linkage is always required. Dedicated current evidence is
+  // required only when present: a lawful terminal target intentionally
+  // carries null dedicated evidence, and settlement (not this read) decides
+  // historical corroboration. Present-but-contradictory evidence denies.
+  if (!sameSelectedIdentity(expected, target)) throw new DeniedTargetError();
+  const evidence = target.followup_control?.extension_evidence ?? null;
+  if (evidence !== null && evidence.approved_deadline !== expected.frozenApproved) {
+    throw new DeniedTargetError();
+  }
   return { visit, target };
 }
 
@@ -125,9 +137,10 @@ function frozenExtensionCommand(input: ExtensionInput) {
  * current Visit/claim/source/policy/authorization/Appointment revisions;
  * frozen terms and price are server-owned and unchanged.
  */
-export function ClaimExtension({ visit, confirmed, claimId, frozenApprovedDeadline, stale, onSettled }: {
+export function ClaimExtension({ visit, confirmed, generation, claimId, frozenApprovedDeadline, stale, onSettled }: {
   visit: VisitDetail;
   confirmed: AppointmentContext | null;
+  generation: number;
   claimId?: string;
   frozenApprovedDeadline?: string | null;
   stale: boolean;
@@ -142,6 +155,8 @@ export function ClaimExtension({ visit, confirmed, claimId, frozenApprovedDeadli
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ role: "status" | "alert"; key: string } | null>(null);
   const [preflighting, setPreflighting] = useState(false);
+  const generationRef = useRef(generation);
+  useEffect(() => { generationRef.current = generation; }, [generation]);
   const preflightLock = useRef(false);
   const preflightController = useRef<AbortController | null>(null);
   // Abandoning the form (navigation/unmount) fences any in-flight preflight:
@@ -171,10 +186,21 @@ export function ClaimExtension({ visit, confirmed, claimId, frozenApprovedDeadli
     </section>;
   }
   if (!selected || control === null || evidence === null || claimId === undefined) {
+    // A corroborated terminal target keeps the retained claim identity;
+    // after historical settlement the settled feedback must survive the
+    // legitimate terminal refresh instead of obsolete eligibility copy.
+    const historicalSettled = !!confirmed && !!control && !!claimId &&
+      control.claim_id === claimId &&
+      control.source_visit_id === visit.visit_id &&
+      ["Completed", "Cancelled", "No-show"].includes(confirmed.status) &&
+      notice?.key === "extensionHistoricalSettled";
     return <section className={styles.panel} aria-labelledby={`${formId}-title`}>
       <h2 id={`${formId}-title`} tabIndex={-1}>{t("extensionTitle")}</h2>
-      <p role="alert" className={styles.error}>
-        {t(control && !evidence ? "extensionUnavailableEvidence" : "extensionUnavailable")}
+      <p role={historicalSettled ? "status" : "alert"}
+        className={historicalSettled ? styles.status : styles.error}>
+        {t(historicalSettled
+          ? "extensionHistoricalSettled"
+          : control && !evidence ? "extensionUnavailableEvidence" : "extensionUnavailable")}
       </p>
     </section>;
   }
@@ -207,6 +233,7 @@ export function ClaimExtension({ visit, confirmed, claimId, frozenApprovedDeadli
     // dispatches no POST and creates no recoverable write entry.
     preflightLock.current = true;
     setPreflighting(true);
+    const capturedGeneration = generationRef.current;
     const submittedDeadline = deadline;
     const submittedReason = reason;
     const rendered = frozenExtensionCommand({
@@ -220,6 +247,14 @@ export function ClaimExtension({ visit, confirmed, claimId, frozenApprovedDeadli
       const signal = AbortSignal.any([sessionSignal, controller.signal, AbortSignal.timeout(15_000)]);
       const fresh = await readPreflightPair(renderedExpected, signal, request);
       if (sessionSignal.aborted || controller.signal.aborted) return;
+      // A newer page generation published during preflight invalidates the
+      // captured facts even if revision tokens still coincide: require a
+      // fresh explicit submit against the newly published generation.
+      if (generationRef.current !== capturedGeneration) {
+        setNotice({ role: "alert", key: "conflict" });
+        onSettled();
+        return;
+      }
       const freshControl = fresh.target.followup_control;
       const freshEvidence = freshControl?.extension_evidence ?? null;
       const freshDoctorCap = !doctor && freshControl?.decision_kind === "DEADLINE" &&

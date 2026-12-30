@@ -50,6 +50,7 @@ export function ClinicalForm({ visit, stale, onSaved, registerHandle }: {
   const [notice, setNotice] = useState<{ role: "status" | "alert"; key: string } | null>(null);
   const firstField = useRef<HTMLTextAreaElement>(null);
   const settled = useRef<((saved: boolean, unknown?: boolean) => void) | null>(null);
+  const conflictRevisions = useRef<Partial<Record<ClinicalField, number>>>({});
   const unknownNotified = useRef(false);
   const formId = useId();
   const terminal = visit.status !== "In Examination";
@@ -67,6 +68,8 @@ export function ClinicalForm({ visit, stale, onSaved, registerHandle }: {
     const next = reconcileClinicalEdits(visit, edits);
     setEdits(next.edits);
     setConflicts(next.conflicts);
+    conflictRevisions.current = Object.fromEntries(
+      next.conflicts.map(field => [field, visit.visit_revision]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visit]);
 
@@ -97,6 +100,9 @@ export function ClinicalForm({ visit, stale, onSaved, registerHandle }: {
     // Fence: a newer snapshot may already have converged this field; an
     // obsolete choice must not clear a fresh conflict or resurrect an edit.
     if (!conflicts.includes(field)) return;
+    // Generation fence: a choice captured against an older verified
+    // revision must not clear a conflict re-created at a newer revision.
+    if (conflictRevisions.current[field] !== visit.visit_revision) return;
     setConflicts(previous => previous.filter(item => item !== field));
     if (keepEdit) {
       setEdits(previous => previous[field] ? {

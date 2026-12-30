@@ -254,7 +254,7 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
           onClick={returnToEditing}>{t("returnToEditing")}</button>
       </div>
     </section>}
-    <section className={styles.panel} aria-labelledby={`${formId}-complete`}>
+    {(pendingIntent === null || pendingIntent === "complete") && <section className={styles.panel} aria-labelledby={`${formId}-complete`}>
       <h2 id={`${formId}-complete`} tabIndex={-1}>{t("completionTitle")}</h2>
       <p className={styles.muted}>{t("completionIntro")}</p>
       <p role="status" className={notice?.role === "status" ? styles.status : styles.quietStatus}>
@@ -284,6 +284,8 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
           <button type="submit" className="button-primary" disabled={actionsLocked}>
             {t(command.pending ? "completing" : "completeAction")}
           </button>
+          {pendingIntent === "complete" && <button type="button" className="button-secondary"
+            onClick={returnToEditing}>{t("returnToEditing")}</button>}
         </div>
       </form>
       {command.unknown && <div>
@@ -291,8 +293,8 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
         <button type="button" className="button-secondary" disabled={command.pending}
           onClick={() => command.reconcile(command.unknown!)}>{t("checkOriginal")}</button>
       </div>}
-    </section>
-    {doctor && <section className={styles.panel} aria-labelledby={`${formId}-cancel`}>
+    </section>}
+    {doctor && (pendingIntent === null || pendingIntent === "cancel") && <section className={styles.panel} aria-labelledby={`${formId}-cancel`}>
       <h2 id={`${formId}-cancel`} tabIndex={-1}>{t("cancelTitle")}</h2>
       <p className={styles.muted}>{t("cancelIntro")}</p>
       <form aria-busy={command.pending}
@@ -316,6 +318,8 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
           <button type="submit" className="button-secondary" disabled={actionsLocked}>
             {t(command.pending ? "cancelling" : "cancelAction")}
           </button>
+          {pendingIntent === "cancel" && <button type="button" className="button-secondary"
+            onClick={returnToEditing}>{t("returnToEditing")}</button>}
         </div>
       </form>
     </section>}

@@ -1032,11 +1032,13 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       await submitFormContaining(owner, "Save clinical documentation");
       await owner.waitForTimeout(500);
       expect(limaPatches).toEqual([]);
+      const limaRevBefore = await request<Visit>(owner, "/api/visits/" + limaVisit.visitId);
       await owner.getByRole("button", { name: "Keep my edit", exact: true }).click();
       await owner.getByRole("button", { name: "Save clinical documentation", exact: true }).click();
       await expect(owner.getByText("Clinical documentation saved and verified.", { exact: true })).toBeVisible();
       expect(limaPatches.length).toBe(1);
       expect(Object.keys(limaPatches[0]).sort()).toEqual(["diagnosis", "expected_visit_revision"]);
+      expect(limaPatches[0].expected_visit_revision).toBe(limaRevBefore.revision);
       expect(limaPatches[0].diagnosis).toBe("Synthetic Lima A diagnosis");
       const limaRead = (await request<Visit>(owner, "/api/visits/" + limaVisit.visitId)).data;
       expect(limaRead.diagnosis).toBe("Synthetic Lima A diagnosis");
@@ -1245,24 +1247,31 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       // The continuation focuses only the requested confirmation.
       if (intent === "complete") await expect(attestationBox).toBeFocused();
       else await expect(cancelReason).toBeFocused();
-      await submitFormContaining(owner, intent === "complete" ? "Cancel visit exceptionally" : "Complete visit");
-      await owner.waitForTimeout(500);
-      expect(terminalPosts).toEqual([]);
-      // The switch attempt abandons the authorization and moves focus to
-      // the other confirmation without dispatching; fresh input is required.
-      if (intent === "complete") {
-        await expect(cancelReason).toBeFocused();
-        await attestationBox.check();
-      } else {
-        await expect(attestationBox).toBeFocused();
-        await cancelReason.fill("Synthetic gate cancellation");
-      }
-      await owner.getByRole("button", { name: terminalButton, exact: true }).click();
-      await expect(owner.getByText(intent === "complete"
+      // Only the requested confirmation is exposed after continuation; the
+      // other intent cannot silently replace it. Switching requires the
+      // explicit abandonment control plus fresh input on the other intent.
+      if (intent === "complete") await expect(cancelReason).toHaveCount(0);
+      else await expect(attestationBox).toHaveCount(0);
+      await owner.getByRole("button", { name: "Return to editing", exact: true }).click();
+      await expect(attestationBox).toBeVisible();
+      await expect(cancelReason).toBeVisible();
+      await expect(attestationBox).not.toBeChecked();
+      await expect(cancelReason).toHaveValue("");
+      const other = intent === "complete" ? "cancel" : "complete";
+      if (other === "complete") await attestationBox.check();
+      else await cancelReason.fill("Synthetic gate cancellation");
+      const revDetail = (await request<Appointment>(owner, "/api/appointments/" + admitted.appointment.id)).data;
+      const revVisit = await request<Visit>(owner, "/api/visits/" + admitted.visitId);
+      await owner.getByRole("button", {
+        name: other === "complete" ? "Complete visit" : "Cancel visit exceptionally", exact: true,
+      }).click();
+      await expect(owner.getByText(other === "complete"
         ? "Visit completed and verified."
         : "Visit exceptionally cancelled and verified. History is retained.", { exact: true }).first()).toBeVisible();
       expect(terminalPosts.length).toBe(1);
-      if (intent === "complete") expect(terminalPosts[0].examination_occurred).toBe(true);
+      expect(terminalPosts[0].expected_appointment_revision).toBe(revDetail.revision);
+      expect(terminalPosts[0].expected_visit_revision).toBe(revVisit.revision);
+      if (other === "complete") expect(terminalPosts[0].examination_occurred).toBe(true);
       else expect(terminalPosts[0].reason).toBe("Synthetic gate cancellation");
       const settled = (await request<Visit>(owner, "/api/visits/" + admitted.visitId)).data;
       if (via === "save") expect(settled.diagnosis).toBe("Synthetic " + suffix + " draft");
@@ -1694,16 +1703,191 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       console.log("US6_PHASE zulu-cancelled");
       releaseZulu();
       console.log("US6_PHASE zulu-released");
-      // The cancelled target fails selection definitively
-      // (DeniedTargetError): the conflict notice publishes, the refresh
-      // re-reads the confirmed context, matchesConfirmed still fails, and
-      // the page clears protected state to the generic unavailable surface.
-      await expect(reception.getByText("This visit is unavailable.", { exact: true })).toBeVisible();
+      // The cancelled target fails current selection, but its retained
+      // claim identity is historical enrichment only: the refresh keeps
+      // the source Visit workspace and shows unavailable extension
+      // evidence instead of clearing protected state.
+      await expect(reception.getByText(
+        "Extension evidence is unavailable for the selected claim. No change was made.",
+        { exact: true })).toBeVisible();
+      await expect(reception.getByRole("heading", { name: "Clinical documentation", exact: true })).toBeVisible();
       expect(preflightPosts).toBe(beforeZulu);
       await reception.unroute("**/api/appointments/" + zuluConfirmed.id);
       const zuluAfter = (await request<Appointment>(owner, "/api/appointments/" + zuluConfirmed.id)).data;
       expect(zuluAfter.status).toBe("Cancelled");
       expect(zuluAfter.followup_control?.current_extension ?? null).toBeNull();
+      // Claim replacement distinguished from release: rebooking from the
+      // same source mints a new claim identity, which the old cancelled
+      // selection must never bind.
+      const zuluRebooked = await followupBook(reception, zuluVisit.appointment.id, dayAfter(today, 4));
+      const zuluRebookedBefore = (await request<Appointment>(reception, "/api/appointments/" + zuluRebooked.id)).data;
+      expect(zuluRebookedBefore.followup_control?.claim_id).not.toBe(zuluClaimId);
+      await openHistoryAppointment(reception, zulu, zuluConfirmed.id);
+      await reception.getByRole("link", { name: "Open source visit for confirmed Follow-up", exact: true }).click();
+      await expect(reception.getByText(
+        "Extension evidence is unavailable for the selected claim. No change was made.",
+        { exact: true })).toBeVisible();
+    }
+
+    console.log("US6_PHASE historical-settlement-recovery");
+    // C2: a committed extension whose response is lost, followed by lawful
+    // terminal release of its target, must settle historically through the
+    // production attached and detached recovery paths (not just the
+    // settlement predicate): original receipt replay, one durable effect,
+    // and settled feedback surviving the terminal refresh.
+    const buildHistorical = async (suffix: string) => {
+      const record = await patient(owner, suffix);
+      const admitted = await admitEmergency(owner, record);
+      const detail0 = await request<Appointment>(owner, "/api/appointments/" + admitted.appointment.id);
+      const current0 = await request<Visit>(owner, "/api/visits/" + admitted.visitId);
+      await request(owner, "/api/visits/" + admitted.visitId + "/complete", "POST", {
+        examination_occurred: true,
+        expected_appointment_revision: detail0.data.revision,
+        expected_visit_revision: current0.revision,
+      });
+      await owner.goto("/visits/" + admitted.visitId);
+      const decision = section(owner, "Follow-up source decision");
+      await expect(decision).toBeVisible();
+      await decision.getByLabel("Decision", { exact: true }).selectOption("DEFAULT");
+      await decision.getByRole("button", { name: "Save source decision", exact: true }).click();
+      await expect(decision.locator("dd").filter({ hasText: /^Clinic default$/ })).toBeVisible();
+      const confirmedAppt = await followupBook(reception, admitted.appointment.id, dayAfter(today, 3));
+      const before = (await request<Appointment>(reception, "/api/appointments/" + confirmedAppt.id)).data;
+      await openHistoryAppointment(reception, record, confirmedAppt.id);
+      await reception.getByRole("link", { name: "Open source visit for confirmed Follow-up", exact: true }).click();
+      const ext = section(reception, "Confirmed Follow-up extension");
+      await expect(ext).toBeVisible();
+      return { admitted, confirmedAppt, before, ext };
+    };
+    const loseExtensionResponse = async (visitId: string) => {
+      let suppressed = false;
+      await reception.route("**/api/visits/" + visitId + "/extend-followup", async route => {
+        if (route.request().method() === "POST" && !suppressed) {
+          suppressed = true;
+          const upstream = await route.fetch();
+          expect([200, 201]).toContain(upstream.status());
+          await route.abort("failed");
+        } else await route.continue();
+      });
+    };
+    const cancelTarget = async (confirmedId: string) => {
+      const now = (await request<Appointment>(owner, "/api/appointments/" + confirmedId)).data;
+      const control = now.followup_control!;
+      await request(owner, "/api/appointments/" + confirmedId + "/cancel", "POST", {
+        reason: "Synthetic U-06 historical settlement",
+        expected_appointment_revision: now.revision,
+        expected_claim_revision: control.claim_revision,
+        expected_source_revision: control.source_decision_revision,
+        expected_authorization_revision: control.authorization_revision,
+      });
+      return (await request<Appointment>(owner, "/api/appointments/" + confirmedId)).data;
+    };
+    {
+      const { admitted, confirmedAppt, before, ext } = await buildHistorical("Hector");
+      const chosen = dayAfter(before.followup_control!.extension_evidence!.effective_deadline, 2);
+      let posts = 0;
+      reception.on("request", outgoing => {
+        if (outgoing.method() === "POST" && outgoing.url().endsWith("/extend-followup")) posts += 1;
+      });
+      await loseExtensionResponse(admitted.visitId);
+      await ext.getByLabel("New deadline date (Cairo)", { exact: true }).fill(chosen);
+      await ext.getByLabel("Reason for extension", { exact: true }).fill("Synthetic Hector extension");
+      await ext.getByRole("button", { name: "Extend Follow-up deadline", exact: true }).click();
+      await expect(ext.getByText("The outcome is not yet confirmed. Check the original request before making another change.", { exact: true })).toBeVisible();
+      const committed = (await request<Appointment>(owner, "/api/appointments/" + confirmedAppt.id)).data;
+      expect(committed.followup_control?.current_extension?.extended_deadline).toBe(chosen);
+      const cancelled = await cancelTarget(confirmedAppt.id);
+      expect(cancelled.status).toBe("Cancelled");
+      await ext.getByRole("button", { name: "Check original request", exact: true }).click();
+      await expect(reception.getByText(
+        "The original extension was confirmed; current extension evidence is no longer available.",
+        { exact: true })).toBeVisible();
+      expect(posts).toBe(2);
+      const after = (await request<Appointment>(owner, "/api/appointments/" + confirmedAppt.id)).data;
+      expect(after.status).toBe("Cancelled");
+      expect(after.revision).toBe(cancelled.revision);
+      await reception.unroute("**/api/visits/" + admitted.visitId + "/extend-followup");
+    }
+    {
+      const { admitted, confirmedAppt, before, ext } = await buildHistorical("Indigo");
+      const chosen = dayAfter(before.followup_control!.extension_evidence!.effective_deadline, 2);
+      let posts = 0;
+      reception.on("request", outgoing => {
+        if (outgoing.method() === "POST" && outgoing.url().endsWith("/extend-followup")) posts += 1;
+      });
+      await loseExtensionResponse(admitted.visitId);
+      await ext.getByLabel("New deadline date (Cairo)", { exact: true }).fill(chosen);
+      await ext.getByLabel("Reason for extension", { exact: true }).fill("Synthetic Indigo extension");
+      await ext.getByRole("button", { name: "Extend Follow-up deadline", exact: true }).click();
+      await expect(ext.getByText("The outcome is not yet confirmed. Check the original request before making another change.", { exact: true })).toBeVisible();
+      const committed = (await request<Appointment>(owner, "/api/appointments/" + confirmedAppt.id)).data;
+      expect(committed.followup_control?.current_extension?.extended_deadline).toBe(chosen);
+      await reception.goto("/reception");
+      await expect(reception.getByText(
+        "The previous request may have completed. Check its outcome before making another change.",
+        { exact: true })).toBeVisible();
+      const cancelled = await cancelTarget(confirmedAppt.id);
+      expect(cancelled.status).toBe("Cancelled");
+      await reception.getByRole("button", { name: "Check original request", exact: true }).click();
+      await expect(reception.getByText(
+        "The original extension was confirmed; current extension evidence is no longer available.",
+        { exact: true })).toBeVisible();
+      expect(posts).toBe(2);
+      const after = (await request<Appointment>(owner, "/api/appointments/" + confirmedAppt.id)).data;
+      expect(after.status).toBe("Cancelled");
+      expect(after.revision).toBe(cancelled.revision);
+      await reception.unroute("**/api/visits/" + admitted.visitId + "/extend-followup");
+    }
+
+    {
+      // R02: commit-then-loss across the remaining Visit write families.
+      // Terminal complete and exceptional-cancel POSTs commit upstream but
+      // their responses are lost; original-session exact-key recovery
+      // settles each with exactly one durable revision advance.
+      const lostTerminal = async (suffix: string, intent: "complete" | "cancel") => {
+        const record = await patient(owner, suffix);
+        const admitted = await admitEmergency(owner, record);
+        await owner.goto("/visits/" + admitted.visitId);
+        await expect(owner.getByRole("heading", { name: "Clinical documentation", exact: true })).toBeVisible();
+        const endpoint = intent === "complete" ? "/complete" : "/cancel-exceptional";
+        let posts = 0;
+        owner.on("request", outgoing => {
+          if (outgoing.method() === "POST" && outgoing.url().endsWith(endpoint) &&
+              outgoing.url().includes(admitted.visitId)) posts += 1;
+        });
+        let suppressed = false;
+        await owner.route("**/api/visits/" + admitted.visitId + endpoint, async route => {
+          if (route.request().method() === "POST" && !suppressed) {
+            suppressed = true;
+            const upstream = await route.fetch();
+            expect(upstream.status()).toBe(200);
+            await route.abort("failed");
+          } else await route.continue();
+        });
+        if (intent === "complete") {
+          await owner.getByLabel("I confirm the examination actually occurred.", { exact: true }).check();
+          await owner.getByRole("button", { name: "Complete visit", exact: true }).click();
+        } else {
+          await owner.getByLabel("Reason for exceptional cancellation", { exact: true })
+            .fill("Synthetic lost terminal cancellation");
+          await owner.getByRole("button", { name: "Cancel visit exceptionally", exact: true }).click();
+        }
+        await expect(owner.getByText(
+          "The outcome is not yet confirmed. Check the original request before making another change.",
+          { exact: true })).toBeVisible();
+        const committed = (await request<Visit>(owner, "/api/visits/" + admitted.visitId)).data;
+        expect(committed.status).toBe(intent === "complete" ? "Completed" : "Cancelled");
+        await owner.getByRole("button", { name: "Check original request", exact: true }).click();
+        await expect(owner.getByText(intent === "complete"
+          ? "Visit completed and verified."
+          : "Visit exceptionally cancelled and verified. History is retained.", { exact: true }).first()).toBeVisible();
+        expect(posts).toBe(2);
+        const after = (await request<Visit>(owner, "/api/visits/" + admitted.visitId)).data;
+        expect(after.status).toBe(committed.status);
+        await owner.unroute("**/api/visits/" + admitted.visitId + endpoint);
+      };
+      await lostTerminal("Mango", "complete");
+      await lostTerminal("Melon", "cancel");
     }
 
     console.log("US6_PHASE revocation-during-recovery");
@@ -1794,6 +1978,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       let releaseYonder: () => void = () => undefined;
       const yonderHold = new Promise<void>(resolve => { releaseYonder = resolve; });
       let yonderHeld = false;
+      let yonderReconciled = false;
       await reception.route("**/api/visits/" + yonderVisit.visitId, async route => {
         const method = route.request().method();
         if (method === "PATCH" && !yonderSuppressed) {
@@ -1802,9 +1987,15 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
           expect(upstream.status()).toBe(200);
           await route.abort("failed");
         } else if (method === "GET" && yonderSuppressed && !yonderHeld) {
+          // Reconciliation completes upstream (200) BEFORE revocation; only
+          // then is its response held. Revocation lands after successful
+          // reconciliation and before the replay can dispatch.
           yonderHeld = true;
+          const upstream = await route.fetch();
+          expect(upstream.status()).toBe(200);
+          yonderReconciled = true;
           await yonderHold;
-          await route.continue().catch(() => undefined);
+          await route.fulfill({ response: upstream }).catch(() => undefined);
         } else await route.continue();
       });
       await yonderDecision.getByRole("button", { name: "Save source decision", exact: true }).click();
@@ -1812,7 +2003,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       const yonderCommitted = (await request<Appointment>(owner, "/api/appointments/" + yonderVisit.appointment.id)).data;
       expect(yonderCommitted.decision_control?.kind).toBe("OPTED_OUT");
       await yonderDecision.getByRole("button", { name: "Check original request", exact: true }).click();
-      await expect.poll(() => yonderHeld).toBe(true);
+      await expect.poll(() => yonderReconciled).toBe(true);
       const yonderStaff = (await request<{ revision: number; security_revision: number }>(owner, tangoStaffRoute)).data;
       await request(owner, tangoStaffRoute + "/permissions", "PATCH", {
         reason,
@@ -1822,6 +2013,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       });
       releaseYonder();
       await reception.waitForURL(origin + "/auth/login");
+      expect(yonderReconciled, "reconciliation completed before revocation").toBe(true);
       expect(yonderPatches).toBe(1);
       const yonderAfter = (await request<Appointment>(owner, "/api/appointments/" + yonderVisit.appointment.id)).data;
       expect(yonderAfter.decision_control?.kind).toBe("OPTED_OUT");

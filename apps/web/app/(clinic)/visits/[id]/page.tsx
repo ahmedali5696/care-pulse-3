@@ -43,15 +43,22 @@ function matchesConfirmed(
   // once the target is admitted and only mirrors it while present.
   const frozen = control?.extension_evidence?.approved_deadline ??
     control?.approved_deadline ?? null;
+  // A lawful terminal target retains its claim identity with null dedicated
+  // evidence; retaining it as enrichment preserves historical feedback on
+  // refresh instead of definitively clearing the whole Visit workspace.
+  // Present evidence with a contradictory frozen deadline still denies.
+  const terminal = ["Completed", "Cancelled", "No-show"].includes(confirmed.status);
+  const evidence = control?.extension_evidence ?? null;
   return confirmed.id === handoff.confirmedAppointmentId &&
-    SUPPORTED_TARGET_STATUSES.includes(confirmed.status) &&
+    (SUPPORTED_TARGET_STATUSES.includes(confirmed.status) || terminal) &&
     confirmed.service_type === "FOLLOW_UP" &&
     confirmed.patient_id === visit.patient_id &&
     confirmed.doctor_staff_id === visit.doctor_staff_id &&
     control !== null &&
     control.source_visit_id === visit.visit_id &&
     (!handoff.confirmedClaimId || control.claim_id === handoff.confirmedClaimId) &&
-    (!handoff.confirmedApprovedDeadline || frozen === handoff.confirmedApprovedDeadline);
+    (!handoff.confirmedApprovedDeadline || frozen === handoff.confirmedApprovedDeadline ||
+      (terminal && evidence === null));
 }
 
 function isDefinitive(error: unknown): boolean {
@@ -104,6 +111,7 @@ export default function VisitPage() {
   const { session, signal: sessionSignal, request, recovery, ready } = useProtectedSession();
   const doctor = session.role === "DOCTOR_OWNER";
   const [loaded, setLoaded] = useState<Loaded | null>(null);
+  const [generation, setGeneration] = useState(0);
   const [phase, setPhase] = useState<"loading" | "ready" | "unavailable">("loading");
   const [refreshFailed, setRefreshFailed] = useState(false);
   const [revalidating, setRevalidating] = useState(false);
@@ -185,6 +193,7 @@ export default function VisitPage() {
       const next: Loaded = { visit, source, confirmed, handoff };
       loadedRef.current = next;
       setLoaded(next);
+      setGeneration(value => value + 1);
       setRefreshFailed(stale);
       setPhase("ready");
       endRevalidation();
@@ -296,7 +305,7 @@ export default function VisitPage() {
       <FollowupDecisions visit={visit} control={source?.decision_control ?? null}
         stale={refreshFailed || revalidating} onSettled={refresh} />
     </div>
-    <ClaimExtension visit={visit} confirmed={confirmed}
+    <ClaimExtension visit={visit} confirmed={confirmed} generation={generation}
       claimId={handoff?.confirmedClaimId}
       frozenApprovedDeadline={handoff?.confirmedApprovedDeadline}
       stale={refreshFailed || revalidating} onSettled={refresh} />

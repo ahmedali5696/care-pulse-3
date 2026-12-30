@@ -6,7 +6,7 @@ import {
 import { useGuardedCommand } from "../appointments/guarded-command";
 import type { GuardedEvidence } from "../appointments/guarded-recovery";
 import { useProtectedSession } from "../clinic-shell";
-import { readVisitDetail, type VisitDetail } from "./visit-model";
+import { DeniedTargetError, readVisitDetail, type VisitDetail } from "./visit-model";
 
 type ProtectedRequest = ReturnType<typeof bindProtectedRequest>;
 export type VisitCommandOptions<T> = {
@@ -75,12 +75,17 @@ export function useVisitCommand<T>(visit: VisitDetail) {
         const current = readVisitDetail(data, visit.visit_id, doctor);
         // Receipt readback repeats the full linkage identity used at entry:
         // a coherent Visit ID on a different Appointment/Patient/Doctor or
-        // original date can never publish protected evidence.
+        // original date can never publish protected evidence. Linkage
+        // incompatibility is definitive (clears protected state through the
+        // guarded definitive path); a receipt mismatch with intact linkage
+        // stays unresolved for ordinary recovery.
         if (current.appointment_id !== visit.appointment_id ||
             current.patient_id !== visit.patient_id ||
             current.doctor_staff_id !== visit.doctor_staff_id ||
-            current.service_date !== visit.service_date ||
-            !options.verifyCurrent?.(current, receipt)) {
+            current.service_date !== visit.service_date) {
+          throw new DeniedTargetError();
+        }
+        if (!options.verifyCurrent?.(current, receipt)) {
           throw new ApiError(503, "UNAVAILABLE");
         }
         return {
@@ -90,7 +95,12 @@ export function useVisitCommand<T>(visit: VisitDetail) {
       },
       onConfirmed: options.onConfirmed,
       onConflict: options.onConflict,
-      onDefinitiveError: options.onDefinitiveError,
+      onDefinitiveError: error => {
+        // Definitive identity denial refreshes through the page loader,
+        // which clears protected state when the mismatch persists.
+        if (error instanceof DeniedTargetError) options.onConflict?.();
+        else options.onDefinitiveError(error);
+      },
     });
   }
 

@@ -65,8 +65,14 @@ export function useGuardedCommand<T>() {
       setUnknown(null);
     } catch (error) {
       if (controller.signal.aborted || signal.aborted || attempt.aborted) return;
-      if (retainLock || timeout.aborted || isUnknownOutcome(error) ||
-          (error instanceof ApiError && error.code === "IDEMPOTENCY_CONFLICT")) {
+      // A definitive identity denial discovered during readback must clear
+      // the command instead of being retained as an unknown outcome, even
+      // though a receipt was received. Duck-typed to keep this generic
+      // layer free of Visit-model imports.
+      const definitiveIdentity =
+        error instanceof Error && error.name === "DeniedTargetError";
+      if (!definitiveIdentity && (retainLock || timeout.aborted || isUnknownOutcome(error) ||
+          (error instanceof ApiError && error.code === "IDEMPOTENCY_CONFLICT"))) {
         retainLock = true;
         setUnknown({ command, receipt: confirmed });
       } else {
