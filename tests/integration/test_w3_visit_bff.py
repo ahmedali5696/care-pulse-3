@@ -550,6 +550,21 @@ def test_visit_writes_reject_replaced_session_before_dispatch_and_at_replay(
         )
         assert _proofs(sessions.clinic, key) == []
         assert _effects(sessions.clinic) == before
+        # A different staff member's live cookie cannot adopt the marker either.
+        _denied(
+            _raw_visit(
+                sessions.receptionist,
+                target,
+                raw,
+                key,
+                method=method,
+                marker=current_marker,
+            ),
+            401,
+            "UNAUTHENTICATED",
+        )
+        assert _proofs(sessions.clinic, key) == []
+        assert _effects(sessions.clinic) == before
         # The live session dispatches the identical captured command.
         status, receipt = _raw_visit(
             current, target, raw, key, method=method, marker=current_marker
