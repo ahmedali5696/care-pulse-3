@@ -1775,6 +1775,7 @@ phases = {'fixture-setup', 'emergency-intake', 'prebooked-checkin', 'routine-fol
           'cancel', 'cross-day-reschedule', 'urgent-same-day-move', 'followup-reschedule'}
 awaits = {'owner-context', 'reception-context', 'owner-page', 'reception-page', 'owner-activation', 'receptionist-invitation'}
 phase = stage = state = location = 'unavailable'
+locations = []
 category = 'runner-or-unclassified'
 story = sys.argv[2]
 if story not in {'us2', 'us4', 'us6'}:
@@ -1799,15 +1800,17 @@ with Path(sys.argv[1]).open(encoding='utf-8', errors='replace') as log:
         elif category == 'runner-or-unclassified' and re.match(r'Error:', line):
             category = 'test-error'
         match = re.fullmatch(r'at .*[/\\]' + re.escape(filename) + r':([1-9][0-9]{0,3}):([1-9][0-9]{0,2})\)?', line)
-        if match and location == 'unavailable':
-            location = f'{filename}:{match[1]}:{match[2]}'
+        if match and len(locations) < 2:
+            locations.append(f'{filename}:{match[1]}:{match[2]}')
+if locations:
+    location = locations[0]
 if story == 'us4':
     print(f'US4 failure: phase={phase} await={stage} await_state={state} category={category} location={location}')
     from ops.foundation_acceptance import us4_capture_failure_marker
     with Path(sys.argv[1]).open(encoding='utf-8', errors='replace') as log:
         print(us4_capture_failure_marker(log) or 'US4 capture failure detail unavailable')
 elif story == 'us6':
-    print(f'US6 failure: phase={phase} category={category} location={location}')
+    print(f'US6 failure: phase={phase} category={category} location={locations[0] if locations else location} caller={locations[1] if len(locations) > 1 else "unavailable"}')
 else:
     print(f'US2 failure: category={category} location={location}')
 PY
