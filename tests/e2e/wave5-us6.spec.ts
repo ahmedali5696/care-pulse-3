@@ -974,10 +974,15 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
         body: JSON.stringify({ error: { code: "UNAUTHENTICATED", message: "Synthetic denial", request_id: randomUUID() } }) });
     });
     await owner.getByRole("button", { name: "Refresh visit", exact: true }).click();
-    await expect(owner.getByText("This visit is unavailable.", { exact: true })).toBeVisible();
+    // A 401 is definitive: the shell treats it as session loss, clears
+    // protected state and replaces to login; no stale editor survives.
+    await owner.waitForURL(origin + "/auth/login");
     await expect(owner.getByLabel("Diagnosis", { exact: true })).toHaveCount(0);
     await owner.unroute("**/api/visits/" + mikeVisit.visitId);
-    await owner.getByRole("button", { name: "Check visit again", exact: true }).click();
+    // The fabricated 401 did not invalidate the real session cookie, so
+    // recovery is a fresh coherent entry (a new login POST would also trip
+    // the per-identity throttle bucket).
+    await owner.goto("/visits/" + mikeVisit.visitId);
     await expect(owner.getByRole("heading", { name: "Clinical documentation", exact: true })).toBeVisible();
     // Late-response order: hold the first refresh, save from a second page
     // in the same context, refresh again successfully, then release the
