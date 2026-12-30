@@ -45,14 +45,23 @@ export function FollowupDecisions({ visit, control, stale, onSettled }: {
   const syncedControl = useRef("");
   useEffect(() => {
     if (!control) return;
-    const identity = `${control.source_visit_id}:${control.source_decision_revision}`;
+    // Coherence identity covers every revision domain the submit freezes:
+    // a refreshed restriction or policy revision must not ride along with
+    // stale entered intent.
+    const identity = `${control.source_visit_id}:${control.source_decision_revision}:` +
+      `${control.visit_revision}:${control.followup_revision}`;
     if (syncedControl.current === identity) return;
+    const firstSync = syncedControl.current === "";
     syncedControl.current = identity;
     // Adopt refreshed server values only when the user has not diverged;
-    // a settled save clears divergence through the notice path below.
+    // a settled save clears divergence through the notice path below. A
+    // diverged form keeps its entered values for fresh review and is told
+    // the facts changed instead of blindly submitting stale revisions.
     if (!diverged.current && ["DEFAULT", "OPTED_OUT", "DEADLINE"].includes(control.kind)) {
       setKind(control.kind as DecisionKind);
       setDeadline(control.deadline_date ?? "");
+    } else if (diverged.current && !firstSync) {
+      setNotice({ role: "alert", key: "conflict" });
     }
   }, [control]);
 

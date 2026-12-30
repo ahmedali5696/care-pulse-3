@@ -73,7 +73,14 @@ export function useVisitCommand<T>(visit: VisitDetail) {
         const { data } = await request<ApiEnvelope<unknown>>(
           `/api/visits/${visit.visit_id}`, { signal });
         const current = readVisitDetail(data, visit.visit_id, doctor);
-        if (!options.verifyCurrent?.(current, receipt)) {
+        // Receipt readback repeats the full linkage identity used at entry:
+        // a coherent Visit ID on a different Appointment/Patient/Doctor or
+        // original date can never publish protected evidence.
+        if (current.appointment_id !== visit.appointment_id ||
+            current.patient_id !== visit.patient_id ||
+            current.doctor_staff_id !== visit.doctor_staff_id ||
+            current.service_date !== visit.service_date ||
+            !options.verifyCurrent?.(current, receipt)) {
           throw new ApiError(503, "UNAVAILABLE");
         }
         return {

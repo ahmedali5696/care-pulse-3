@@ -22,8 +22,15 @@ type Appointment = {
     source_decision_revision: number; visit_revision: number; followup_revision: number;
   } | null;
   followup_control?: {
-    source_visit_id: string; approved_deadline: string | null;
+    source_visit_id: string; claim_id: string; claim_revision: number;
+    authorization_revision: number; source_decision_revision: number;
+    visit_revision: number; followup_revision: number; can_extend: boolean;
+    approved_deadline: string | null;
     current_extension: { extended_deadline: string } | null;
+    extension_evidence: {
+      approved_deadline: string; effective_deadline: string;
+      latest_extension: { event_id: string; extended_deadline: string } | null;
+    } | null;
   } | null;
   followup_qualification?: {
     price_quote: { base_egp: string; net_egp: string; price_revision: number };
@@ -40,7 +47,8 @@ type Queue = {
   admission_policy_version: number; entries: QueueEntry[];
 };
 type Visit = {
-  visit_id: string; appointment_id: string; status: string; diagnosis?: string | null;
+  visit_id: string; appointment_id: string; status: string;
+  diagnosis?: string | null; findings?: string | null;
   completion_attestation: { actor_role: string } | null;
 };
 
@@ -140,6 +148,11 @@ async function login(page: Page, email: string, password: string) {
 // be the app's own replace() to /auth/login, never a test goto. Afterwards
 // the old cookie must be denied by /api/session before any fresh login.
 async function expectAuthorityLoss(page: Page) {
+  // C6/SC-11: confirm the old session cookie is present and unchanged in
+  // the browser jar before re-login; compare in memory, report presence only.
+  const jarBefore = await page.context().cookies();
+  const oldSessionCookie = jarBefore.find(entry => entry.name.endsWith("session_token"));
+  expect(oldSessionCookie !== undefined, "old session cookie present before re-login").toBe(true);
   if (new URL(page.url()).pathname !== "/auth/login") {
     // If the redirect is already in flight this evaluate can lose its
     // context; waitForURL below is the assertion that still must hold.
@@ -149,6 +162,9 @@ async function expectAuthorityLoss(page: Page) {
   const denied = await request<unknown>(page, "/api/session", "GET", undefined, 401) as unknown as
     { error: { code: string } };
   expect(denied.error.code).toBe("UNAUTHENTICATED");
+  const jarAfter = await page.context().cookies();
+  expect(jarAfter.find(entry => entry.name.endsWith("session_token"))?.value === oldSessionCookie?.value,
+    "old session cookie unchanged after denial").toBe(true);
 }
 
 async function inviteReceptionist(owner: Page, reception: Page, organization: string, password: string) {
@@ -280,6 +296,17 @@ async function openHistoryAppointment(page: Page, record: Patient, appointmentId
 
 function section(page: Page, heading: string): Locator {
   return page.locator("section", { has: page.getByRole("heading", { name: heading, exact: true }) });
+}
+
+// Programmatic submit through the real form handler (bypasses the disabled
+// button only; every application-level lock still applies).
+async function submitFormContaining(page: Page, buttonText: string) {
+  await page.evaluate((text) => {
+    const form = [...document.querySelectorAll("form")].find(item =>
+      [...item.querySelectorAll("button")].some(button => button.textContent?.includes(text)));
+    if (!form) throw new Error("Synthetic form missing");
+    form.requestSubmit();
+  }, buttonText);
 }
 
 test("visit workspace, terminal actions and Follow-up decisions stay role-safe and session-bound", async ({ browser }) => {
@@ -693,8 +720,8 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       const markerB = (await request<Session>(b, "/api/session")).data.session_marker;
       const cookiesB = await bContext.cookies();
       const cookieB = cookiesB.map(entry => `${entry.name}=${entry.value}`).join("; ");
-      expect(markerB).not.toBe(markerA);
-      expect(cookieB).not.toBe(cookieA);
+      expect(markerB !== markerA, "distinct session markers").toBe(true);
+      expect(cookieB !== cookieA, "distinct session cookies").toBe(true);
       // Actual browser replacement: swap this context's cookies for B's after
       // capturing A's marker; the page still dispatches with marker A. The
       // Kilo replay below instead injects B's cookie at the wire via
@@ -703,7 +730,8 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       await ownerContext.addCookies(cookiesB);
       const jarCookies = await ownerContext.cookies();
       for (const entry of cookiesB) {
-        expect(jarCookies.find(cookie => cookie.name === entry.name)?.value).toBe(entry.value);
+        expect(jarCookies.find(cookie => cookie.name === entry.name)?.value === entry.value,
+          "browser jar holds the replacement cookie").toBe(true);
       }
       let observedMarker = "";
       let observedCookies = "";
@@ -717,12 +745,15 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       await owner.getByLabel("Diagnosis", { exact: true }).fill("Synthetic replacement denied");
       await owner.getByRole("button", { name: "Save clinical documentation", exact: true }).click();
       await owner.waitForURL(origin + "/auth/login");
-      expect(observedMarker).toBe(markerA);
+      expect(observedMarker === markerA, "wire marker is the initiating session").toBe(true);
       const sentCookies = Object.fromEntries(observedCookies.split("; ").map(pair => {
         const separator = pair.indexOf("=");
         return [pair.slice(0, separator), pair.slice(separator + 1)];
       }));
-      for (const entry of cookiesB) expect(sentCookies[entry.name]).toBe(entry.value);
+      for (const entry of cookiesB) {
+        expect(sentCookies[entry.name] === entry.value,
+          "wire cookie is the replacement cookie").toBe(true);
+      }
       expect((await request<Visit>(b, "/api/visits/" + indiaVisit.visitId)).data.diagnosis ?? null).toBeNull();
       await owner.unroute("**/api/visits/" + indiaVisit.visitId);
       if (privateFixture(["clear-source"]) !== "SOURCE_RESET") throw new Error("Synthetic U-06 source reset unavailable");
@@ -812,6 +843,294 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
     } finally {
       await bContext.close();
     }
+
+    console.log("US6_PHASE concurrent-doctor-overlap");
+    // C1: two legitimate sessions of the single Doctor account (the MVP has
+    // one Doctor per tenant) drive one continuous editor sequence: disjoint
+    // writes survive, the first overlap keeps the authored edit unresolved,
+    // zero PATCH fires while it is unresolved, and the eventual PATCH sends
+    // exactly the chosen keys (explicit null for an intentional clear).
+    const lima = await patient(owner, "Lima");
+    const limaVisit = await admitEmergency(owner, lima);
+    await owner.goto("/visits/" + limaVisit.visitId);
+    await expect(owner.getByRole("heading", { name: "Clinical documentation", exact: true })).toBeVisible();
+    const limaBContext = await browser.newContext({ baseURL: origin, locale: "en-US" });
+    const limaB = await limaBContext.newPage();
+    try {
+      if (privateFixture(["clear-source"]) !== "SOURCE_RESET") throw new Error("Synthetic U-06 source reset unavailable");
+      await login(limaB, ownerEmail, password);
+      await limaB.goto("/visits/" + limaVisit.visitId);
+      await expect(limaB.getByRole("heading", { name: "Clinical documentation", exact: true })).toBeVisible();
+      await owner.getByLabel("Diagnosis", { exact: true }).fill("Synthetic Lima A diagnosis");
+      await limaB.getByLabel("Findings", { exact: true }).fill("Synthetic Lima B finding");
+      await limaB.getByRole("button", { name: "Save clinical documentation", exact: true }).click();
+      await expect(limaB.getByText("Clinical documentation saved and verified.", { exact: true })).toBeVisible();
+      const limaPatches: Array<Record<string, unknown>> = [];
+      owner.on("request", outgoing => {
+        if (outgoing.method() === "PATCH" && outgoing.url().includes("/api/visits/" + limaVisit.visitId)) {
+          limaPatches.push(outgoing.postDataJSON());
+        }
+      });
+      await owner.getByRole("button", { name: "Refresh visit", exact: true }).click();
+      await expect(owner.getByLabel("Diagnosis", { exact: true })).toHaveValue("Synthetic Lima A diagnosis");
+      await expect(owner.getByLabel("Findings", { exact: true })).toHaveValue("Synthetic Lima B finding");
+      await limaB.getByLabel("Diagnosis", { exact: true }).fill("Synthetic Lima B diagnosis");
+      await limaB.getByRole("button", { name: "Save clinical documentation", exact: true }).click();
+      await expect(limaB.getByText("Clinical documentation saved and verified.", { exact: true })).toBeVisible();
+      await owner.getByRole("button", { name: "Refresh visit", exact: true }).click();
+      await expect(owner.getByText("Review conflicting clinical edits", { exact: true })).toBeVisible();
+      await submitFormContaining(owner, "Save clinical documentation");
+      await owner.waitForTimeout(500);
+      expect(limaPatches).toEqual([]);
+      await owner.getByRole("button", { name: "Keep my edit", exact: true }).click();
+      await owner.getByRole("button", { name: "Save clinical documentation", exact: true }).click();
+      await expect(owner.getByText("Clinical documentation saved and verified.", { exact: true })).toBeVisible();
+      expect(limaPatches.length).toBe(1);
+      expect(Object.keys(limaPatches[0]).sort()).toEqual(["diagnosis", "expected_visit_revision"]);
+      expect(limaPatches[0].diagnosis).toBe("Synthetic Lima A diagnosis");
+      const limaRead = (await request<Visit>(owner, "/api/visits/" + limaVisit.visitId)).data;
+      expect(limaRead.diagnosis).toBe("Synthetic Lima A diagnosis");
+      expect(limaRead.findings).toBe("Synthetic Lima B finding");
+      // A second overlap resolved with "Use current value", then an
+      // intentional clear of the other Doctor's disjoint field.
+      await limaB.getByLabel("Diagnosis", { exact: true }).fill("Synthetic Lima B diagnosis 2");
+      await limaB.getByRole("button", { name: "Save clinical documentation", exact: true }).click();
+      await expect(limaB.getByText("Clinical documentation saved and verified.", { exact: true })).toBeVisible();
+      await owner.getByRole("button", { name: "Refresh visit", exact: true }).click();
+      await expect(owner.getByText("Review conflicting clinical edits", { exact: true })).toBeVisible();
+      await owner.getByRole("button", { name: "Use current value", exact: true }).click();
+      await expect(owner.getByLabel("Diagnosis", { exact: true })).toHaveValue("Synthetic Lima B diagnosis 2");
+      await owner.getByLabel("Findings", { exact: true }).fill("");
+      await owner.getByRole("button", { name: "Save clinical documentation", exact: true }).click();
+      await expect(owner.getByText("Clinical documentation saved and verified.", { exact: true })).toBeVisible();
+      expect(limaPatches.length).toBe(2);
+      expect(Object.keys(limaPatches[1]).sort()).toEqual(["expected_visit_revision", "findings"]);
+      expect(limaPatches[1].findings).toBeNull();
+      const limaFinal = (await request<Visit>(owner, "/api/visits/" + limaVisit.visitId)).data;
+      expect(limaFinal.diagnosis).toBe("Synthetic Lima B diagnosis 2");
+      expect(limaFinal.findings ?? null).toBeNull();
+    } finally {
+      await limaBContext.close();
+    }
+    const limaDetail = await request<Appointment>(owner, "/api/appointments/" + limaVisit.appointment.id);
+    const limaCurrent = await request<Visit>(owner, "/api/visits/" + limaVisit.visitId);
+    await request(owner, "/api/visits/" + limaVisit.visitId + "/complete", "POST", {
+      examination_occurred: true,
+      expected_appointment_revision: limaDetail.revision,
+      expected_visit_revision: limaCurrent.revision,
+    });
+
+    console.log("US6_PHASE loader-timeout-denial-late-response");
+    // C4: a genuinely held deadline on refresh locks mutations under the
+    // retained draft; a definitive 401 clears protected state; a superseded
+    // late response cannot overwrite the newer verified read.
+    const mike = await patient(owner, "Mike");
+    const mikeVisit = await admitEmergency(owner, mike);
+    await owner.goto("/visits/" + mikeVisit.visitId);
+    await expect(owner.getByRole("heading", { name: "Clinical documentation", exact: true })).toBeVisible();
+    await owner.getByLabel("Diagnosis", { exact: true }).fill("Synthetic Mike draft");
+    let releaseMike: () => void = () => undefined;
+    const mikeHold = new Promise<void>(resolve => { releaseMike = resolve; });
+    let mikeMutations = 0;
+    owner.on("request", outgoing => {
+      if (["POST", "PATCH"].includes(outgoing.method()) &&
+          outgoing.url().includes("/api/visits/" + mikeVisit.visitId)) mikeMutations += 1;
+    });
+    await owner.route("**/api/visits/" + mikeVisit.visitId, async route => {
+      if (route.request().method() !== "GET") { await route.continue(); return; }
+      await mikeHold;
+      await route.continue().catch(() => undefined);
+    });
+    await owner.getByRole("button", { name: "Refresh visit", exact: true }).click();
+    await expect(owner.getByText("This visit could not be revalidated, so it may be out of date. The last verified facts and any unsaved draft are preserved, but actions are paused until a fresh check succeeds.", { exact: true }))
+      .toBeVisible({ timeout: 20_000 });
+    await expect(owner.getByLabel("Diagnosis", { exact: true })).toHaveValue("Synthetic Mike draft");
+    await expect(owner.getByRole("button", { name: "Save clinical documentation", exact: true })).toBeDisabled();
+    await submitFormContaining(owner, "Save clinical documentation");
+    await owner.waitForTimeout(500);
+    expect(mikeMutations).toBe(0);
+    releaseMike();
+    await owner.unroute("**/api/visits/" + mikeVisit.visitId);
+    await owner.getByRole("button", { name: "Revalidate visit", exact: true }).click();
+    await expect(owner.getByText("This visit could not be revalidated, so it may be out of date. The last verified facts and any unsaved draft are preserved, but actions are paused until a fresh check succeeds.", { exact: true })).toHaveCount(0);
+    await expect(owner.getByRole("button", { name: "Save clinical documentation", exact: true })).toBeEnabled();
+    await owner.getByRole("button", { name: "Save clinical documentation", exact: true }).click();
+    await expect(owner.getByText("Clinical documentation saved and verified.", { exact: true })).toBeVisible();
+    expect(mikeMutations).toBe(1);
+    // Definitive denial on refresh clears protected state and drafts.
+    await owner.route("**/api/visits/" + mikeVisit.visitId, async route => {
+      if (route.request().method() !== "GET") { await route.continue(); return; }
+      await route.fulfill({ status: 401, contentType: "application/json",
+        body: JSON.stringify({ error: { code: "UNAUTHENTICATED", message: "Synthetic denial", request_id: randomUUID() } }) });
+    });
+    await owner.getByRole("button", { name: "Refresh visit", exact: true }).click();
+    await expect(owner.getByText("This visit is unavailable.", { exact: true })).toBeVisible();
+    await expect(owner.getByLabel("Diagnosis", { exact: true })).toHaveCount(0);
+    await owner.unroute("**/api/visits/" + mikeVisit.visitId);
+    await owner.getByRole("button", { name: "Check visit again", exact: true }).click();
+    await expect(owner.getByRole("heading", { name: "Clinical documentation", exact: true })).toBeVisible();
+    // Late-response order: hold the first refresh, save from a second page
+    // in the same context, refresh again successfully, then release the
+    // stale held response. It must not overwrite the newer verified read.
+    let releaseLate: () => void = () => undefined;
+    const lateHold = new Promise<void>(resolve => { releaseLate = resolve; });
+    let lateHeld = false;
+    await owner.route("**/api/visits/" + mikeVisit.visitId, async route => {
+      if (route.request().method() !== "GET" || lateHeld) { await route.continue(); return; }
+      lateHeld = true;
+      const captured = await route.fetch();
+      await lateHold;
+      await route.fulfill({ response: captured }).catch(() => undefined);
+    });
+    await owner.getByRole("button", { name: "Refresh visit", exact: true }).click();
+    await expect.poll(() => lateHeld).toBe(true);
+    const mikeSecond = await ownerContext.newPage();
+    await mikeSecond.goto("/visits/" + mikeVisit.visitId);
+    await expect(mikeSecond.getByRole("heading", { name: "Clinical documentation", exact: true })).toBeVisible();
+    await mikeSecond.getByLabel("Diagnosis", { exact: true }).fill("Synthetic Mike changed");
+    await mikeSecond.getByRole("button", { name: "Save clinical documentation", exact: true }).click();
+    await expect(mikeSecond.getByText("Clinical documentation saved and verified.", { exact: true })).toBeVisible();
+    await owner.getByRole("button", { name: "Refresh visit", exact: true }).click();
+    await expect(owner.getByLabel("Diagnosis", { exact: true })).toHaveValue("Synthetic Mike changed");
+    releaseLate();
+    await owner.waitForTimeout(500);
+    await expect(owner.getByLabel("Diagnosis", { exact: true })).toHaveValue("Synthetic Mike changed");
+    await owner.unroute("**/api/visits/" + mikeVisit.visitId);
+    await mikeSecond.close();
+    const mikeDetail = await request<Appointment>(owner, "/api/appointments/" + mikeVisit.appointment.id);
+    const mikeCurrent = await request<Visit>(owner, "/api/visits/" + mikeVisit.visitId);
+    await request(owner, "/api/visits/" + mikeVisit.visitId + "/complete", "POST", {
+      examination_occurred: true,
+      expected_appointment_revision: mikeDetail.revision,
+      expected_visit_revision: mikeCurrent.revision,
+    });
+
+    console.log("US6_PHASE terminal-gate-matrix");
+    // C3: only the gate-authorized intent may advance. Both terminal
+    // submissions are attempted during the held continuation and again
+    // after release (prepopulated input, then the other intent) with zero
+    // terminal requests; exactly one correctly revisioned request follows
+    // fresh input and an explicit submit for the requested intent.
+    const gateCombo = async (suffix: string, intent: "complete" | "cancel", via: "save" | "discard") => {
+      const record = await patient(owner, suffix);
+      const admitted = await admitEmergency(owner, record);
+      await owner.goto("/visits/" + admitted.visitId);
+      await expect(owner.getByRole("heading", { name: "Clinical documentation", exact: true })).toBeVisible();
+      await owner.getByLabel("Diagnosis", { exact: true }).fill("Synthetic " + suffix + " draft");
+      const terminalPosts: Array<Record<string, unknown>> = [];
+      owner.on("request", outgoing => {
+        if (outgoing.method() === "POST" &&
+            (outgoing.url().endsWith("/complete") || outgoing.url().endsWith("/cancel-exceptional")) &&
+            outgoing.url().includes(admitted.visitId)) terminalPosts.push(outgoing.postDataJSON());
+      });
+      const attestationBox = owner.getByLabel("I confirm the examination actually occurred.", { exact: true });
+      const cancelReason = owner.getByLabel("Reason for exceptional cancellation", { exact: true });
+      await attestationBox.check();
+      await cancelReason.fill("Synthetic stale gate reason");
+      const terminalButton = intent === "complete" ? "Complete visit" : "Cancel visit exceptionally";
+      await owner.getByRole("button", { name: terminalButton, exact: true }).click();
+      await expect(owner.getByRole("heading", { name: "Unsaved clinical changes", exact: true })).toBeVisible();
+      await owner.getByRole("button", { name: "Return to editing", exact: true }).click();
+      await expect(owner.getByRole("heading", { name: "Unsaved clinical changes", exact: true })).toHaveCount(0);
+      await expect(owner.getByLabel("Diagnosis", { exact: true })).toHaveValue("Synthetic " + suffix + " draft");
+      await expect(attestationBox).not.toBeChecked();
+      await expect(cancelReason).toHaveValue("");
+      await owner.getByRole("button", { name: terminalButton, exact: true }).click();
+      await expect(owner.getByRole("heading", { name: "Unsaved clinical changes", exact: true })).toBeVisible();
+      let releaseGate: () => void = () => undefined;
+      const gateHold = new Promise<void>(resolve => { releaseGate = resolve; });
+      let gateHeld = false;
+      await owner.route("**/api/visits/" + admitted.visitId, async route => {
+        if (route.request().method() !== "GET" || gateHeld) { await route.continue(); return; }
+        gateHeld = true;
+        await gateHold;
+        await route.continue().catch(() => undefined);
+      });
+      await owner.getByRole("button", { name: via === "save" ? "Save and continue" : "Discard and continue", exact: true }).click();
+      await expect.poll(() => gateHeld).toBe(true);
+      await submitFormContaining(owner, "Complete visit");
+      await submitFormContaining(owner, "Cancel visit exceptionally");
+      await owner.waitForTimeout(500);
+      expect(terminalPosts).toEqual([]);
+      releaseGate();
+      await expect(owner.getByRole("heading", { name: "Unsaved clinical changes", exact: true })).toHaveCount(0);
+      await submitFormContaining(owner, intent === "complete" ? "Cancel visit exceptionally" : "Complete visit");
+      await owner.waitForTimeout(500);
+      expect(terminalPosts).toEqual([]);
+      if (intent === "complete") {
+        await expect(attestationBox).toBeFocused();
+        await attestationBox.check();
+      } else {
+        await expect(cancelReason).toBeFocused();
+        await cancelReason.fill("Synthetic gate cancellation");
+      }
+      await owner.getByRole("button", { name: terminalButton, exact: true }).click();
+      await expect(owner.getByText(intent === "complete"
+        ? "Visit completed and verified."
+        : "Visit exceptionally cancelled and verified. History is retained.", { exact: true }).first()).toBeVisible();
+      expect(terminalPosts.length).toBe(1);
+      if (intent === "complete") expect(terminalPosts[0].examination_occurred).toBe(true);
+      else expect(terminalPosts[0].reason).toBe("Synthetic gate cancellation");
+      const settled = (await request<Visit>(owner, "/api/visits/" + admitted.visitId)).data;
+      if (via === "save") expect(settled.diagnosis).toBe("Synthetic " + suffix + " draft");
+      else expect(settled.diagnosis ?? null).toBeNull();
+      await owner.unroute("**/api/visits/" + admitted.visitId);
+    };
+    await gateCombo("November", "complete", "save");
+    await gateCombo("Oscar", "complete", "discard");
+    await gateCombo("Papa", "cancel", "save");
+    await gateCombo("Quebec", "cancel", "discard");
+
+    console.log("US6_PHASE extension-preflight");
+    // C5: between render and first dispatch a second extension moves every
+    // frozen token. The preflight re-reads the exact pair, sees the
+    // material change and dispatches zero POST; a fresh explicit submit
+    // against the refreshed facts then sends exactly one.
+    await openHistoryAppointment(reception, alpha, confirmed.id);
+    await reception.getByRole("link", { name: "Open source visit for confirmed Follow-up", exact: true }).click();
+    const preflightExtension = section(reception, "Confirmed Follow-up extension");
+    await expect(preflightExtension).toBeVisible();
+    await preflightExtension.getByLabel("New deadline date (Cairo)", { exact: true })
+      .fill(dayAfter(extendedDeadline, 3));
+    await preflightExtension.getByLabel("Reason for extension", { exact: true })
+      .fill("Synthetic preflight extension");
+    let preflightPosts = 0;
+    reception.on("request", outgoing => {
+      if (outgoing.method() === "POST" && outgoing.url().endsWith("/extend-followup")) preflightPosts += 1;
+    });
+    let mutateOnce = true;
+    await reception.route("**/api/appointments/" + confirmed.id, async route => {
+      if (route.request().method() !== "GET" || !mutateOnce) { await route.continue(); return; }
+      mutateOnce = false;
+      const detail = (await request<Appointment>(owner, "/api/appointments/" + confirmed.id)).data;
+      const control = detail.followup_control!;
+      await request(owner, "/api/visits/" + alphaVisitId + "/extend-followup", "POST", {
+        appointment_id: confirmed.id,
+        extended_deadline: dayAfter(extendedDeadline, 1),
+        reason: "Synthetic preflight mutation",
+        expected_visit_revision: control.visit_revision,
+        expected_claim_revision: control.claim_revision,
+        expected_source_decision_revision: control.source_decision_revision,
+        expected_followup_revision: control.followup_revision,
+        expected_authorization_revision: control.authorization_revision,
+        expected_appointment_revision: detail.revision,
+      });
+      const fresh = await route.fetch();
+      await route.fulfill({ response: fresh });
+    });
+    await preflightExtension.getByRole("button", { name: "Extend Follow-up deadline", exact: true }).click();
+    await expect(preflightExtension.getByText("The visit changed since it was loaded. Review the current facts and confirm again.", { exact: true })).toBeVisible();
+    await reception.waitForTimeout(500);
+    expect(preflightPosts).toBe(0);
+    await reception.unroute("**/api/appointments/" + confirmed.id);
+    await preflightExtension.getByLabel("New deadline date (Cairo)", { exact: true })
+      .fill(dayAfter(extendedDeadline, 3));
+    await preflightExtension.getByRole("button", { name: "Extend Follow-up deadline", exact: true }).click();
+    await expect(preflightExtension.getByText("Follow-up extension saved and verified. Frozen terms are unchanged.", { exact: true })).toBeVisible();
+    expect(preflightPosts).toBe(1);
+    const preflightReadback = (await request<Appointment>(owner, "/api/appointments/" + confirmed.id)).data;
+    expect(preflightReadback.followup_control?.current_extension?.extended_deadline)
+      .toBe(dayAfter(extendedDeadline, 3));
 
     console.log("US6_PHASE older-active-reopen-arabic");
     const golf = await patient(owner, "Golf");

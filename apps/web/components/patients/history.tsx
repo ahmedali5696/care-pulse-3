@@ -25,10 +25,11 @@ type AppointmentDetail = Appointment & {
   decision_control?: { source_visit_id: string } | null;
   followup_control?: {
     source_visit_id: string; claim_id: string; approved_deadline?: string | null;
+    extension_evidence?: { approved_deadline: string } | null;
   } | null;
 };
 type AppointmentPage = { items: Appointment[]; next_cursor: string | null };
-type VisitReference = { visit_id: string; appointment_id: string; patient_id: string; doctor_staff_id: string };
+type VisitReference = { visit_id: string; appointment_id: string; patient_id: string; doctor_staff_id: string; service_date: string };
 type VisitState = { phase: "loading" | "unavailable" | "absent" } | { phase: "verified"; id: string };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -85,7 +86,7 @@ async function verifyOwnVisit(detail: AppointmentDetail, request: typeof apiRequ
   }
   if (!UUID.test(visitId)) return { phase: "unavailable" };
   const { data: visit } = await request<ApiEnvelope<VisitReference>>(`/api/visits/${visitId}`, { signal });
-  if (visit.visit_id !== visitId || visit.appointment_id !== detail.id || visit.patient_id !== detail.patient_id || visit.doctor_staff_id !== detail.doctor_staff_id) {
+  if (visit.visit_id !== visitId || visit.appointment_id !== detail.id || visit.patient_id !== detail.patient_id || visit.doctor_staff_id !== detail.doctor_staff_id || visit.service_date !== detail.service_date) {
     return { phase: "unavailable" };
   }
   return { phase: "verified", id: visitId };
@@ -144,6 +145,7 @@ function AppointmentDetails({ appointmentId, patientId, patientName, onClose }: 
           }
         } catch { if (!signal.aborted && !sessionSignal.aborted) setAuthoritativeCairoDate(null); }
       }
+      signal.throwIfAborted();
       setPhase("ready");
       try {
         const verified = await verifyOwnVisit(fresh, protectedRequest, signal);
@@ -204,7 +206,8 @@ function AppointmentDetails({ appointmentId, patientId, patientName, onClose }: 
             patientId: detail.patient_id, doctorStaffId: detail.doctor_staff_id,
             patientName, confirmedAppointmentId: detail.id,
             confirmedClaimId: detail.followup_control?.claim_id,
-            confirmedApprovedDeadline: detail.followup_control?.approved_deadline ?? undefined,
+            confirmedApprovedDeadline: detail.followup_control?.extension_evidence?.approved_deadline ??
+              detail.followup_control?.approved_deadline ?? undefined,
             authoritativeCairoDate: authoritativeCairoDate ?? undefined,
           });
         }}>{t("openConfirmedSource")}</Link>

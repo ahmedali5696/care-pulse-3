@@ -1393,10 +1393,12 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await request(reception, "/api/auth/login", "POST", { email: receptionEmail, password });
     const replacement = (await request<Session>(reception, "/api/session")).data;
     expect(replacement.id).toBe(originalLate.id);
-    expect(replacement.session_marker).not.toBe(originalLate.session_marker);
+    expect(replacement.session_marker !== originalLate.session_marker,
+      "distinct session markers").toBe(true);
     await lateResponse.release();
     await expect(reception.getByRole("heading", { name: "Sign in to your clinic" })).toBeVisible();
-    expect((await request<Session>(reception, "/api/session")).data.session_marker).toBe(replacement.session_marker);
+    expect((await request<Session>(reception, "/api/session")).data.session_marker === replacement.session_marker,
+      "session marker unchanged").toBe(true);
     // The committed response arrived after authority changed and may not revive state.
     await expect(recoveryRegion).toHaveCount(0);
     await expect(reception.getByText("The change was confirmed and the queue was refreshed.", { exact: true })).toHaveCount(0);
@@ -1431,7 +1433,8 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     const routineAfterPageExit = (await queueOf(owner, today, "MAIN")).entries
       .filter(entry => entry.classification === "ROUTINE");
     expect(routineAfterPageExit.map(entry => entry.appointment_id)).toEqual(routineBeforePageExit.map(entry => entry.appointment_id));
-    expect((await request<Session>(reception, "/api/session")).data.session_marker).toBe(sessionBeforePageExit.session_marker);
+    expect((await request<Session>(reception, "/api/session")).data.session_marker === sessionBeforePageExit.session_marker,
+      "session marker unchanged across page exit").toBe(true);
     console.log("US5_BFCACHE " + (persisted ? "persisted-pageshow-observed" : "not-restored"));
 
     console.log("US5_PHASE offline-checking");
@@ -1443,7 +1446,8 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
       await expect(reception.getByRole("button", { name: "Refresh queues" })).toBeHidden();
     } finally { await receptionContext.setOffline(false); }
     await expect(reception.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
-    expect((await request<Session>(reception, "/api/session")).data.session_marker).toBe(sessionBeforeOffline.session_marker);
+    expect((await request<Session>(reception, "/api/session")).data.session_marker === sessionBeforeOffline.session_marker,
+      "session marker unchanged across offline check").toBe(true);
     const checkGate = Promise.withResolvers<void>();
     await reception.route("**/api/session", async route => { await checkGate.promise; await route.continue(); }, { times: 1 });
     await reception.bringToFront();

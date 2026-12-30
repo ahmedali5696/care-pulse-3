@@ -1510,9 +1510,26 @@ PY
     fi
     return 0
   fi
+  # C6: capture raw Playwright output privately; publish only allowlisted
+  # phase/await markers and the sanitized failure projection, never raw
+  # assertion payloads (cookies, markers, bodies) to the job log.
+  playwright_status=0
   env "CP_WAVE5_${story^^}_INVITE_LINK_FILE=$private/$suite-invite-link" CP_WAVE5_COMPOSE_CONFIG_PATH="$private/compose.json" \
     PLAYWRIGHT_JUNIT_OUTPUT_FILE="$private/foundation-results/$suite.xml" \
-    pnpm --filter @carepulse/web "test:$suite" --reporter=line,junit
+    pnpm --filter @carepulse/web "test:$suite" --reporter=line,junit \
+    > "$private/$story-playwright.log" 2>&1 || playwright_status=$?
+  sed 's/\x1b\[[0-9;]*m//g' "$private/$story-playwright.log" | \
+    grep -aE '^US[0-9]+_(PHASE|AWAIT|BFCACHE)\b' || true
+  if [ "$playwright_status" -ne 0 ]; then
+    printf 'FAIL U-%s Playwright (exit %s)\n' "$unit" "$playwright_status"
+    browser_story="$story"; browser_label="${story^^}"
+    if [[ "$story" = us2 || "$story" = us4 || "$story" = us6 ]]; then
+      browser_failure_location || echo "U-$unit failure location unavailable"
+    else
+      echo "U-$unit failure location unavailable"
+    fi
+    exit "$playwright_status"
+  fi
   echo "PASS visible U-$unit dated queue, placement and admission"
 }
 browser_setup_phase=stack-startup

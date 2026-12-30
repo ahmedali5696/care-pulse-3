@@ -102,7 +102,8 @@ def test_two_actual_doctor_sessions_independent_consent_and_receipts(invited_pat
         )
         owner = _seed_owner(connection)
     first_cookie, second_cookie = _login(owner), _login(owner)
-    assert first_cookie != second_cookie
+    cookies_distinct = first_cookie != second_cookie
+    assert cookies_distinct, "distinct session cookies"
     first_body, _ = _material()
     second_body, _ = _material(name_consent=True)
     first_key = str(uuid4())

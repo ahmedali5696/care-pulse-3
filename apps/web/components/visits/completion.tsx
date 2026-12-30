@@ -41,6 +41,9 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
   const [reason, setReason] = useState("");
   const [gate, setGate] = useState<TerminalIntent | null>(null);
   const [gateBusy, setGateBusy] = useState(false);
+  // The intent a completed gate continuation authorized; only that terminal
+  // confirmation may advance until it is consumed or invalidated.
+  const [pendingIntent, setPendingIntent] = useState<TerminalIntent | null>(null);
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ role: "status" | "alert"; key: string } | null>(null);
   const attestationRef = useRef<HTMLInputElement>(null);
@@ -71,6 +74,7 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
     if (seenRevision.current !== revisionKey) {
       seenRevision.current = revisionKey;
       invalidateConfirmation();
+      setPendingIntent(null);
     }
   }, [revisionKey]);
 
@@ -86,6 +90,7 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
     const current = confirmation.current;
     if (actionsLocked || continuation.current !== null || recovery.isLocked() ||
         command.pending || visit.status !== "In Examination" || clinicalHandle()?.dirty ||
+        (pendingIntent !== null && intent !== pendingIntent) ||
         !current || current.revisionKey !== revisionKey ||
         (completing ? !current.attested : !validReason(current.reason))) return;
     confirmation.current = { ...current, intent };
@@ -106,6 +111,7 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
           setNotice({ role: "status",
             key: completing ? "completedOutcome" : "cancelledOutcome" });
           invalidateConfirmation();
+          setPendingIntent(null);
           onSettled();
         },
         onConflict: () => { setNotice({ role: "alert", key: "conflict" }); onSettled(); },
@@ -122,6 +128,7 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
     continuationSequence.current++;
     continuation.current = { intent, revisionKey };
     invalidateConfirmation();
+    setPendingIntent(null);
     setFieldError(null);
     setGate(intent);
   }
@@ -129,6 +136,16 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
   function attempt(intent: TerminalIntent) {
     if (actionsLocked || continuation.current !== null || recovery.isLocked()) return;
     if (doctor && clinicalHandle()?.dirty) { enterGate(intent); return; }
+    if (pendingIntent !== null && intent !== pendingIntent) {
+      // Only the gate-authorized intent may advance. A deliberate switch
+      // abandons that authorization and requires fresh input plus a new
+      // explicit submit; it never dispatches from the stale confirmation.
+      setPendingIntent(null);
+      invalidateConfirmation();
+      if (intent === "complete") attestationRef.current?.focus();
+      else reasonRef.current?.focus();
+      return;
+    }
     const current = confirmation.current;
     if (intent === "complete" && !current?.attested) {
       setFieldError("attestationRequired");
@@ -156,10 +173,15 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
         fresh.patient_id !== visit.patient_id ||
         fresh.doctor_staff_id !== visit.doctor_staff_id ||
         fresh.service_date !== visit.service_date) {
+      setPendingIntent(null);
       setNotice({ role: "alert", key: "conflict" });
       return;
     }
+    // One composed revalidation verified the facts: authorize only the
+    // requested intent, with fresh input and a separate explicit submit.
+    setPendingIntent(active.intent);
     requestAnimationFrame(() => {
+      if (sequence !== continuationSequence.current) return;
       if (active.intent === "complete") attestationRef.current?.focus();
       else reasonRef.current?.focus();
     });
@@ -195,6 +217,7 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
     continuation.current = null;
     setGate(null);
     setGateBusy(false);
+    setPendingIntent(null);
     invalidateConfirmation();
     clinicalHandle()?.focusEditor();
   }

@@ -38,6 +38,11 @@ function matchesConfirmed(
   confirmed: AppointmentContext, visit: VisitDetail, handoff: VisitHandoff,
 ): boolean {
   const control = confirmed.followup_control;
+  // Dedicated evidence is the frozen-deadline authority across Booked,
+  // Waiting and In Examination; the legacy outer deadline may be null
+  // once the target is admitted and only mirrors it while present.
+  const frozen = control?.extension_evidence?.approved_deadline ??
+    control?.approved_deadline ?? null;
   return confirmed.id === handoff.confirmedAppointmentId &&
     SUPPORTED_TARGET_STATUSES.includes(confirmed.status) &&
     confirmed.service_type === "FOLLOW_UP" &&
@@ -46,8 +51,7 @@ function matchesConfirmed(
     control !== null &&
     control.source_visit_id === visit.visit_id &&
     (!handoff.confirmedClaimId || control.claim_id === handoff.confirmedClaimId) &&
-    (!handoff.confirmedApprovedDeadline ||
-     control.approved_deadline === handoff.confirmedApprovedDeadline);
+    (!handoff.confirmedApprovedDeadline || frozen === handoff.confirmedApprovedDeadline);
 }
 
 function isDefinitive(error: unknown): boolean {
@@ -63,9 +67,14 @@ async function readSourceContext(
   const reply = await request<ApiEnvelope<unknown>>(
     `/api/appointments/${visit.appointment_id}`, { signal });
   const context = readAppointmentContext(reply.data, visit.appointment_id);
-  return context.patient_id === visit.patient_id &&
-    context.doctor_staff_id === visit.doctor_staff_id &&
-    context.service_date === visit.service_date ? context : null;
+  // A mismatched owning Appointment is incoherent linked state, not absent
+  // enrichment: fail recoverably so actions stay stale-locked.
+  if (context.patient_id !== visit.patient_id ||
+      context.doctor_staff_id !== visit.doctor_staff_id ||
+      context.service_date !== visit.service_date) {
+    throw new ApiError(503, "UNAVAILABLE");
+  }
+  return context;
 }
 
 async function readConfirmedContext(
@@ -95,6 +104,7 @@ export default function VisitPage() {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [phase, setPhase] = useState<"loading" | "ready" | "unavailable">("loading");
   const [refreshFailed, setRefreshFailed] = useState(false);
+  const [revalidating, setRevalidating] = useState(false);
   const loadedRef = useRef<Loaded | null>(null);
   const handoffRef = useRef<VisitHandoff | null>(null);
   const handoffTaken = useRef(false);
@@ -118,9 +128,18 @@ export default function VisitPage() {
   const load = useCallback(async (): Promise<VisitDetail | null> => {
     const sequence = ++loadSequence.current;
     invalidated.current = false;
+    // Lock every mutation synchronously while a revalidation is in flight;
+    // the previous verified facts may be superseded by the incoming read.
+    if (loadedRef.current) setRevalidating(true);
     const signal = AbortSignal.any([sessionSignal, AbortSignal.timeout(15_000)]);
+    // The publication fence is generation/authority based only: the request
+    // deadline must not fence out its own timeout, which is a recoverable
+    // stale outcome for the current generation, never a publication.
     const fenced = () => sequence === loadSequence.current &&
-      !signal.aborted && !sessionSignal.aborted && !invalidated.current;
+      !sessionSignal.aborted && !invalidated.current;
+    const endRevalidation = () => {
+      if (sequence === loadSequence.current) setRevalidating(false);
+    };
     try {
       if (!UUID.test(visitId)) throw new DeniedTargetError();
       if (!handoffTaken.current) {
@@ -132,50 +151,55 @@ export default function VisitPage() {
       const visit = readVisitDetail(data, visitId, doctor);
       if (!matchesHandoff(visit, handoff) ||
           (loadedRef.current &&
-           (loadedRef.current.visit.appointment_id !== visit.appointment_id ||
+           (loadedRef.current.visit.visit_id !== visit.visit_id ||
+            loadedRef.current.visit.appointment_id !== visit.appointment_id ||
             loadedRef.current.visit.patient_id !== visit.patient_id ||
             loadedRef.current.visit.doctor_staff_id !== visit.doctor_staff_id ||
             loadedRef.current.visit.service_date !== visit.service_date))) {
         throw new DeniedTargetError();
       }
-      signal.throwIfAborted();
+      if (!fenced()) { endRevalidation(); return null; }
       // Selected-record context only: the Visit's own Appointment for the
       // source decision, and the History-selected confirmed Appointment for
-      // extension. Optional enrichment failure never enables an action.
+      // extension. Optional enrichment failure (including this load's own
+      // deadline) leaves actions stale-locked; it never enables an action.
+      // Definitive denial still clears protected state below.
       let stale = false;
       let source: AppointmentContext | null = null;
       try { source = await readSourceContext(request, visit, signal); }
       catch (error) {
-        if (isDefinitive(error) || (signal.aborted && !sessionSignal.aborted)) throw error;
+        if (isDefinitive(error)) throw error;
         stale = true;
       }
       let confirmed: AppointmentContext | null = null;
       if (handoff?.confirmedAppointmentId) {
         try { confirmed = await readConfirmedContext(request, visit, handoff, signal); }
         catch (error) {
-          if (isDefinitive(error) || (signal.aborted && !sessionSignal.aborted)) throw error;
+          if (isDefinitive(error)) throw error;
           stale = true;
         }
       }
-      signal.throwIfAborted();
-      if (!fenced()) return null;
+      if (!fenced()) { endRevalidation(); return null; }
       const next: Loaded = { visit, source, confirmed, handoff };
       loadedRef.current = next;
       setLoaded(next);
       setRefreshFailed(stale);
       setPhase("ready");
+      endRevalidation();
       return visit;
     } catch (error) {
+      endRevalidation();
       if (sessionSignal.aborted || !fenced()) return null;
       if (isDefinitive(error)) {
         clearProtected();
         return null;
       }
       if (loadedRef.current) {
-        // Recoverable failure keeps the last verified state and any permitted
-        // unsaved draft mounted, but marks it stale: every mutation control
-        // stays blocked until a fresh authorized read revalidates identity
-        // and revisions. Only initial load is generic unavailable.
+        // Recoverable failure (including timeout) keeps the last verified
+        // state and any permitted unsaved draft mounted, but marks it stale:
+        // every mutation control stays blocked until a fresh authorized read
+        // revalidates identity and revisions. Only initial load with no
+        // verified Visit is generic unavailable.
         setRefreshFailed(true);
         setPhase("ready");
       } else {
@@ -259,20 +283,20 @@ export default function VisitPage() {
     </header>
     <div id="visit-actions" tabIndex={-1}>
       {doctor
-        ? <ClinicalForm key={visit.visit_id} visit={visit} stale={refreshFailed} onSaved={refresh}
+        ? <ClinicalForm key={visit.visit_id} visit={visit} stale={refreshFailed || revalidating} onSaved={refresh}
             registerHandle={handle => { clinicalHandle.current = handle; }} />
         : <OperationalView key={visit.visit_id} visit={visit} />}
     </div>
-    <CompletionPanel visit={visit} doctor={doctor} stale={refreshFailed}
+    <CompletionPanel visit={visit} doctor={doctor} stale={refreshFailed || revalidating}
       clinicalHandle={() => clinicalHandle.current}
       refreshVisit={load} onSettled={refresh} />
     <div id="visit-followup" tabIndex={-1}>
       <FollowupDecisions visit={visit} control={source?.decision_control ?? null}
-        stale={refreshFailed} onSettled={refresh} />
+        stale={refreshFailed || revalidating} onSettled={refresh} />
     </div>
     <ClaimExtension visit={visit} confirmed={confirmed}
       claimId={handoff?.confirmedClaimId}
       frozenApprovedDeadline={handoff?.confirmedApprovedDeadline}
-      stale={refreshFailed} onSettled={refresh} />
+      stale={refreshFailed || revalidating} onSettled={refresh} />
   </div>;
 }

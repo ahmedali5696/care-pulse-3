@@ -360,7 +360,8 @@ async function documentExitRevokedBackDenial(owner: Page, reception: Page, staff
   await reception.goBack();
   await expect(reception.getByRole("heading", { name: "Patient directory" })).toBeVisible();
   const retained = (await request<Session>(reception, "/api/session")).data;
-  expect({ id: retained.id, marker: retained.session_marker }).toEqual({ id: control.id, marker: control.session_marker });
+  expect(retained.id === control.id && retained.session_marker === control.session_marker,
+    "session identity and marker retained").toBe(true);
   await expect(reception.getByRole("button", { name: "Register patient", exact: true })).toBeEnabled();
   await reception.goto("/patients");
   await reception.goto("/");

@@ -53,12 +53,17 @@ export type FollowupControl = {
   current_extension: { event_id: string; extended_deadline: string } | null;
   extension_evidence: ExtensionEvidence | null;
 };
+export type AppointmentHistoryEntry = {
+  action: string; new_status: string; new_service_date: string | null;
+  appointment_revision: number;
+};
 export type AppointmentContext = {
   id: string; patient_id: string; doctor_staff_id: string; service_date: string;
   status: string; service_type: string; classification: string; lane: string;
   number: number; revision: number;
   decision_control: DecisionControl | null;
   followup_control: FollowupControl | null;
+  history: AppointmentHistoryEntry[];
 };
 
 const denied = () => new DeniedTargetError();
@@ -177,10 +182,12 @@ export function authoredClinicalValue(visit: VisitDetail, field: ClinicalField):
 /**
  * Compare each pending edit's baseline and intent against a freshly verified
  * Visit. Unchanged server values preserve the edit, converged values retire it,
- * and divergent values surface a conflict that blocks every save.
+ * and divergent values keep the original baseline/intent (including null)
+ * through every unresolved refresh so "Keep my edit" can rebase it later.
+ * A later divergence after a rebase surfaces a fresh conflict.
  */
 export function reconcileClinicalEdits(
-  visit: VisitDetail, edits: ClinicalEdits, previousConflicts: ClinicalField[],
+  visit: VisitDetail, edits: ClinicalEdits,
 ): { edits: ClinicalEdits; conflicts: ClinicalField[] } {
   const resolved: ClinicalEdits = {};
   const conflicts: ClinicalField[] = [];
@@ -188,11 +195,13 @@ export function reconcileClinicalEdits(
     const edit = edits[field];
     if (!edit) continue;
     const fresh = authoredClinicalValue(visit, field);
-    if (fresh === edit.baseline) resolved[field] = edit;
-    else if (fresh !== edit.intent) {
-      if (previousConflicts.includes(field)) resolved[field] = edit;
-      conflicts.push(field);
+    if (fresh === edit.intent) continue;
+    if (fresh === edit.baseline) {
+      if (edit.intent !== edit.baseline) resolved[field] = edit;
+      continue;
     }
+    resolved[field] = edit;
+    conflicts.push(field);
   }
   return { edits: resolved, conflicts };
 }
@@ -385,6 +394,23 @@ export function readAppointmentContext(value: unknown, expectedId: string): Appo
   if (value.followup_control !== undefined && value.followup_control !== null &&
       (!record(value.followup_control) ||
        !followupControlKeys(value.followup_control))) throw denied();
+  // Minimum terminal-history fields retained for historical settlement
+  // corroboration; an absent array (predecessor projection) reads as empty.
+  const history: AppointmentHistoryEntry[] = [];
+  if (value.history !== undefined) {
+    if (!Array.isArray(value.history)) throw denied();
+    for (const entry of value.history) {
+      if (!record(entry) || typeof entry.action !== "string" ||
+          typeof entry.new_status !== "string" ||
+          !(entry.new_service_date === null || canonicalDate(entry.new_service_date)) ||
+          !revision(entry.appointment_revision)) throw denied();
+      history.push({
+        action: entry.action, new_status: entry.new_status,
+        new_service_date: entry.new_service_date as string | null,
+        appointment_revision: entry.appointment_revision,
+      });
+    }
+  }
   return {
     id: value.id, patient_id: value.patient_id, doctor_staff_id: value.doctor_staff_id,
     service_date: value.service_date, status: value.status,
@@ -392,6 +418,7 @@ export function readAppointmentContext(value: unknown, expectedId: string): Appo
     lane: value.lane, number: value.number, revision: value.revision,
     decision_control: readDecisionControl(value.decision_control),
     followup_control: readFollowupControl(value.followup_control),
+    history,
   };
 }
 
@@ -476,7 +503,10 @@ export function extensionReadbackMatches(
     control.claim_revision === receipt.claim_revision &&
     control.authorization_revision >= receipt.authorization_revision &&
     control.source_decision_revision >= receipt.source_decision_revision &&
-    control.approved_deadline === frozenApprovedDeadline &&
+    // The dedicated evidence carries the frozen deadline for every target
+    // status; the legacy outer field, when present, must mirror it.
+    (control.approved_deadline === null ||
+     control.approved_deadline === frozenApprovedDeadline) &&
     evidence.approved_deadline === frozenApprovedDeadline &&
     evidence.effective_deadline >= receipt.extended_deadline &&
     (control.authorization_revision === receipt.authorization_revision
@@ -501,7 +531,9 @@ export type ExtensionSettlementInput = {
  * One settlement decision shared by attached and detached extension recovery.
  * Verifies the exact claim and event at equal authorization revision, or a
  * verified later covering extension, or a corroborated lawful terminal
- * transition. Anything else leaves the outcome unresolved.
+ * transition. Anything else leaves the outcome unresolved. Current,
+ * historical and unresolved stay distinct: a verified terminal observation
+ * alone never establishes the original commit.
  */
 export function extensionSettlement(input: ExtensionSettlementInput):
   "current" | "historical" | "unresolved" {
@@ -513,7 +545,10 @@ export function extensionSettlement(input: ExtensionSettlementInput):
       target.doctor_staff_id !== visit.doctor_staff_id ||
       control.source_visit_id !== receipt.visit_id ||
       control.claim_id !== claimId || control.claim_id !== receipt.claim_id ||
-      control.approved_deadline !== frozenApprovedDeadline ||
+      // Dedicated evidence is the frozen-deadline authority; the legacy
+      // outer field is null for admitted targets and must mirror it when set.
+      (control.approved_deadline !== null &&
+       control.approved_deadline !== frozenApprovedDeadline) ||
       control.source_decision_revision < receipt.source_decision_revision ||
       control.visit_revision < receipt.visit_revision ||
       control.followup_revision < receipt.followup_revision ||
@@ -521,9 +556,14 @@ export function extensionSettlement(input: ExtensionSettlementInput):
       visit.visit_revision < receipt.visit_revision ||
       target.revision < receipt.appointment_revision) return "unresolved";
   if (control.claim_revision !== receipt.claim_revision) {
+    const terminalHistory = target.history.some(entry =>
+      entry.appointment_revision === target.revision &&
+      entry.new_status === target.status &&
+      entry.new_service_date === target.service_date);
     return ["Completed", "Cancelled", "No-show"].includes(target.status) &&
       target.revision > receipt.appointment_revision &&
-      control.claim_revision === receipt.claim_revision + 1 ? "historical" : "unresolved";
+      control.claim_revision === receipt.claim_revision + 1 &&
+      terminalHistory ? "historical" : "unresolved";
   }
   if (evidence === null || evidence.approved_deadline !== frozenApprovedDeadline) {
     return "unresolved";

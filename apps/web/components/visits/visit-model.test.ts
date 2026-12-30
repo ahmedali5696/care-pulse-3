@@ -77,6 +77,7 @@ function contextWith(
     doctor_staff_id: "00000000-0000-4000-8000-000000000004",
     service_date: "2026-12-29", status: "Booked", service_type: "FOLLOW_UP",
     classification: "ROUTINE", lane: "MAIN", number: 1, revision: 5,
+    history: [],
     decision_control: null,
     followup_control: control as NonNullable<AppointmentContext["followup_control"]>,
     ...appointment,
@@ -131,31 +132,71 @@ test("authored edits survive disjoint refreshes, retire on convergence and confl
     diagnosis: { baseline: "Synthetic diagnosis", intent: "Doctor diagnosis" },
     findings: { baseline: null, intent: "Doctor finding" },
     treatment: { baseline: null, intent: "Synthetic treatment" },
+    examination: { baseline: "Synthetic examination", intent: null },
   };
-  const refreshed = readVisitDetail({
-    ...operational, ...clinical, visit_revision: 4,
+  // Disjoint refresh (the other Doctor changed only tests): every authored
+  // edit, including the intentional clear, survives with no conflict.
+  const disjoint = readVisitDetail({
+    ...operational, ...clinical, visit_revision: 4, tests: "Other tests",
+  }, VISIT_ID, true);
+  let step = reconcileClinicalEdits(disjoint, edits);
+  assert.deepEqual(step.conflicts, []);
+  assert.deepEqual(step.edits, edits);
+  assert.deepEqual(clinicalEditPatch(step.edits, step.conflicts), {
+    diagnosis: "Doctor diagnosis", findings: "Doctor finding",
+    treatment: "Synthetic treatment", examination: null,
+  });
+  // First overlap: the edit is kept (baseline and intent) and blocks the save.
+  const overlap = readVisitDetail({
+    ...operational, ...clinical, visit_revision: 5,
     findings: "Other Doctor finding", treatment: "Synthetic treatment",
   }, VISIT_ID, true);
-  const reconciled = reconcileClinicalEdits(refreshed, edits, []);
-  assert.deepEqual(reconciled.conflicts, ["findings"]);
-  assert.deepEqual(reconciled.edits.diagnosis, edits.diagnosis);
-  assert.equal(reconciled.edits.treatment, undefined);
-  assert.deepEqual(clinicalEditPatch(reconciled.edits, reconciled.conflicts), {
-    diagnosis: "Doctor diagnosis",
+  step = reconcileClinicalEdits(overlap, step.edits);
+  assert.deepEqual(step.conflicts, ["findings"]);
+  assert.deepEqual(step.edits.findings, edits.findings);
+  assert.equal(step.edits.treatment, undefined);
+  assert.deepEqual(clinicalEditPatch(step.edits, step.conflicts), {
+    diagnosis: "Doctor diagnosis", examination: null,
   });
-  // A further conflicting write requires a fresh choice.
-  const changedAgain = readVisitDetail({
-    ...operational, ...clinical, visit_revision: 5, findings: "Third finding",
+  // Repeated identical refresh keeps the unresolved edit and conflict.
+  step = reconcileClinicalEdits(overlap, step.edits);
+  assert.deepEqual(step.conflicts, ["findings"]);
+  assert.deepEqual(step.edits.findings, edits.findings);
+  // Subsequent divergence still keeps the original intent under a fresh choice.
+  const diverged = readVisitDetail({
+    ...operational, ...clinical, visit_revision: 6, findings: "Third finding",
   }, VISIT_ID, true);
-  const second = reconcileClinicalEdits(changedAgain, {
-    findings: { baseline: "Other Doctor finding", intent: "Doctor finding" },
-  }, ["findings"]);
-  assert.deepEqual(second.conflicts, ["findings"]);
-  assert.equal(clinicalEditPatch(second.edits, second.conflicts).findings, undefined);
-  // Resolving against the displayed revision sends only the chosen field.
-  assert.deepEqual(clinicalEditPatch({
-    findings: { baseline: "Third finding", intent: "Doctor finding" },
-  }, []), { findings: "Doctor finding" });
+  step = reconcileClinicalEdits(diverged, step.edits);
+  assert.deepEqual(step.conflicts, ["findings"]);
+  assert.deepEqual(step.edits.findings, edits.findings);
+  // "Keep my edit" rebases the intent against the currently verified value.
+  const rebased = {
+    ...step.edits, findings: { baseline: "Third finding", intent: "Doctor finding" },
+  };
+  step = reconcileClinicalEdits(diverged, rebased);
+  assert.deepEqual(step.conflicts, []);
+  assert.deepEqual(clinicalEditPatch(step.edits, step.conflicts), {
+    diagnosis: "Doctor diagnosis", examination: null, findings: "Doctor finding",
+  });
+  // A further divergence after resolution requires a fresh choice again.
+  const changedAgain = readVisitDetail({
+    ...operational, ...clinical, visit_revision: 7, findings: "Fourth finding",
+  }, VISIT_ID, true);
+  step = reconcileClinicalEdits(changedAgain, step.edits);
+  assert.deepEqual(step.conflicts, ["findings"]);
+  assert.equal(clinicalEditPatch(step.edits, step.conflicts).findings, undefined);
+  // Convergence (server now holds the intent) retires the edit; reverting to
+  // the baseline likewise leaves nothing to save.
+  const converged = readVisitDetail({
+    ...operational, ...clinical, visit_revision: 8, findings: "Doctor finding",
+  }, VISIT_ID, true);
+  step = reconcileClinicalEdits(converged, step.edits);
+  assert.deepEqual(step.conflicts, []);
+  assert.equal(step.edits.findings, undefined);
+  const reverted = reconcileClinicalEdits(initial, {
+    diagnosis: { baseline: "Synthetic diagnosis", intent: "Synthetic diagnosis" },
+  });
+  assert.deepEqual(reverted, { edits: {}, conflicts: [] });
 });
 
 test("clinical edit patch preserves an explicit clear and omits untouched fields", () => {
@@ -182,6 +223,19 @@ test("extension evidence enforces nested allowlists, canonical dates and enclosi
   assert.equal(readAppointmentContext({
     ...older, followup_control: { ...older.followup_control, extension_evidence: null },
   }, TARGET_ID).followup_control?.extension_evidence, null);
+  // Terminal-history fields are retained for settlement corroboration and
+  // malformed history denies the whole context.
+  const withHistory = readAppointmentContext({
+    ...older,
+    history: [{ action: "COMPLETE_VISIT", new_status: "Completed",
+      new_service_date: "2026-12-29", appointment_revision: 6 }],
+  }, TARGET_ID);
+  assert.deepEqual(withHistory.history, [{ action: "COMPLETE_VISIT",
+    new_status: "Completed", new_service_date: "2026-12-29", appointment_revision: 6 }]);
+  assert.throws(() => readAppointmentContext({
+    ...older, history: [{ action: "COMPLETE_VISIT", new_status: "Completed",
+      new_service_date: "2026-02-30", appointment_revision: 6 }],
+  }, TARGET_ID));
 });
 
 test("extension receipt binds the exact captured Claim ID and actor role", () => {
@@ -230,12 +284,52 @@ test("extension settlement distinguishes current, historical and unresolved read
     visit, claimId: CLAIM_ID, frozenApprovedDeadline: "2027-01-05", receipt,
   };
   assert.equal(extensionSettlement({ ...input, target: contextWith(extensionEvidence()) }), "current");
+  // Admitted target: the legacy outer deadline is null; the dedicated
+  // evidence carries the frozen deadline and the exact event.
+  assert.equal(extensionSettlement({
+    ...input,
+    target: contextWith(extensionEvidence(),
+      { approved_deadline: null, current_extension: null },
+      { status: "In Examination" }),
+  }), "current");
   assert.equal(extensionSettlement({
     ...input, target: contextWith(null, { claim_revision: 3 }),
   }), "unresolved");
+  // Terminal target with null legacy/dedicated evidence: settlement needs
+  // the exact retained claim, one-step claim advance, newer revision and
+  // the corroborating terminal-history row at that revision.
+  const terminalHistory = [{
+    action: "COMPLETE_VISIT", new_status: "Completed",
+    new_service_date: "2026-12-29", appointment_revision: 6,
+  }];
   assert.equal(extensionSettlement({
-    ...input, target: contextWith(null, { claim_revision: 3 }, { status: "Completed", revision: 6 }),
+    ...input,
+    target: contextWith(null,
+      { claim_revision: 3, approved_deadline: null, current_extension: null },
+      { status: "Completed", revision: 6, history: terminalHistory }),
   }), "historical");
+  assert.equal(extensionSettlement({
+    ...input,
+    target: contextWith(null,
+      { claim_revision: 3, approved_deadline: null, current_extension: null },
+      { status: "Completed", revision: 6 }),
+  }), "unresolved");
+  assert.equal(extensionSettlement({
+    ...input,
+    target: contextWith(null,
+      { claim_revision: 3, approved_deadline: null, current_extension: null },
+      { status: "Cancelled", revision: 6, history: [{
+        ...terminalHistory[0], new_status: "Cancelled", action: "CANCEL_VISIT",
+      }] }),
+  }), "historical");
+  assert.equal(extensionSettlement({
+    ...input,
+    target: contextWith(null,
+      { claim_revision: 3, approved_deadline: null, current_extension: null },
+      { status: "Completed", revision: 6, history: [{
+        ...terminalHistory[0], new_service_date: "2026-12-28",
+      }] }),
+  }), "unresolved");
   assert.equal(extensionSettlement({
     ...input, target: contextWith(null, {}, { status: "In Examination", revision: 6 }),
   }), "unresolved");

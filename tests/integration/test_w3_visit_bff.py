@@ -528,7 +528,8 @@ def test_visit_writes_reject_replaced_session_before_dispatch_and_at_replay(
         SimpleNamespace(email=sessions.owner_email, password=sessions.owner_password)
     )
     current_marker = discover_session_marker(current)
-    assert current_marker != replaced_marker
+    markers_distinct = current_marker != replaced_marker
+    assert markers_distinct, "distinct session markers"
 
     admitted = _admitted_visit(sessions)
     visit = UUID(admitted["visit_id"])

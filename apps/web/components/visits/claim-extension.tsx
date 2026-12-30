@@ -28,11 +28,45 @@ function sameSource(current: VisitDetail, expected: VisitDetail): boolean {
 
 function sameSelectedTarget(expected: FrozenSelection, target: AppointmentContext): boolean {
   const control = target.followup_control;
+  // The dedicated evidence carries the frozen deadline for Booked, Waiting
+  // and In Examination targets; the legacy outer deadline is null once the
+  // target is admitted and must not be the selection authority.
   return control?.claim_id === expected.claimId &&
     control?.source_visit_id === expected.visit.visit_id &&
-    control?.approved_deadline === expected.frozenApproved &&
+    control?.extension_evidence?.approved_deadline === expected.frozenApproved &&
     target.patient_id === expected.visit.patient_id &&
     target.doctor_staff_id === expected.visit.doctor_staff_id;
+}
+
+/**
+ * Fresh source/target preflight pair: the exact source Visit, its owning
+ * Appointment, and the selected target Appointment, all re-read under the
+ * captured authority before the first POST is frozen.
+ */
+async function readPreflightPair(
+  expected: FrozenSelection, signal: AbortSignal, request: ProtectedRequest,
+): Promise<{ visit: VisitDetail; target: AppointmentContext }> {
+  const { data: source } = await request<ApiEnvelope<unknown>>(
+    `/api/visits/${expected.visit.visit_id}`, { signal });
+  const visit = readVisitDetail(source, expected.visit.visit_id, expected.doctor);
+  if (!sameSource(visit, expected.visit)) throw new DeniedTargetError();
+  const { data: owning } = await request<ApiEnvelope<unknown>>(
+    `/api/appointments/${visit.appointment_id}`, { signal });
+  const sourceAppointment = readAppointmentContext(owning, visit.appointment_id);
+  if (sourceAppointment.patient_id !== visit.patient_id ||
+      sourceAppointment.doctor_staff_id !== visit.doctor_staff_id ||
+      sourceAppointment.service_date !== visit.service_date) {
+    throw new DeniedTargetError();
+  }
+  const { data } = await request<ApiEnvelope<unknown>>(
+    `/api/appointments/${expected.target.id}`, { signal });
+  const target = readAppointmentContext(data, expected.target.id);
+  if (!sameSelectedTarget(expected, target) ||
+      target.service_type !== "FOLLOW_UP" ||
+      !["Booked", "Waiting", "In Examination"].includes(target.status)) {
+    throw new DeniedTargetError();
+  }
+  return { visit, target };
 }
 
 async function readFrozenPair(
@@ -58,7 +92,8 @@ function frozenExtensionCommand(input: ExtensionInput) {
   const { visit, target, control, claimId, deadline, reason, doctor } = input;
   return {
     expected: {
-      visit, target, claimId, frozenApproved: control.approved_deadline, doctor,
+      visit, target, claimId,
+      frozenApproved: control.extension_evidence!.approved_deadline, doctor,
     } satisfies FrozenSelection,
     expectedRevisions: {
       visitId: visit.visit_id, appointmentId: target.id, claimId,
@@ -100,17 +135,19 @@ export function ClaimExtension({ visit, confirmed, claimId, frozenApprovedDeadli
 }) {
   const t = useTranslations("visit");
   const locale = useLocale();
-  const { session, recovery } = useProtectedSession();
+  const { session, signal: sessionSignal, request, recovery } = useProtectedSession();
   const command = useVisitCommand<ExtensionReceipt>(visit);
   const [reason, setReason] = useState("");
   const [deadline, setDeadline] = useState("");
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ role: "status" | "alert"; key: string } | null>(null);
+  const [preflighting, setPreflighting] = useState(false);
+  const preflightLock = useRef(false);
   const reasonRef = useRef<HTMLInputElement>(null);
   const deadlineRef = useRef<HTMLInputElement>(null);
   const formId = useId();
-  // Stale (unrevalidated) facts block extension submits.
-  const locked = recovery.locked || command.pending || stale;
+  // Stale (unrevalidated) facts and an in-flight preflight block submits.
+  const locked = recovery.locked || command.pending || stale || preflighting;
   const control = confirmed?.followup_control ?? null;
   const evidence = control?.extension_evidence ?? null;
   const selected = !!confirmed && !!control && !!evidence && !!claimId &&
@@ -120,7 +157,8 @@ export function ClaimExtension({ visit, confirmed, claimId, frozenApprovedDeadli
     ["Booked", "Waiting", "In Examination"].includes(confirmed.status) &&
     confirmed.patient_id === visit.patient_id &&
     confirmed.doctor_staff_id === visit.doctor_staff_id &&
-    (frozenApprovedDeadline === undefined || control.approved_deadline === frozenApprovedDeadline);
+    (frozenApprovedDeadline === undefined ||
+     evidence.approved_deadline === frozenApprovedDeadline);
 
   if (!confirmed) {
     return <section className={styles.panel} aria-labelledby={`${formId}-title`}>
@@ -144,8 +182,8 @@ export function ClaimExtension({ visit, confirmed, claimId, frozenApprovedDeadli
   const doctorCap = !doctor && control.decision_kind === "DEADLINE" &&
     control.decision_actor_role === "DOCTOR_OWNER" ? control.decision_deadline_date : null;
 
-  function submit() {
-    if (locked || !control!.can_extend) return;
+  async function submit() {
+    if (locked || preflightLock.current || !control!.can_extend) return;
     if (!validReason(reason)) {
       setFieldError("extensionReasonRequired");
       reasonRef.current?.focus();
@@ -159,45 +197,104 @@ export function ClaimExtension({ visit, confirmed, claimId, frozenApprovedDeadli
     }
     setFieldError(null);
     setNotice(null);
-    // Freeze the exact selection and expected revision set synchronously.
-    const frozen = frozenExtensionCommand({
-      visit, target: confirmed!, control: control!, claimId: claimId!, deadline, reason, doctor,
+    // Synchronous single-flight preflight: capture the rendered selection
+    // and authority, re-read the exact source Visit and target Appointment,
+    // and only then freeze the command. A failed or abandoned preflight
+    // dispatches no POST and creates no recoverable write entry.
+    preflightLock.current = true;
+    setPreflighting(true);
+    const submittedDeadline = deadline;
+    const submittedReason = reason;
+    const rendered = frozenExtensionCommand({
+      visit, target: confirmed!, control: control!, claimId: claimId!,
+      deadline: submittedDeadline, reason: submittedReason, doctor,
     });
-    const expected = frozen.expected;
-    command.send("POST", `/api/visits/${visit.visit_id}/extend-followup`, frozen.body, {
-      validate: data => readExtensionReceipt(data, frozen.expectedRevisions),
-      reconcileSelection: async (signal, request) => {
-        await readFrozenPair(expected, signal, request);
-      },
-      verifyEvidence: async (receipt, signal, request) => {
-        const { visit: currentVisit, target: currentTarget } =
-          await readFrozenPair(expected, signal, request);
-        const outcome = extensionSettlement({
-          visit: currentVisit, target: currentTarget, claimId: expected.claimId,
-          frozenApprovedDeadline: expected.frozenApproved, receipt,
-        });
-        if (outcome === "unresolved") throw new ApiError(503, "UNAVAILABLE");
-        return outcome === "historical"
-          ? { kind: "extension-historical", visitId: currentVisit.visit_id,
-              status: currentTarget.status, serviceDate: currentVisit.service_date }
-          : { kind: "visit", visitId: currentVisit.visit_id,
-              status: currentVisit.status, serviceDate: currentVisit.service_date };
-      },
-      onConfirmed: (_receipt, verified) => {
-        setNotice({ role: "status",
-          key: verified.kind === "extension-historical"
-            ? "extensionHistoricalSettled" : "extensionSaved" });
-        setReason("");
-        setDeadline("");
+    const renderedExpected = rendered.expected;
+    try {
+      const signal = AbortSignal.any([sessionSignal, AbortSignal.timeout(15_000)]);
+      const fresh = await readPreflightPair(renderedExpected, signal, request);
+      if (sessionSignal.aborted) return;
+      const freshControl = fresh.target.followup_control;
+      const freshEvidence = freshControl?.extension_evidence ?? null;
+      const freshDoctorCap = !doctor && freshControl?.decision_kind === "DEADLINE" &&
+        freshControl.decision_actor_role === "DOCTOR_OWNER"
+        ? freshControl.decision_deadline_date : null;
+      const material =
+        freshControl === null || freshEvidence === null || !freshControl.can_extend ||
+        fresh.visit.visit_revision !== rendered.expectedRevisions.visitRevision ||
+        freshControl.claim_revision !== rendered.expectedRevisions.claimRevision ||
+        freshControl.authorization_revision !== rendered.expectedRevisions.authorizationRevision ||
+        freshControl.source_decision_revision !== rendered.expectedRevisions.sourceDecisionRevision ||
+        freshControl.followup_revision !== rendered.expectedRevisions.followupRevision ||
+        fresh.target.revision !== rendered.expectedRevisions.appointmentRevision ||
+        freshControl.visit_revision !== fresh.visit.visit_revision ||
+        freshControl.source_decision_revision !== fresh.visit.source_decision_revision ||
+        freshControl.followup_revision !== fresh.visit.followup_revision ||
+        freshEvidence.approved_deadline !== renderedExpected.frozenApproved ||
+        submittedDeadline <= freshEvidence.effective_deadline ||
+        (freshDoctorCap !== null && submittedDeadline > freshDoctorCap);
+      if (material) {
+        // Verified facts changed since render: publish them through the
+        // parent refresh and require a new explicit submit. Zero POST.
+        setNotice({ role: "alert", key: "conflict" });
         onSettled();
-      },
-      onConflict: () => { setNotice({ role: "alert", key: "conflict" }); onSettled(); },
-      onDefinitiveError: error => {
-        setNotice({ role: "alert",
-          key: error instanceof ApiError && error.status === 409 ? "conflict" : "actionFailed" });
-        if (error instanceof ApiError && error.status === 409) onSettled();
-      },
-    });
+        return;
+      }
+      // Freeze the exact selection and six-token revision set at dispatch.
+      const frozen = frozenExtensionCommand({
+        visit: fresh.visit, target: fresh.target, control: freshControl,
+        claimId: renderedExpected.claimId, deadline: submittedDeadline,
+        reason: submittedReason, doctor,
+      });
+      const expected = frozen.expected;
+      command.send("POST", `/api/visits/${visit.visit_id}/extend-followup`, frozen.body, {
+        validate: data => readExtensionReceipt(data, frozen.expectedRevisions),
+        reconcileSelection: async (signal, request) => {
+          await readFrozenPair(expected, signal, request);
+        },
+        verifyEvidence: async (receipt, signal, request) => {
+          const { visit: currentVisit, target: currentTarget } =
+            await readFrozenPair(expected, signal, request);
+          const outcome = extensionSettlement({
+            visit: currentVisit, target: currentTarget, claimId: expected.claimId,
+            frozenApprovedDeadline: expected.frozenApproved, receipt,
+          });
+          if (outcome === "unresolved") throw new ApiError(503, "UNAVAILABLE");
+          return outcome === "historical"
+            ? { kind: "extension-historical", visitId: currentVisit.visit_id,
+                status: currentTarget.status, serviceDate: currentTarget.service_date }
+            : { kind: "visit", visitId: currentVisit.visit_id,
+                status: currentVisit.status, serviceDate: currentVisit.service_date };
+        },
+        onConfirmed: (_receipt, verified) => {
+          setNotice({ role: "status",
+            key: verified.kind === "extension-historical"
+              ? "extensionHistoricalSettled" : "extensionSaved" });
+          setReason("");
+          setDeadline("");
+          onSettled();
+        },
+        onConflict: () => { setNotice({ role: "alert", key: "conflict" }); onSettled(); },
+        onDefinitiveError: error => {
+          setNotice({ role: "alert",
+            key: error instanceof ApiError && error.status === 409 ? "conflict" : "actionFailed" });
+          if (error instanceof ApiError && error.status === 409) onSettled();
+        },
+      });
+    } catch (error) {
+      // Failed/abandoned preflight: zero POST, no recoverable write entry.
+      // Incoherent linkage refreshes to verified facts; transient failure
+      // keeps the rendered facts for a fresh explicit submit.
+      if (!sessionSignal.aborted) {
+        const incoherent = error instanceof DeniedTargetError ||
+          (error instanceof ApiError && error.status === 409);
+        setNotice({ role: "alert", key: incoherent ? "conflict" : "actionFailed" });
+        if (incoherent) onSettled();
+      }
+    } finally {
+      preflightLock.current = false;
+      setPreflighting(false);
+    }
   }
 
   return <section className={styles.panel} aria-labelledby={`${formId}-title`}>

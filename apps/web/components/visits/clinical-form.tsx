@@ -54,7 +54,9 @@ export function ClinicalForm({ visit, stale, onSaved, registerHandle }: {
   const formId = useId();
   const terminal = visit.status !== "In Examination";
   const draft = displayedDraft(visit, edits, conflicts);
-  const dirty = Object.keys(edits).length > 0 || conflicts.length > 0;
+  // Dirty tracks what a save would actually send (plus unresolved conflicts);
+  // a field edited back to its authored value is not unsaved work.
+  const dirty = Object.keys(clinicalEditPatch(edits, conflicts)).length > 0 || conflicts.length > 0;
   // Stale (unrevalidated) facts keep the draft mounted but block saving.
   const locked = recovery.locked || command.pending || stale || conflicts.length > 0;
 
@@ -62,7 +64,7 @@ export function ClinicalForm({ visit, stale, onSaved, registerHandle }: {
     if (Object.keys(edits).length === 0) return;
     // Reconcile against each freshly verified Visit; the server value decides
     // whether an authored edit survives, is already applied, or needs a choice.
-    const next = reconcileClinicalEdits(visit, edits, conflicts);
+    const next = reconcileClinicalEdits(visit, edits);
     setEdits(next.edits);
     setConflicts(next.conflicts);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -79,14 +81,22 @@ export function ClinicalForm({ visit, stale, onSaved, registerHandle }: {
 
   function changeField(field: ClinicalField, value: string) {
     if (recovery.isLocked()) return;
-    setEdits(previous => ({
-      ...previous,
-      [field]: { baseline: authoredClinicalValue(visit, field), intent: value === "" ? null : value },
-    }));
+    const intent = value === "" ? null : value;
+    const baseline = authoredClinicalValue(visit, field);
+    setEdits(previous => {
+      const next = { ...previous };
+      // Typing back to the displayed server value accepts it: no edit remains.
+      if (intent === baseline) delete next[field];
+      else next[field] = { baseline, intent };
+      return next;
+    });
     setConflicts(previous => previous.filter(item => item !== field));
   }
 
   function resolveConflict(field: ClinicalField, keepEdit: boolean) {
+    // Fence: a newer snapshot may already have converged this field; an
+    // obsolete choice must not clear a fresh conflict or resurrect an edit.
+    if (!conflicts.includes(field)) return;
     setConflicts(previous => previous.filter(item => item !== field));
     if (keepEdit) {
       setEdits(previous => previous[field] ? {
@@ -103,12 +113,14 @@ export function ClinicalForm({ visit, stale, onSaved, registerHandle }: {
   }
 
   function save(onSettled?: (saved: boolean, unknown?: boolean) => void) {
-    const patch = clinicalEditPatch(edits, conflicts);
-    if (Object.keys(patch).length === 0) { onSettled?.(true); return; }
+    // Blocking state wins over the empty-patch no-op: an unresolved conflict
+    // or stale lock must never be reported as a successful save.
     if (recovery.isLocked() || command.pending || stale || conflicts.length > 0) {
       onSettled?.(false);
       return;
     }
+    const patch = clinicalEditPatch(edits, conflicts);
+    if (Object.keys(patch).length === 0) { onSettled?.(true); return; }
     settled.current = onSettled ?? null;
     unknownNotified.current = false;
     setNotice(null);
@@ -129,8 +141,10 @@ export function ClinicalForm({ visit, stale, onSaved, registerHandle }: {
         });
         setNotice({ role: "status", key: "clinicalSaved" });
         const callback = settled.current; settled.current = null;
-        onSaved();
-        callback?.(true);
+        // A gate continuation owns its single composed revalidation; only a
+        // standalone save triggers the general refresh.
+        if (callback) callback(true);
+        else onSaved();
       },
       onConflict: () => setNotice({ role: "alert", key: "conflict" }),
       onDefinitiveError: error => {
