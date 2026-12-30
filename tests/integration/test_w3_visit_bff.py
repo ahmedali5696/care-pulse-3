@@ -116,6 +116,9 @@ def _admitted_visit(sessions, *, patch_pricing=True):
             key=str(uuid4()),
         )
         assert status == 200, pricing
+    else:
+        status, pricing = browser_request(owner, "/api/settings/pricing")
+        assert status == 200, pricing
     status, patient = browser_request(
         staff, method="POST", body=PATIENT, key=str(uuid4())
     )
