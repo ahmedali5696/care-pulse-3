@@ -1535,6 +1535,8 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
     };
     {
       const gate = await holdTargetGet();
+      await expect(preflightExtension.getByLabel("New deadline date (Cairo)", { exact: true }))
+        .toBeEnabled({ timeout: 30_000 });
       await preflightExtension.getByLabel("New deadline date (Cairo)", { exact: true })
         .fill(dayAfter(extendedDeadline, 4));
       await preflightExtension.getByLabel("Reason for extension", { exact: true })
@@ -1550,6 +1552,8 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
     }
     {
       const gate = await holdTargetGet();
+      await expect(preflightExtension.getByLabel("New deadline date (Cairo)", { exact: true }))
+        .toBeEnabled({ timeout: 30_000 });
       await preflightExtension.getByLabel("New deadline date (Cairo)", { exact: true })
         .fill(dayAfter(extendedDeadline, 5));
       await preflightExtension.getByLabel("Reason for extension", { exact: true })
@@ -1568,6 +1572,8 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
     }
     {
       const gate = await holdTargetGet();
+      await expect(preflightExtension.getByLabel("New deadline date (Cairo)", { exact: true }))
+        .toBeEnabled({ timeout: 30_000 });
       await preflightExtension.getByLabel("New deadline date (Cairo)", { exact: true })
         .fill(dayAfter(extendedDeadline, 6));
       await preflightExtension.getByLabel("Reason for extension", { exact: true })
@@ -1601,6 +1607,8 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       // released read cannot freeze or dispatch a POST under the lost
       // authority; the shell redirects and no extension lands.
       const gate = await holdTargetGet();
+      await expect(preflightExtension.getByLabel("New deadline date (Cairo)", { exact: true }))
+        .toBeEnabled({ timeout: 30_000 });
       await preflightExtension.getByLabel("New deadline date (Cairo)", { exact: true })
         .fill(dayAfter(extendedDeadline, 7));
       await preflightExtension.getByLabel("Reason for extension", { exact: true })
