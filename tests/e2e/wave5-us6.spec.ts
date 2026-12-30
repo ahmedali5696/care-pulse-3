@@ -877,6 +877,8 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       await owner.getByRole("button", { name: "Refresh visit", exact: true }).click();
       await expect(owner.getByLabel("Diagnosis", { exact: true })).toHaveValue("Synthetic Lima A diagnosis");
       await expect(owner.getByLabel("Findings", { exact: true })).toHaveValue("Synthetic Lima B finding");
+      await limaB.getByRole("button", { name: "Refresh visit", exact: true }).click();
+      await expect(limaB.getByLabel("Findings", { exact: true })).toHaveValue("Synthetic Lima B finding");
       await limaB.getByLabel("Diagnosis", { exact: true }).fill("Synthetic Lima B diagnosis");
       await limaB.getByRole("button", { name: "Save clinical documentation", exact: true }).click();
       await expect(limaB.getByText("Clinical documentation saved and verified.", { exact: true })).toBeVisible();
@@ -895,7 +897,10 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       expect(limaRead.diagnosis).toBe("Synthetic Lima A diagnosis");
       expect(limaRead.findings).toBe("Synthetic Lima B finding");
       // A second overlap resolved with "Use current value", then an
-      // intentional clear of the other Doctor's disjoint field.
+      // intentional clear of the other Doctor's disjoint field. B refreshes
+      // first so its save carries the current revision (A saved meanwhile).
+      await limaB.getByRole("button", { name: "Refresh visit", exact: true }).click();
+      await expect(limaB.getByLabel("Diagnosis", { exact: true })).toHaveValue("Synthetic Lima A diagnosis");
       await limaB.getByLabel("Diagnosis", { exact: true }).fill("Synthetic Lima B diagnosis 2");
       await limaB.getByRole("button", { name: "Save clinical documentation", exact: true }).click();
       await expect(limaB.getByText("Clinical documentation saved and verified.", { exact: true })).toBeVisible();
