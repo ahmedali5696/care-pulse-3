@@ -482,6 +482,7 @@ print('PASS approved signed Owner, Receptionist and recovery routes')
 set -euo pipefail
 umask 077
 focused_target=
+stack_focused=false
 foundation_lane="${CP_FOUNDATION_LANE:-standard}"
 foundation_full=false
 foundation_browser=false
@@ -564,6 +565,7 @@ if [ "$1" = integration-diagnostic ]; then
     w3-placement-races) focused_target='tests/integration/test_w3_placement_races.py' ;;
     w3-visits) focused_target='tests/integration/test_w3_visits.py' ;;
     w3-visit-races) focused_target='tests/integration/test_w3_visit_races.py' ;;
+    w3-visit-bff) focused_target='tests/integration/test_w3_visit_bff.py'; stack_focused=true ;;
     w3-legacy-source) focused_target='tests/integration/test_followup_persistence.py::test_v2_no_decision_and_actual_staff_events_preserve_clinical_content[doctor]' ;;
     w3-cancel-replace) focused_target='tests/integration/test_w3_cancel_replace.py' ;;
     w3-cancel-replace-races) focused_target='tests/integration/test_w3_cancel_replace_races.py' ;;
@@ -598,6 +600,19 @@ if [ "$1" = integration-diagnostic ]; then
     w4-staff-acceptance) focused_target='tests/integration/test_w4_staff_acceptance.py' ;;
     *) echo 'FAIL unapproved PostgreSQL diagnostic selection'; exit 1 ;;
   esac
+  if [ "$stack_focused" = true ]; then
+    # Stack-backed BFF diagnostic only: same repository/ref/exact-SHA/project
+    # shape as the browser diagnostic, still never Full acceptance.
+    if [[ "${CP_FOUNDATION_MODE:-}" != postgres-diagnostic || "${CP_FOUNDATION_LANE:-}" != standard ||
+          "${GITHUB_REPOSITORY:-}" != ahmedali5696/care-pulse-3 ||
+          "${GITHUB_REF:-}" != refs/heads/feature/wave-5-frontend-and-e2e ||
+          "${CP_ENV:-}" != test || "${CP_SYNTHETIC_TEST_PROFILE:-}" != true ||
+          ! "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ || "$(git rev-parse HEAD)" != "$GITHUB_SHA" ||
+          "$CP_CI_PROJECT" != "carepulse-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" ||
+          "$(realpath "$(git rev-parse --show-toplevel)")" != "$(realpath "$GITHUB_WORKSPACE")" ]]; then
+      echo 'FAIL unauthorized stack-backed BFF diagnostic invocation'; exit 1
+    fi
+  fi
   printf 'Focused PostgreSQL diagnostic only: %s (SHA %s, project %s)\n' "$focused_target" "$GITHUB_SHA" "$CP_CI_PROJECT"
 fi
 private="$RUNNER_TEMP/foundation-ci-private"
@@ -770,7 +785,7 @@ for image in \
   'axllent/mailpit:v1.31.6@sha256:23fe39e81bde596a918000b3135c0f85dc8bb4c9ea6be274b051143f3e300387' \
   'clamav/clamav:1.5.4-debian13-slim@sha256:d7ede3cefeaf3b8a72ebcdee849d13f504bbca3f3b3cfade5bc7b6ee06a4f62c'
 do
-  if [ -n "$focused_target" ]; then
+  if [ -n "$focused_target" ] && [ "$stack_focused" = false ]; then
     # Focused PostgreSQL runs use only the pinned Python test image and DB.
     case "$image" in python:*|postgres:*) ;; *) continue ;; esac
   fi
@@ -778,7 +793,7 @@ do
   test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
   docker image inspect --format '{{json .RepoDigests}} {{.Id}} {{.Os}}/{{.Architecture}}' "$image"
 done
-if [ -n "$focused_target" ] || [ "$foundation_lane" = historical ] || [ "$foundation_db_lane" = true ]; then
+if { [ -n "$focused_target" ] && [ "$stack_focused" = false ]; } || [ "$foundation_lane" = historical ] || [ "$foundation_db_lane" = true ]; then
   docker compose --profile test build --pull test
 else
   docker compose --profile test --profile sender --profile operator build --pull
@@ -871,6 +886,23 @@ if [ -n "$focused_target" ]; then
   docker compose exec -T db postgres --version | grep -F '17.11'
   if [ "$focused_target" = tests/integration/test_w3_boundary_security.py ]; then
     profile_boundary_population
+  fi
+  if [ "$stack_focused" = true ]; then
+    # Stack-backed BFF diagnostic: real Web ingress, BFF signing, API and PostgreSQL.
+    docker compose up -d --no-build db api worker web
+    for attempt in $(seq 1 40); do
+      if curl --silent --show-error --fail --max-time 2 http://127.0.0.1:3000/ > /dev/null 2>&1; then break; fi
+      if [ "$attempt" = 40 ]; then echo 'FAIL runner-host web endpoint'; exit 1; fi
+      sleep 2
+    done
+    echo 'PASS runner-host web http://127.0.0.1:3000/'
+    docker compose --profile test run --rm --no-deps -T "${identity_fixture_args[@]}" \
+      -e CP_CI_PROJECT="$CP_CI_PROJECT" -e CP_COMPOSE_CONFIG_PATH=/tmp/foundation-compose.json \
+      -v "$private/compose.json:/tmp/foundation-compose.json:ro" \
+      -v "$CP_RUNTIME_DB_PASSWORD_FILE:/run/secrets/runtime_db_password:ro" \
+      -v "$CP_MIGRATION_SECRET_FILE:/run/secrets/migration_password:ro" \
+      test python tests/integration/focused_postgres.py "$focused_target"
+    exit 0
   fi
   worker_fixture_args=()
   case "$focused_target" in

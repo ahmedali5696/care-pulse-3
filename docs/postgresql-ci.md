@@ -39,6 +39,7 @@ Dispatch **Foundation** on the candidate branch with `postgres_diagnostic` set t
 | `w3-placement-races` | `test_w3_placement_races.py` |
 | `w3-visits` | `test_w3_visits.py` |
 | `w3-visit-races` | `test_w3_visit_races.py` |
+| `w3-visit-bff` | `test_w3_visit_bff.py` (stack-backed focused diagnostic: real Web/BFF ingress, API and PostgreSQL on the authorized feature ref; never Full acceptance) |
 | `w3-cancel-replace` | `test_w3_cancel_replace.py` |
 | `w3-cancel-replace-races` | `test_w3_cancel_replace_races.py` |
 | `w3-reschedule` | `test_w3_reschedule.py` |
