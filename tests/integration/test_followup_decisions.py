@@ -2218,8 +2218,7 @@ def test_confirmed_extension_appends_authorization_without_clinical_or_price_cha
     # examination), and lawful terminal transitions whose signed detail
     # carries the historical-only shape (null legacy/dedicated evidence,
     # retained claim advanced by one, exact terminal history row).
-    from test_w3_admission import _admit, admit_body
-    from test_w3_checkin import queue_request
+    from test_appointment_persistence import _admit_saved, _seed_waiting_entry
 
     def detail_of(appointment_id):
         status, reply = booking_request(
@@ -2275,62 +2274,70 @@ def test_confirmed_extension_appends_authorization_without_clinical_or_price_cha
         ), detail["history"]
         assert frozen_of(detail["followup_control"]["claim_id"]) == frozen
 
-    status, booked = booking_request(
-        clinic,
-        clinic.owner,
-        body=followup_body(source, offset=0),
-        key=str(uuid4()),
-    )
-    assert status == 201, booked
-    same_day_saved = booked["data"]
+    # Waiting: a next-day confirmed claim moved to Waiting with the same
+    # genuine history/queue-entry construction _admit_saved uses, then
+    # extended through the signed API. (A same-day Follow-up booking is
+    # correctly denied by counted uniqueness against the Completed source.)
+    waiting_confirmed = _confirmed(clinic, source)
+    waiting_frozen = frozen_of(waiting_confirmed["claim"])
+    doctor_id = UUID(clinic.owner.staff_id)
     with transaction(clinic.migration, clinic.tenant) as connection:
-        same_day_claim = connection.scalar(
-            text("""
-                SELECT id FROM public.followup_claims
-                WHERE organization_id=:tenant AND appointment_id=:appointment
-            """),
-            {"tenant": clinic.tenant, "appointment": UUID(same_day_saved["id"])},
+        connection.execute(
+            text("SELECT set_config('app.staff_id', :actor, true)"),
+            {"actor": str(doctor_id)},
         )
-    same_day = {
-        "id": UUID(same_day_saved["id"]),
-        "claim": same_day_claim,
-        "saved": same_day_saved,
-    }
-    same_day_frozen = frozen_of(same_day_claim)
-    status, queue = queue_request(
-        clinic,
-        clinic.owner,
-        method="GET",
-        path="/v1/queue",
-        purpose="QUEUE_READ",
-        query={"date": same_day_saved["service_date"], "lane": "MAIN"},
-    )
-    assert status == 200, queue
-    status, checked_in = queue_request(
-        clinic,
-        clinic.owner,
-        method="POST",
-        path=f"/v1/appointments/{same_day['id']}/check-in",
-        purpose="QUEUE_CHECK_IN",
-        body={
-            "physical_presence_confirmed": True,
-            "expected_appointment_revision": same_day_saved["revision"],
-            "expected_queue_day_revision": queue["revision"],
-        },
-        key=str(uuid4()),
-    )
-    assert status == 200, checked_in
-    waiting_detail = detail_of(same_day["id"])
+        assert (
+            connection.scalar(
+                text("""
+                UPDATE public.appointments
+                SET status='Waiting', revision=1
+                WHERE organization_id=:tenant AND id=:id
+                  AND status='Booked' AND revision=0
+                RETURNING id
+            """),
+                {"tenant": clinic.tenant, "id": waiting_confirmed["id"]},
+            )
+            is not None
+        )
+        connection.execute(
+            text("""
+                INSERT INTO public.appointment_history (
+                    id, organization_id, appointment_id, appointment_revision,
+                    action, old_status, new_status, old_service_date, new_service_date,
+                    old_number, new_number, actor_staff_id, actor_role,
+                    reason, price_snapshot_appointment_id)
+                SELECT :history, a.organization_id, a.id, 1,
+                       'STATUS', 'Booked', 'Waiting', a.service_date, a.service_date,
+                       a.current_number, a.current_number, :actor, 'DOCTOR_OWNER',
+                       'Synthetic lifecycle', a.id
+                FROM public.appointments a
+                WHERE a.organization_id=:tenant AND a.id=:id
+            """),
+            {
+                "history": uuid4(),
+                "tenant": clinic.tenant,
+                "id": waiting_confirmed["id"],
+                "actor": doctor_id,
+            },
+        )
+        _seed_waiting_entry(
+            connection,
+            clinic.tenant,
+            doctor_id,
+            waiting_confirmed["saved"],
+            doctor_id,
+        )
+    waiting_detail = detail_of(waiting_confirmed["id"])
     assert waiting_detail["status"] == "Waiting"
     waiting_deadline = source["day"] + timedelta(days=9)
     waiting_receipt, waiting_after = extend_from_detail(
-        source, same_day["id"], waiting_deadline
+        source, waiting_confirmed["id"], waiting_deadline
     )
     waiting_control = waiting_after["followup_control"]
     assert waiting_after["status"] == "Waiting"
-    assert waiting_control["approved_deadline"] == same_day_frozen[2].isoformat()
+    assert waiting_control["approved_deadline"] == waiting_frozen[2].isoformat()
     assert waiting_control["extension_evidence"] == {
-        "approved_deadline": same_day_frozen[2].isoformat(),
+        "approved_deadline": waiting_frozen[2].isoformat(),
         "effective_deadline": waiting_deadline.isoformat(),
         "latest_extension": {
             "event_id": waiting_receipt["event_id"],
@@ -2338,43 +2345,63 @@ def test_confirmed_extension_appends_authorization_without_clinical_or_price_cha
             "extended_deadline": waiting_deadline.isoformat(),
         },
     }
-    assert frozen_of(same_day_claim) == same_day_frozen
+    assert frozen_of(waiting_confirmed["claim"]) == waiting_frozen
 
-    _admit(clinic, clinic.owner, admit_body(clinic, checked_in["data"]))
-    exam_detail = detail_of(same_day["id"])
+    # In Examination on a separate claim: extend while Booked, admit, then
+    # verify the pre-admission extension afterward and extend again.
+    source3 = _source(clinic)
+    exam_confirmed = _confirmed(clinic, source3)
+    exam_frozen = frozen_of(exam_confirmed["claim"])
+    booked_deadline = source3["day"] + timedelta(days=9)
+    booked_receipt, _ = extend_from_detail(
+        source3, exam_confirmed["id"], booked_deadline
+    )
+    with transaction(clinic.migration, clinic.tenant) as connection:
+        _admit_saved(
+            connection,
+            clinic.tenant,
+            doctor_id,
+            exam_confirmed["saved"],
+            complete=False,
+        )
+    exam_detail = detail_of(exam_confirmed["id"])
     assert exam_detail["status"] == "In Examination"
     exam_control = exam_detail["followup_control"]
     assert exam_control["approved_deadline"] is None
     assert exam_control["current_extension"] is None
     assert (
         exam_control["extension_evidence"]["latest_extension"]["event_id"]
-        == waiting_receipt["event_id"]
+        == booked_receipt["event_id"]
     )
     assert (
         exam_control["extension_evidence"]["effective_deadline"]
-        == waiting_deadline.isoformat()
+        == booked_deadline.isoformat()
     )
-    exam_deadline = waiting_deadline + timedelta(days=2)
-    exam_receipt, exam_after = extend_from_detail(source, same_day["id"], exam_deadline)
+    exam_deadline = booked_deadline + timedelta(days=2)
+    exam_receipt, exam_after = extend_from_detail(
+        source3, exam_confirmed["id"], exam_deadline
+    )
     assert (
         exam_after["followup_control"]["extension_evidence"]["latest_extension"][
             "event_id"
         ]
         == exam_receipt["event_id"]
     )
-    assert frozen_of(same_day_claim) == same_day_frozen
+    assert frozen_of(exam_confirmed["claim"]) == exam_frozen
     with transaction(clinic.migration, clinic.tenant) as connection:
         assert connection.execute(
             text(
                 "SELECT clinical_revision, followup_decision FROM public.visits WHERE id=:visit"
             ),
-            {"visit": source["visit"]},
+            {"visit": source3["visit"]},
         ).one() == (0, None)
 
-    terminal_claim(clinic, same_day_saved, status="Completed", pre_admitted=True)
-    terminal_detail = detail_of(same_day["id"])
+    terminal_claim(
+        clinic, exam_confirmed["saved"], status="Completed", pre_admitted=True
+    )
+    terminal_detail = detail_of(exam_confirmed["id"])
     assert terminal_detail["status"] == "Completed"
-    assert_terminal_shape(terminal_detail, exam_receipt, same_day_frozen)
+    assert_terminal_shape(terminal_detail, exam_receipt, exam_frozen)
 
     source2 = _source(clinic)
     confirmed2 = _confirmed(clinic, source2)
