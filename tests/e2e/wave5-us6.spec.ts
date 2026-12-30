@@ -1134,7 +1134,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
         expected_followup_revision: control.followup_revision,
         expected_authorization_revision: control.authorization_revision,
         expected_appointment_revision: detail.revision,
-      });
+      }, 201);
       const fresh = await route.fetch();
       await route.fulfill({ response: fresh });
     });
