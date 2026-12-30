@@ -1069,14 +1069,19 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       expect(terminalPosts).toEqual([]);
       releaseGate();
       await expect(owner.getByRole("heading", { name: "Unsaved clinical changes", exact: true })).toHaveCount(0);
+      // The continuation focuses only the requested confirmation.
+      if (intent === "complete") await expect(attestationBox).toBeFocused();
+      else await expect(cancelReason).toBeFocused();
       await submitFormContaining(owner, intent === "complete" ? "Cancel visit exceptionally" : "Complete visit");
       await owner.waitForTimeout(500);
       expect(terminalPosts).toEqual([]);
+      // The switch attempt abandons the authorization and moves focus to
+      // the other confirmation without dispatching; fresh input is required.
       if (intent === "complete") {
-        await expect(attestationBox).toBeFocused();
+        await expect(cancelReason).toBeFocused();
         await attestationBox.check();
       } else {
-        await expect(cancelReason).toBeFocused();
+        await expect(attestationBox).toBeFocused();
         await cancelReason.fill("Synthetic gate cancellation");
       }
       await owner.getByRole("button", { name: terminalButton, exact: true }).click();
