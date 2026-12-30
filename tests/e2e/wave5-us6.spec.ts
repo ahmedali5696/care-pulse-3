@@ -1625,8 +1625,10 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       // its preflight target read is held. The freshly fetched cancelled
       // target fails selection, so zero POSTs dispatch and the refreshed
       // surface reports the claim could not be verified.
+      console.log("US6_PHASE zulu-start");
       const zulu = await patient(owner, "Zulu");
       const zuluVisit = await admitEmergency(owner, zulu);
+      console.log("US6_PHASE zulu-admitted");
       const zuluDetail0 = await request<Appointment>(owner, "/api/appointments/" + zuluVisit.appointment.id);
       const zuluCurrent0 = await request<Visit>(owner, "/api/visits/" + zuluVisit.visitId);
       await request(owner, "/api/visits/" + zuluVisit.visitId + "/complete", "POST", {
@@ -1634,13 +1636,16 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
         expected_appointment_revision: zuluDetail0.data.revision,
         expected_visit_revision: zuluCurrent0.data.revision,
       });
+      console.log("US6_PHASE zulu-completed");
       await owner.goto("/visits/" + zuluVisit.visitId);
       const zuluDecision = section(owner, "Follow-up source decision");
       await expect(zuluDecision).toBeVisible();
       await zuluDecision.getByLabel("Decision", { exact: true }).selectOption("DEFAULT");
       await zuluDecision.getByRole("button", { name: "Save source decision", exact: true }).click();
       await expect(zuluDecision.locator("dd").filter({ hasText: /^Clinic default$/ })).toBeVisible();
+      console.log("US6_PHASE zulu-default");
       const zuluConfirmed = await followupBook(reception, zuluVisit.appointment.id, dayAfter(today, 1));
+      console.log("US6_PHASE zulu-booked");
       const zuluBefore = (await request<Appointment>(reception, "/api/appointments/" + zuluConfirmed.id)).data;
       const zuluClaimId = zuluBefore.followup_control?.claim_id;
       const zuluEffective = zuluBefore.followup_control?.extension_evidence?.effective_deadline;
@@ -1650,6 +1655,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       await reception.getByRole("link", { name: "Open source visit for confirmed Follow-up", exact: true }).click();
       const zuluExtension = section(reception, "Confirmed Follow-up extension");
       await expect(zuluExtension).toBeVisible();
+      console.log("US6_PHASE zulu-form");
       let releaseZulu: () => void = () => undefined;
       const zuluHold = new Promise<void>(resolve => { releaseZulu = resolve; });
       let zuluHeld = false;
@@ -1667,6 +1673,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       const beforeZulu = preflightPosts;
       await zuluExtension.getByRole("button", { name: "Extend Follow-up deadline", exact: true }).click();
       await expect.poll(() => zuluHeld).toBe(true);
+      console.log("US6_PHASE zulu-held");
       const zuluTargetNow = (await request<Appointment>(owner, "/api/appointments/" + zuluConfirmed.id)).data;
       const zuluControlNow = zuluTargetNow.followup_control!;
       await request(owner, "/api/appointments/" + zuluConfirmed.id + "/cancel", "POST", {
@@ -1676,7 +1683,9 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
         expected_source_revision: zuluControlNow.source_decision_revision,
         expected_authorization_revision: zuluControlNow.authorization_revision,
       });
+      console.log("US6_PHASE zulu-cancelled");
       releaseZulu();
+      console.log("US6_PHASE zulu-released");
       await expect(reception.getByText(
         "The selected confirmed claim could not be verified. Reopen it through Patient History; no change was made.",
         { exact: true })).toBeVisible();
@@ -1836,7 +1845,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
     expect((await request<Visit>(owner, "/api/visits/" + golfVisit.visitId)).data.status).toBe("In Examination");
   } finally {
     await retainedDoctorContext?.close().catch(() => undefined);
-    await ownerContext.close();
-    await receptionContext.close();
+    await ownerContext.close().catch(() => undefined);
+    await receptionContext.close().catch(() => undefined);
   }
 });
