@@ -1594,6 +1594,97 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       expect(finalReadback.followup_control?.current_extension?.extended_deadline)
         .toBe(dayAfter(extendedDeadline, 6));
     }
+    {
+      // TODO-063 authority replacement: the reception jar is swapped to the
+      // owner's session while the preflight target read is held. The
+      // released read cannot freeze or dispatch a POST under the lost
+      // authority; the shell redirects and no extension lands.
+      const gate = await holdTargetGet();
+      await preflightExtension.getByLabel("New deadline date (Cairo)", { exact: true })
+        .fill(dayAfter(extendedDeadline, 7));
+      await preflightExtension.getByLabel("Reason for extension", { exact: true })
+        .fill("Synthetic authority-replaced extension");
+      const beforeYankee = preflightPosts;
+      await preflightExtension.getByRole("button", { name: "Extend Follow-up deadline", exact: true }).click();
+      await expect.poll(() => gate.held()).toBe(true);
+      const yankeeReceptionCookies = await receptionContext.cookies();
+      await receptionContext.addCookies(await ownerContext.cookies());
+      gate.release();
+      await reception.waitForURL(origin + "/auth/login");
+      expect(preflightPosts).toBe(beforeYankee);
+      await receptionContext.addCookies(yankeeReceptionCookies);
+      await reception.unroute("**/api/appointments/" + confirmed.id);
+      const yankeeReadback = (await request<Appointment>(owner, "/api/appointments/" + confirmed.id)).data;
+      expect(yankeeReadback.followup_control?.current_extension?.extended_deadline)
+        .toBe(dayAfter(extendedDeadline, 6));
+    }
+    {
+      // TODO-063 claim replacement: a second genuine confirmed claim is
+      // released by cancelling its target appointment (owner API) while
+      // its preflight target read is held. The freshly fetched cancelled
+      // target fails selection, so zero POSTs dispatch and the refreshed
+      // surface reports the claim could not be verified.
+      const zulu = await patient(owner, "Zulu");
+      const zuluVisit = await admitEmergency(owner, zulu);
+      const zuluDetail0 = await request<Appointment>(owner, "/api/appointments/" + zuluVisit.appointment.id);
+      const zuluCurrent0 = await request<Visit>(owner, "/api/visits/" + zuluVisit.visitId);
+      await request(owner, "/api/visits/" + zuluVisit.visitId + "/complete", "POST", {
+        examination_occurred: true,
+        expected_appointment_revision: zuluDetail0.data.revision,
+        expected_visit_revision: zuluCurrent0.data.revision,
+      });
+      await owner.goto("/visits/" + zuluVisit.visitId);
+      const zuluDecision = section(owner, "Follow-up source decision");
+      await expect(zuluDecision).toBeVisible();
+      await zuluDecision.getByLabel("Decision", { exact: true }).selectOption("DEFAULT");
+      await zuluDecision.getByRole("button", { name: "Save source decision", exact: true }).click();
+      await expect(zuluDecision.locator("dd").filter({ hasText: /^Clinic default$/ })).toBeVisible();
+      const zuluConfirmed = await followupBook(reception, zuluVisit.appointment.id, dayAfter(today, 1));
+      const zuluBefore = (await request<Appointment>(reception, "/api/appointments/" + zuluConfirmed.id)).data;
+      const zuluClaimId = zuluBefore.followup_control?.claim_id;
+      const zuluEffective = zuluBefore.followup_control?.extension_evidence?.effective_deadline;
+      expect(zuluClaimId, "second confirmed claim captured").toBeTruthy();
+      expect(zuluEffective, "second claim effective deadline captured").toBeTruthy();
+      await openHistoryAppointment(reception, zulu, zuluConfirmed.id);
+      await reception.getByRole("link", { name: "Open source visit for confirmed Follow-up", exact: true }).click();
+      const zuluExtension = section(reception, "Confirmed Follow-up extension");
+      await expect(zuluExtension).toBeVisible();
+      let releaseZulu: () => void = () => undefined;
+      const zuluHold = new Promise<void>(resolve => { releaseZulu = resolve; });
+      let zuluHeld = false;
+      await reception.route("**/api/appointments/" + zuluConfirmed.id, async route => {
+        if (route.request().method() !== "GET" || zuluHeld) { await route.continue(); return; }
+        zuluHeld = true;
+        await zuluHold;
+        const fresh = await route.fetch();
+        await route.fulfill({ response: fresh }).catch(() => undefined);
+      });
+      await zuluExtension.getByLabel("New deadline date (Cairo)", { exact: true })
+        .fill(dayAfter(zuluEffective!, 1));
+      await zuluExtension.getByLabel("Reason for extension", { exact: true })
+        .fill("Synthetic claim-replaced extension");
+      const beforeZulu = preflightPosts;
+      await zuluExtension.getByRole("button", { name: "Extend Follow-up deadline", exact: true }).click();
+      await expect.poll(() => zuluHeld).toBe(true);
+      const zuluTargetNow = (await request<Appointment>(owner, "/api/appointments/" + zuluConfirmed.id)).data;
+      const zuluControlNow = zuluTargetNow.followup_control!;
+      await request(owner, "/api/appointments/" + zuluConfirmed.id + "/cancel", "POST", {
+        reason: "Synthetic U-06 claim replacement",
+        expected_appointment_revision: zuluTargetNow.revision,
+        expected_claim_revision: zuluControlNow.claim_revision,
+        expected_source_revision: zuluControlNow.source_decision_revision,
+        expected_authorization_revision: zuluControlNow.authorization_revision,
+      });
+      releaseZulu();
+      await expect(reception.getByText(
+        "The selected confirmed claim could not be verified. Reopen it through Patient History; no change was made.",
+        { exact: true })).toBeVisible();
+      expect(preflightPosts).toBe(beforeZulu);
+      await reception.unroute("**/api/appointments/" + zuluConfirmed.id);
+      const zuluAfter = (await request<Appointment>(owner, "/api/appointments/" + zuluConfirmed.id)).data;
+      expect(zuluAfter.status).toBe("Cancelled");
+      expect(zuluAfter.followup_control?.current_extension ?? null).toBeNull();
+    }
 
     console.log("US6_PHASE revocation-during-recovery");
     // TODO-084: delegation revocation lands while a committed decision
