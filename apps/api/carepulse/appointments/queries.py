@@ -487,16 +487,7 @@ def confirmed_followup_control(
                         ext.extension_id,
                         ext.extension_deadline,
                         t.id AS target_appointment_id,
-                        tail.id AS tail_event_id,
-                        tail.kind AS tail_kind,
-                        tail.new_deadline AS tail_new_deadline,
-                        tail.prior_deadline AS tail_prior_deadline,
-                        tail.authorization_revision AS tail_authorization_revision,
-                        tail.claim_revision AS tail_claim_revision,
-                        tail.appointment_id AS tail_appointment_id,
-                        tail.source_visit_id AS tail_source_visit_id,
-                        tail.appointment_revision AS tail_appointment_revision,
-                        tail.reason AS tail_reason
+                        tail.*
                 FROM public.followup_claims c
                 JOIN public.visits v
                   ON v.organization_id=c.organization_id AND v.id=c.source_visit_id
