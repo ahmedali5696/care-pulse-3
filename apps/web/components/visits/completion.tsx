@@ -179,6 +179,12 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
     }
     // One composed revalidation verified the facts: authorize only the
     // requested intent, with fresh input and a separate explicit submit.
+    // Sync the seen revision first so the revision-change effect does not
+    // immediately clear this just-authorized intent (e.g. after a save
+    // continuation advanced the visit revision).
+    seenRevision.current = `${fresh.visit_revision}:${fresh.appointment_revision}:` +
+      `${fresh.claim_revision ?? "-"}:${fresh.source_decision_revision ?? "-"}:` +
+      `${fresh.followup_revision ?? "-"}:${fresh.authorization_revision ?? "-"}`;
     setPendingIntent(active.intent);
     requestAnimationFrame(() => {
       if (sequence !== continuationSequence.current) return;
