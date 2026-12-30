@@ -1686,8 +1686,10 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       console.log("US6_PHASE zulu-cancelled");
       releaseZulu();
       console.log("US6_PHASE zulu-released");
+      // The cancelled target fails selection with dedicated evidence null,
+      // so the refreshed panel shows the unavailable-evidence copy.
       await expect(reception.getByText(
-        "The selected confirmed claim could not be verified. Reopen it through Patient History; no change was made.",
+        "Extension evidence is unavailable for the selected claim. No change was made.",
         { exact: true })).toBeVisible();
       expect(preflightPosts).toBe(beforeZulu);
       await reception.unroute("**/api/appointments/" + zuluConfirmed.id);
