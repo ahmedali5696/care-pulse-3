@@ -1710,7 +1710,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       await expect(reception.getByText(
         "Extension evidence is unavailable for the selected claim. No change was made.",
         { exact: true })).toBeVisible();
-      await expect(reception.getByRole("heading", { name: "Clinical documentation", exact: true })).toBeVisible();
+      await expect(reception.getByRole("heading", { name: "Operational visit view", exact: true })).toBeVisible();
       expect(preflightPosts).toBe(beforeZulu);
       await reception.unroute("**/api/appointments/" + zuluConfirmed.id);
       const zuluAfter = (await request<Appointment>(owner, "/api/appointments/" + zuluConfirmed.id)).data;
