@@ -897,8 +897,10 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       expect(limaRead.diagnosis).toBe("Synthetic Lima A diagnosis");
       expect(limaRead.findings).toBe("Synthetic Lima B finding");
       // A second overlap resolved with "Use current value", then an
-      // intentional clear of the other Doctor's disjoint field. B refreshes
-      // first so its save carries the current revision (A saved meanwhile).
+      // intentional clear of the other Doctor's disjoint field. A authors a
+      // fresh diagnosis edit, and B refreshes first so its save carries the
+      // current revision (A saved meanwhile).
+      await owner.getByLabel("Diagnosis", { exact: true }).fill("Synthetic Lima A diagnosis 2");
       await limaB.getByRole("button", { name: "Refresh visit", exact: true }).click();
       await expect(limaB.getByLabel("Diagnosis", { exact: true })).toHaveValue("Synthetic Lima A diagnosis");
       await limaB.getByLabel("Diagnosis", { exact: true }).fill("Synthetic Lima B diagnosis 2");
