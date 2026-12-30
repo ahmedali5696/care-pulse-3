@@ -1786,6 +1786,9 @@ with Path(sys.argv[1]).open(encoding='utf-8', errors='replace') as log:
         marker = re.fullmatch(r'US4_PHASE ([a-z-]+)', line)
         if marker and marker[1] in phases:
             phase = marker[1]
+        marker = re.fullmatch(r'US6_PHASE ([a-z0-9-]+)', line)
+        if marker:
+            phase = marker[1]
         marker = re.fullmatch(r'US4_AWAIT (begin|end|reject) ([a-z-]+)(?: ms=[0-9]+)?', line)
         if marker and marker[2] in awaits:
             state, stage = marker[1], marker[2]
@@ -1804,7 +1807,7 @@ if story == 'us4':
     with Path(sys.argv[1]).open(encoding='utf-8', errors='replace') as log:
         print(us4_capture_failure_marker(log) or 'US4 capture failure detail unavailable')
 elif story == 'us6':
-    print(f'US6 failure: category={category} location={location}')
+    print(f'US6 failure: phase={phase} category={category} location={location}')
 else:
     print(f'US2 failure: category={category} location={location}')
 PY
