@@ -432,10 +432,20 @@ def test_receptionist_extension_flag_tracks_doctor_deadline_and_effective_claim(
         "approved_deadline",
         "current_extension",
         "can_extend",
+        "extension_evidence",
     }
     assert latest_control["current_extension"] == {
         "event_id": written["data"]["event_id"],
         "extended_deadline": deadline.isoformat(),
+    }
+    assert latest_control["extension_evidence"] == {
+        "approved_deadline": frozen_deadline.isoformat(),
+        "effective_deadline": deadline.isoformat(),
+        "latest_extension": {
+            "event_id": written["data"]["event_id"],
+            "authorization_revision": latest_control["authorization_revision"],
+            "extended_deadline": deadline.isoformat(),
+        },
     }
     assert read(clinic.owner)["can_extend"] is True
 
