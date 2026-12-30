@@ -1520,7 +1520,7 @@ PY
     pnpm --filter @carepulse/web "test:$suite" --reporter=line,junit \
     > "$private/$story-playwright.log" 2>&1 || playwright_status=$?
   sed 's/\x1b\[[0-9;]*m//g' "$private/$story-playwright.log" | \
-    grep -aE '^US[0-9]+_(PHASE|AWAIT|BFCACHE)\b' || true
+    grep -aE '^US[0-9]+_(PHASE|AWAIT|BFCACHE)\b|^BFCACHE_NATIVE_[A-Z_]+' || true
   if [ "$playwright_status" -ne 0 ]; then
     printf 'FAIL U-%s Playwright (exit %s)\n' "$unit" "$playwright_status"
     browser_story="$story"; browser_label="${story^^}"
