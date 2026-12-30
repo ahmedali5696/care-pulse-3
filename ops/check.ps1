@@ -1510,14 +1510,6 @@ PY
     else
       browser_status=$?
     fi
-    sed 's/\x1b\[[0-9;]*m//g' "$private/$story-playwright.log" | \
-      grep -aE 'US[0-9]+_(PHASE|AWAIT|BFCACHE)\b|BFCACHE_NATIVE_[A-Z_]+' || true
-    if [ -f "$private/$story-bfcache-outcome.log" ]; then
-      echo "BFCACHE_NATIVE_FILE_LINES $(wc -l < "$private/$story-bfcache-outcome.log")"
-      grep -aE '^BFCACHE_NATIVE_[A-Z_]+( [a-z0-9-]+)?$' "$private/$story-bfcache-outcome.log" || true
-    else
-      echo "BFCACHE_NATIVE_FILE_ABSENT"
-    fi
     return 0
   fi
   # C6: capture raw Playwright output privately; publish only allowlisted
@@ -1852,6 +1844,12 @@ if [ "$foundation_browser" = true ]; then
   run_wave5_browser
   restore_browser_setup_output
   echo "PASS $browser_label synthetic setup and provisioning completed"
+  if [ -f "$private/$browser_story-bfcache-outcome.log" ]; then
+    echo "BFCACHE_NATIVE_FILE_LINES $(wc -l < "$private/$browser_story-bfcache-outcome.log")"
+    grep -aE '^BFCACHE_NATIVE_[A-Z_]+( [a-z0-9-]+)?$' "$private/$browser_story-bfcache-outcome.log" || true
+  else
+    echo "BFCACHE_NATIVE_FILE_ABSENT"
+  fi
   scan_failed=0
   if ! scan_runtime_logs; then scan_failed=1; fi
   if ! scan_browser_diagnostic_files; then scan_failed=1; fi
