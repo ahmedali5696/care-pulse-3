@@ -16,6 +16,8 @@ from sqlalchemy import create_engine, text
 from test_patients import PATIENT, browser_request
 from test_patients import invited_patients as invited_patients  # noqa: PLC0414
 from test_pricing import _patch as pricing_patch
+from test_schedule import _config
+from test_schedule import _patch as schedule_patch
 from test_sessions import (
     _WEB,
     EXPECTED_SESSION,
@@ -214,8 +216,81 @@ def _seed_legacy_receipt(tenant, actor, visit, key, body):
     return {"data": projection, "revision": 0}
 
 
+def _ensure_followup_pricing(owner):
+    status, pricing = browser_request(owner, "/api/settings/pricing")
+    assert status == 200, pricing
+    current = pricing["data"]
+    if (
+        current["standard_new_exam_egp"] == "100.00"
+        and current["preferential_followup_egp"] == "40.00"
+    ):
+        return
+    status, updated = browser_request(
+        owner,
+        "/api/settings/pricing",
+        method="PATCH",
+        body={
+            **pricing_patch(
+                standard_new_exam_egp="100.00",
+                preferential_followup_egp="40.00",
+            ),
+            "expected_price_revision": current["price_revision"],
+        },
+        key=str(uuid4()),
+    )
+    assert status == 200, updated
+
+
+def _open_slots(owner, actor, day):
+    status, slots = browser_request(actor, f"/api/slots?service_date={day}")
+    assert status == 200, slots
+    if slots["data"]["open_eligible"]:
+        return slots["data"]
+    # The seeded OPEN calendar has no working weekdays, so every date is
+    # ineligible until an owner publishes one (BFF _configure pattern).
+    config = _config(
+        mode="OPEN",
+        working_weekdays=list(range(1, 8)),
+        weekly_work_periods=[
+            {"weekday": weekday, "starts_at": "00:00", "ends_at": "23:59"}
+            for weekday in range(1, 8)
+        ],
+    )
+    status, preview = browser_request(
+        owner,
+        "/api/settings/schedule/preview",
+        method="POST",
+        body=schedule_patch(
+            config, revision=slots["data"]["schedule_revision"]
+        ).model_dump(mode="json"),
+        key=str(uuid4()),
+    )
+    assert status == 200, preview
+    plan = preview["data"]
+    status, published = browser_request(
+        owner,
+        "/api/settings/schedule/activate",
+        method="POST",
+        body={
+            "preview_id": plan["preview_id"],
+            "expected_schedule_revision": plan["revisions"]["schedule"],
+            "expected_capacity_revision": plan["revisions"]["capacity"],
+            "reason": "Synthetic Follow-up calendar",
+        },
+        key=str(uuid4()),
+    )
+    assert status == 200, published
+    status, slots = browser_request(actor, f"/api/slots?service_date={day}")
+    assert status == 200, slots
+    assert slots["data"]["booking_mode"] == "OPEN" and slots["data"]["open_eligible"], (
+        slots
+    )
+    return slots["data"]
+
+
 def _confirmed_followup_target(sessions, actor):
     """Complete a new examination and book its confirmed Follow-up claim."""
+    _ensure_followup_pricing(sessions.owner)
     admitted = _admitted_visit(sessions, patch_pricing=False)
     visit = admitted["visit_id"]
     status, detail = browser_request(actor, f"/api/visits/{visit}")
@@ -245,9 +320,10 @@ def _confirmed_followup_target(sessions, actor):
     )
     assert status == 200, qualified
     qualification = qualified["data"]["followup_qualification"]
+    assert qualification["preferential_available"] is True, qualified
     quote = qualification["price_quote"]
-    status, slots = browser_request(actor, f"/api/slots?service_date={day}")
-    assert status == 200, slots
+    assert quote is not None, qualified
+    slots = _open_slots(sessions.owner, actor, day)
     status, target = browser_request(
         actor,
         "/api/appointments",
@@ -264,7 +340,7 @@ def _confirmed_followup_target(sessions, actor):
             "expected_base_egp": quote["base_egp"],
             "expected_net_egp": quote["net_egp"],
             "expected_price_revision": quote["price_revision"],
-            "expected_schedule_revision": slots["data"]["schedule_revision"],
+            "expected_schedule_revision": slots["schedule_revision"],
             "expected_followup_revision": quote["followup_revision"],
             "source_visit_id": qualification["source_visit_id"],
             "expected_source_decision_revision": qualification[
@@ -281,7 +357,8 @@ def _confirmed_followup_target(sessions, actor):
     assert status == 200, target_detail
     control = target_detail["data"]["followup_control"]
     assert control is not None and control["approved_deadline"] is not None
-    return visit, target["data"]["id"], control
+    assert control["can_extend"] is True and control["extension_evidence"] is not None
+    return visit, target["data"]["id"], control, target_detail["revision"]
 
 
 def test_browser_visit_patch_families_sign_original_bytes_and_preserve_source_replay(
@@ -564,7 +641,9 @@ def test_visit_writes_reject_replaced_session_before_dispatch_and_at_replay(
     assert cancelled["data"]["status"] == "Cancelled"
 
     # Confirmed-claim extension pair under the original session marker.
-    source_visit, target_id, control = _confirmed_followup_target(sessions, current)
+    source_visit, target_id, control, target_revision = _confirmed_followup_target(
+        sessions, current
+    )
     status, latest_visit = browser_request(current, f"/api/visits/{source_visit}")
     assert status == 200, latest_visit
     extension_path = f"/api/visits/{source_visit}/extend-followup"
@@ -582,7 +661,7 @@ def test_visit_writes_reject_replaced_session_before_dispatch_and_at_replay(
             "expected_source_decision_revision": control["source_decision_revision"],
             "expected_followup_revision": control["followup_revision"],
             "expected_authorization_revision": control["authorization_revision"],
-            "expected_appointment_revision": control["target_revision"],
+            "expected_appointment_revision": target_revision,
         },
         201,
     )
