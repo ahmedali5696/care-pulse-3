@@ -1259,11 +1259,13 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
         await route.continue().catch(() => undefined);
       });
       await owner.getByRole("button", { name: "Save and continue", exact: true }).click();
+      // The first held GET is the save's verify readback; abandoning here
+      // must fence the continuation even though the save then confirms.
       await expect.poll(() => uniformHeld).toBe(true);
-      await expect(owner.getByText("Clinical documentation saved and verified.", { exact: true })).toBeVisible();
       await owner.getByRole("button", { name: "Return to editing", exact: true }).click();
       await expect(owner.getByRole("heading", { name: "Unsaved clinical changes", exact: true })).toHaveCount(0);
       releaseUniform();
+      await expect(owner.getByText("Clinical documentation saved and verified.", { exact: true })).toBeVisible();
       await owner.waitForTimeout(500);
       await expect(owner.getByLabel("I confirm the examination actually occurred.", { exact: true })).not.toBeFocused();
       await expect(owner.getByLabel("Reason for exceptional cancellation", { exact: true })).not.toBeFocused();

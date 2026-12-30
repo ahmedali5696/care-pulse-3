@@ -2278,7 +2278,8 @@ def test_confirmed_extension_appends_authorization_without_clinical_or_price_cha
     # genuine history/queue-entry construction _admit_saved uses, then
     # extended through the signed API. (A same-day Follow-up booking is
     # correctly denied by counted uniqueness against the Completed source.)
-    waiting_confirmed = _confirmed(clinic, source)
+    source_w = _source(clinic)
+    waiting_confirmed = _confirmed(clinic, source_w)
     waiting_frozen = frozen_of(waiting_confirmed["claim"])
     doctor_id = UUID(clinic.owner.staff_id)
     with transaction(clinic.migration, clinic.tenant) as connection:
@@ -2329,9 +2330,9 @@ def test_confirmed_extension_appends_authorization_without_clinical_or_price_cha
         )
     waiting_detail = detail_of(waiting_confirmed["id"])
     assert waiting_detail["status"] == "Waiting"
-    waiting_deadline = source["day"] + timedelta(days=9)
+    waiting_deadline = source_w["day"] + timedelta(days=9)
     waiting_receipt, waiting_after = extend_from_detail(
-        source, waiting_confirmed["id"], waiting_deadline
+        source_w, waiting_confirmed["id"], waiting_deadline
     )
     waiting_control = waiting_after["followup_control"]
     assert waiting_after["status"] == "Waiting"
