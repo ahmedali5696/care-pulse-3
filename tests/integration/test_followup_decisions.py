@@ -2272,7 +2272,12 @@ def test_confirmed_extension_appends_authorization_without_clinical_or_price_cha
             and entry["new_service_date"] == detail["service_date"]
             for entry in detail["history"]
         ), detail["history"]
-        assert frozen_of(detail["followup_control"]["claim_id"]) == frozen
+        # Frozen terms are indices 2..7 (approved deadline through service
+        # date); claim/appointment status and revisions legitimately move.
+        assert (
+            tuple(frozen_of(detail["followup_control"]["claim_id"]))[2:8]
+            == tuple(frozen)[2:8]
+        )
 
     # Waiting: a next-day confirmed claim moved to Waiting with the same
     # genuine history/queue-entry construction _admit_saved uses, then
@@ -2280,7 +2285,6 @@ def test_confirmed_extension_appends_authorization_without_clinical_or_price_cha
     # correctly denied by counted uniqueness against the Completed source.)
     source_w = _source(clinic)
     waiting_confirmed = _confirmed(clinic, source_w)
-    waiting_frozen = frozen_of(waiting_confirmed["claim"])
     doctor_id = UUID(clinic.owner.staff_id)
     with transaction(clinic.migration, clinic.tenant) as connection:
         connection.execute(
@@ -2328,6 +2332,7 @@ def test_confirmed_extension_appends_authorization_without_clinical_or_price_cha
             waiting_confirmed["saved"],
             doctor_id,
         )
+    waiting_frozen = frozen_of(waiting_confirmed["claim"])
     waiting_detail = detail_of(waiting_confirmed["id"])
     assert waiting_detail["status"] == "Waiting"
     waiting_deadline = source_w["day"] + timedelta(days=9)
@@ -2388,7 +2393,7 @@ def test_confirmed_extension_appends_authorization_without_clinical_or_price_cha
         ]
         == exam_receipt["event_id"]
     )
-    assert frozen_of(exam_confirmed["claim"]) == exam_frozen
+    assert tuple(frozen_of(exam_confirmed["claim"]))[2:8] == tuple(exam_frozen)[2:8]
     with transaction(clinic.migration, clinic.tenant) as connection:
         assert connection.execute(
             text(
