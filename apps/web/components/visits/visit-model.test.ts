@@ -330,6 +330,24 @@ test("extension settlement distinguishes current, historical and unresolved read
         ...terminalHistory[0], new_service_date: "2026-12-28",
       }] }),
   }), "unresolved");
+  // No-show history corroborates a terminal release exactly like Completed
+  // and Cancelled; a contradicted history row stays unresolved.
+  assert.equal(extensionSettlement({
+    ...input,
+    target: contextWith(null,
+      { claim_revision: 3, approved_deadline: null, current_extension: null },
+      { status: "No-show", revision: 6, history: [{
+        ...terminalHistory[0], new_status: "No-show", action: "MARK_NO_SHOW",
+      }] }),
+  }), "historical");
+  assert.equal(extensionSettlement({
+    ...input,
+    target: contextWith(null,
+      { claim_revision: 3, approved_deadline: null, current_extension: null },
+      { status: "No-show", revision: 6, history: [{
+        ...terminalHistory[0], new_status: "Cancelled", action: "CANCEL_VISIT",
+      }] }),
+  }), "unresolved");
   assert.equal(extensionSettlement({
     ...input, target: contextWith(null, {}, { status: "In Examination", revision: 6 }),
   }), "unresolved");

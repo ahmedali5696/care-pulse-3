@@ -1742,6 +1742,82 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       expected_security_revision: tangoStaff2.security_revision,
       operational_manager: false,
     });
+    {
+      // TODO-084: delegation revocation lands between the recovery
+      // reconciliation GET and its replay. The held reconciliation never
+      // returns authorized data; replay is never dispatched; the old session
+      // ends sanitized and a fresh login sees the single committed decision
+      // without adopting the old command.
+      const yonder = await patient(owner, "Yonder");
+      const yonderVisit = await admitEmergency(owner, yonder);
+      const yonderDetail0 = await request<Appointment>(owner, "/api/appointments/" + yonderVisit.appointment.id);
+      const yonderCurrent0 = await request<Visit>(owner, "/api/visits/" + yonderVisit.visitId);
+      await request(owner, "/api/visits/" + yonderVisit.visitId + "/complete", "POST", {
+        examination_occurred: true,
+        expected_appointment_revision: yonderDetail0.data.revision,
+        expected_visit_revision: yonderCurrent0.data.revision,
+      });
+      await reception.goto("/visits/" + yonderVisit.visitId);
+      const yonderDecision = section(reception, "Follow-up source decision");
+      await expect(yonderDecision).toBeVisible();
+      await yonderDecision.getByLabel("Decision", { exact: true }).selectOption("OPTED_OUT");
+      await yonderDecision.getByLabel("Reason", { exact: true }).fill("Synthetic Yonder decision");
+      let yonderPatches = 0;
+      reception.on("request", outgoing => {
+        if (outgoing.method() === "PATCH" && outgoing.url().includes("/api/visits/" + yonderVisit.visitId)) yonderPatches += 1;
+      });
+      let yonderSuppressed = false;
+      let releaseYonder: () => void = () => undefined;
+      const yonderHold = new Promise<void>(resolve => { releaseYonder = resolve; });
+      let yonderHeld = false;
+      await reception.route("**/api/visits/" + yonderVisit.visitId, async route => {
+        const method = route.request().method();
+        if (method === "PATCH" && !yonderSuppressed) {
+          yonderSuppressed = true;
+          const upstream = await route.fetch();
+          expect(upstream.status()).toBe(200);
+          await route.abort("failed");
+        } else if (method === "GET" && yonderSuppressed && !yonderHeld) {
+          yonderHeld = true;
+          await yonderHold;
+          await route.continue().catch(() => undefined);
+        } else await route.continue();
+      });
+      await yonderDecision.getByRole("button", { name: "Save source decision", exact: true }).click();
+      await expect(yonderDecision.getByText("The outcome is not yet confirmed. Check the original request before making another change.", { exact: true })).toBeVisible();
+      const yonderCommitted = (await request<Appointment>(owner, "/api/appointments/" + yonderVisit.appointment.id)).data;
+      expect(yonderCommitted.decision_control?.kind).toBe("OPTED_OUT");
+      await yonderDecision.getByRole("button", { name: "Check original request", exact: true }).click();
+      await expect.poll(() => yonderHeld).toBe(true);
+      const yonderStaff = (await request<{ revision: number; security_revision: number }>(owner, tangoStaffRoute)).data;
+      await request(owner, tangoStaffRoute + "/permissions", "PATCH", {
+        reason,
+        expected_revision: yonderStaff.revision,
+        expected_security_revision: yonderStaff.security_revision,
+        operational_manager: true,
+      });
+      releaseYonder();
+      await reception.waitForURL(origin + "/auth/login");
+      expect(yonderPatches).toBe(1);
+      const yonderAfter = (await request<Appointment>(owner, "/api/appointments/" + yonderVisit.appointment.id)).data;
+      expect(yonderAfter.decision_control?.kind).toBe("OPTED_OUT");
+      expect(yonderAfter.decision_control?.source_decision_revision)
+        .toBe(yonderCommitted.decision_control?.source_decision_revision);
+      await reception.unroute("**/api/visits/" + yonderVisit.visitId);
+      if (privateFixture(["clear-source"]) !== "SOURCE_RESET") throw new Error("Synthetic U-06 source reset unavailable");
+      await login(reception, receptionEmail, password);
+      await reception.goto("/visits/" + yonderVisit.visitId);
+      const yonderFresh = section(reception, "Follow-up source decision");
+      await expect(yonderFresh.locator("dd").filter({ hasText: /^Opted out$/ })).toBeVisible();
+      await expect(yonderFresh.getByRole("button", { name: "Check original request", exact: true })).toHaveCount(0);
+      const yonderStaff2 = (await request<{ revision: number; security_revision: number }>(owner, tangoStaffRoute)).data;
+      await request(owner, tangoStaffRoute + "/permissions", "PATCH", {
+        reason,
+        expected_revision: yonderStaff2.revision,
+        expected_security_revision: yonderStaff2.security_revision,
+        operational_manager: false,
+      });
+    }
 
     console.log("US6_PHASE older-active-reopen-arabic");
     const golf = await patient(owner, "Golf");
