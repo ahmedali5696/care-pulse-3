@@ -1686,11 +1686,11 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       console.log("US6_PHASE zulu-cancelled");
       releaseZulu();
       console.log("US6_PHASE zulu-released");
-      // The cancelled target fails selection with dedicated evidence null,
-      // so the refreshed panel shows the unavailable-evidence copy.
-      await expect(reception.getByText(
-        "Extension evidence is unavailable for the selected claim. No change was made.",
-        { exact: true })).toBeVisible();
+      // The cancelled target fails selection definitively
+      // (DeniedTargetError): the conflict notice publishes, the refresh
+      // re-reads the confirmed context, matchesConfirmed still fails, and
+      // the page clears protected state to the generic unavailable surface.
+      await expect(reception.getByText("This visit is unavailable.", { exact: true })).toBeVisible();
       expect(preflightPosts).toBe(beforeZulu);
       await reception.unroute("**/api/appointments/" + zuluConfirmed.id);
       const zuluAfter = (await request<Appointment>(owner, "/api/appointments/" + zuluConfirmed.id)).data;
