@@ -688,29 +688,34 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
     try {
       await login(b, ownerEmail, password);
       const markerB = (await request<Session>(b, "/api/session")).data.session_marker;
-      const cookieB = (await bContext.cookies()).map(entry => `${entry.name}=${entry.value}`).join("; ");
+      const cookiesB = await bContext.cookies();
+      const cookieB = cookiesB.map(entry => `${entry.name}=${entry.value}`).join("; ");
       expect(markerB).not.toBe(markerA);
       expect(cookieB).not.toBe(cookieA);
+      // Actual browser replacement: swap this context's cookies for B's after
+      // capturing A's marker; the page still dispatches with marker A. The
+      // Kilo replay below instead injects B's cookie at the wire via
+      // route.fetch, because guarded recovery reads before it replays; the
+      // two witnesses are distinct and neither substitutes for the other.
+      await ownerContext.addCookies(cookiesB);
       let observedMarker = "";
-      let replacementStatus = 0;
-      await owner.route("**/api/visits/" + indiaVisit.visitId, async route => {
-        if (route.request().method() === "PATCH") {
-          observedMarker = route.request().headers()["x-carepulse-expected-session"] ?? "";
-          const upstream = await route.fetch({
-            headers: { ...route.request().headers(), cookie: cookieB },
-          });
-          replacementStatus = upstream.status();
-          await route.fulfill({ response: upstream });
-        } else await route.continue();
+      let observedCookies = "";
+      owner.on("request", outgoing => {
+        if (outgoing.method() === "PATCH" && outgoing.url().includes("/api/visits/" + indiaVisit.visitId)) {
+          observedMarker = outgoing.headers()["x-carepulse-expected-session"] ?? "";
+          observedCookies = outgoing.headers()["cookie"] ?? "";
+        }
       });
       await owner.getByLabel("Diagnosis", { exact: true }).fill("Synthetic replacement denied");
       await owner.getByRole("button", { name: "Save clinical documentation", exact: true }).click();
       await owner.waitForURL(origin + "/auth/login");
-      expect(replacementStatus).toBe(401);
       expect(observedMarker).toBe(markerA);
-      expect((await ownerContext.cookies()).map(entry => `${entry.name}=${entry.value}`).join("; ")).toBe(cookieA);
+      const sentCookies = Object.fromEntries(observedCookies.split("; ").map(pair => {
+        const separator = pair.indexOf("=");
+        return [pair.slice(0, separator), pair.slice(separator + 1)];
+      }));
+      for (const entry of cookiesB) expect(sentCookies[entry.name]).toBe(entry.value);
       expect((await request<Visit>(b, "/api/visits/" + indiaVisit.visitId)).data.diagnosis ?? null).toBeNull();
-      await owner.unroute("**/api/visits/" + indiaVisit.visitId);
       await login(owner, ownerEmail, password);
       const indiaDetail = await request<Appointment>(owner, "/api/appointments/" + indiaVisit.appointment.id);
       const indiaCurrent = await request<Visit>(owner, "/api/visits/" + indiaVisit.visitId);
