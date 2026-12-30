@@ -1822,7 +1822,9 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       await expect(ext.getByText("The outcome is not yet confirmed. Check the original request before making another change.", { exact: true })).toBeVisible();
       const committed = (await request<Appointment>(owner, "/api/appointments/" + confirmedAppt.id)).data;
       expect(committed.followup_control?.current_extension?.extended_deadline).toBe(chosen);
-      await reception.goto("/reception");
+      // Client-side Back (not goto, which would full-reload and lose the
+      // in-memory command) detaches the pending recovery into the shell.
+      await reception.goBack();
       await expect(reception.getByText(
         "The previous request may have completed. Check its outcome before making another change.",
         { exact: true })).toBeVisible();
