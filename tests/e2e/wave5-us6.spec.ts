@@ -1634,7 +1634,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       await request(owner, "/api/visits/" + zuluVisit.visitId + "/complete", "POST", {
         examination_occurred: true,
         expected_appointment_revision: zuluDetail0.data.revision,
-        expected_visit_revision: zuluCurrent0.data.revision,
+        expected_visit_revision: zuluCurrent0.revision,
       });
       console.log("US6_PHASE zulu-completed");
       await owner.goto("/visits/" + zuluVisit.visitId);
@@ -1765,7 +1765,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       await request(owner, "/api/visits/" + yonderVisit.visitId + "/complete", "POST", {
         examination_occurred: true,
         expected_appointment_revision: yonderDetail0.data.revision,
-        expected_visit_revision: yonderCurrent0.data.revision,
+        expected_visit_revision: yonderCurrent0.revision,
       });
       await reception.goto("/visits/" + yonderVisit.visitId);
       const yonderDecision = section(reception, "Follow-up source decision");
