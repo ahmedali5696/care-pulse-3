@@ -1414,6 +1414,57 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       expect((await request<Visit>(owner, "/api/visits/" + whiskeyVisit.visitId)).data.status).toBe("Completed");
       await owner.unroute("**/api/visits/" + whiskeyVisit.visitId);
     }
+    {
+      // TODO-054: authority loss lands while the terminal continuation GET
+      // is held. The released response cannot revive the gate, dispatch a
+      // terminal request, or restore the draft under the lost session.
+      const xray = await patient(owner, "Xray");
+      const xrayVisit = await admitEmergency(owner, xray);
+      await owner.goto("/visits/" + xrayVisit.visitId);
+      await expect(owner.getByRole("heading", { name: "Clinical documentation", exact: true })).toBeVisible();
+      await owner.getByLabel("Diagnosis", { exact: true }).fill("Synthetic Xray draft");
+      const xrayPosts: string[] = [];
+      owner.on("request", outgoing => {
+        if (outgoing.method() === "POST" && outgoing.url().includes(xrayVisit.visitId) &&
+            (outgoing.url().endsWith("/complete") || outgoing.url().endsWith("/cancel-exceptional"))) {
+          xrayPosts.push(outgoing.url());
+        }
+      });
+      await owner.getByLabel("I confirm the examination actually occurred.", { exact: true }).check();
+      await owner.getByRole("button", { name: "Complete visit", exact: true }).click();
+      await expect(owner.getByRole("heading", { name: "Unsaved clinical changes", exact: true })).toBeVisible();
+      let releaseXray: () => void = () => undefined;
+      const xrayHold = new Promise<void>(resolve => { releaseXray = resolve; });
+      let xrayHeld = false;
+      await owner.route("**/api/visits/" + xrayVisit.visitId, async route => {
+        if (route.request().method() !== "GET" || xrayHeld) { await route.continue(); return; }
+        xrayHeld = true;
+        const upstream = await route.fetch();
+        await xrayHold;
+        await route.fulfill({ response: upstream }).catch(() => undefined);
+      });
+      await owner.getByRole("button", { name: "Discard and continue", exact: true }).click();
+      await expect.poll(() => xrayHeld).toBe(true);
+      const xrayOwnerCookies = await ownerContext.cookies();
+      await ownerContext.addCookies(await receptionContext.cookies());
+      releaseXray();
+      await owner.waitForURL(origin + "/auth/login");
+      expect(xrayPosts).toEqual([]);
+      await ownerContext.addCookies(xrayOwnerCookies);
+      await owner.unroute("**/api/visits/" + xrayVisit.visitId);
+      await owner.goto("/visits/" + xrayVisit.visitId);
+      await expect(owner.getByRole("heading", { name: "Clinical documentation", exact: true })).toBeVisible();
+      await expect(owner.getByLabel("Diagnosis", { exact: true })).toHaveValue("");
+      expect((await request<Visit>(owner, "/api/visits/" + xrayVisit.visitId)).data.diagnosis ?? null).toBeNull();
+      expect((await request<Visit>(owner, "/api/visits/" + xrayVisit.visitId)).data.status).toBe("In Examination");
+      const xrayDetail = await request<Appointment>(owner, "/api/appointments/" + xrayVisit.appointment.id);
+      const xrayCurrent = await request<Visit>(owner, "/api/visits/" + xrayVisit.visitId);
+      await request(owner, "/api/visits/" + xrayVisit.visitId + "/complete", "POST", {
+        examination_occurred: true,
+        expected_appointment_revision: xrayDetail.revision,
+        expected_visit_revision: xrayCurrent.revision,
+      });
+    }
 
     console.log("US6_PHASE extension-preflight");
     // C5: between render and first dispatch a second extension moves every
