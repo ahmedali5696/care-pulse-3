@@ -1513,7 +1513,10 @@ PY
     sed 's/\x1b\[[0-9;]*m//g' "$private/$story-playwright.log" | \
       grep -aE 'US[0-9]+_(PHASE|AWAIT|BFCACHE)\b|BFCACHE_NATIVE_[A-Z_]+' || true
     if [ -f "$private/$story-bfcache-outcome.log" ]; then
+      echo "BFCACHE_NATIVE_FILE_LINES $(wc -l < "$private/$story-bfcache-outcome.log")"
       grep -aE '^BFCACHE_NATIVE_[A-Z_]+( [a-z0-9-]+)?$' "$private/$story-bfcache-outcome.log" || true
+    else
+      echo "BFCACHE_NATIVE_FILE_ABSENT"
     fi
     return 0
   fi
