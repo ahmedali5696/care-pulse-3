@@ -438,6 +438,66 @@ def test_receptionist_extension_flag_tracks_doctor_deadline_and_effective_claim(
         "event_id": written["data"]["event_id"],
         "extended_deadline": deadline.isoformat(),
     }
+    with transaction(clinic.migration, clinic.tenant) as connection:
+        tail = (
+            connection.execute(
+                text("""
+                SELECT e.kind, e.new_deadline, e.prior_deadline, e.reason,
+                       e.claim_revision AS event_claim_revision,
+                       e.appointment_revision,
+                       e.appointment_id, e.source_visit_id, e.authorization_revision,
+                       c.state, c.revision AS claim_revision,
+                       t.revision AS target_revision
+                FROM public.followup_authorization_events e
+                JOIN public.followup_claims c
+                  ON c.organization_id=e.organization_id AND c.id=e.claim_id
+                JOIN public.appointments t
+                  ON t.organization_id=c.organization_id AND t.id=c.appointment_id
+                WHERE e.organization_id=:tenant AND e.claim_id=:claim
+                ORDER BY e.authorization_revision DESC LIMIT 1
+            """),
+                {"tenant": clinic.tenant, "claim": confirmed["claim"]},
+            )
+            .mappings()
+            .one()
+        )
+    assert tail["kind"] == "EXTENSION" and tail["state"] == "ACTIVE", dict(tail)
+    assert tail["new_deadline"].isoformat() == deadline.isoformat(), dict(tail)
+    assert tail["prior_deadline"] <= tail["new_deadline"], dict(tail)
+    assert tail["event_claim_revision"] == tail["claim_revision"], dict(tail)
+    assert tail["appointment_revision"] <= tail["target_revision"], dict(tail)
+    assert (
+        tail["appointment_id"] == confirmed["id"]
+        and tail["source_visit_id"] == source["visit"]
+    ), dict(tail)
+    assert isinstance(tail["reason"], str) and tail["reason"].strip(), dict(tail)
+    with transaction(clinic.migration, clinic.tenant) as connection:
+        floors = (
+            connection.execute(
+                text("""
+                SELECT (SELECT max(new_deadline) FROM public.followup_authorization_events
+                        WHERE organization_id=:tenant AND claim_id=:claim
+                          AND kind IN ('NEW_DATE','EXTENSION')) AS event_floor,
+                       (SELECT max(extended_deadline) FROM public.followup_extensions
+                        WHERE organization_id=:tenant AND claim_id=:claim) AS legacy_floor
+            """),
+                {"tenant": clinic.tenant, "claim": confirmed["claim"]},
+            )
+            .mappings()
+            .one()
+        )
+    assert (
+        max(
+            value
+            for value in (
+                frozen_deadline,
+                floors["event_floor"],
+                floors["legacy_floor"],
+            )
+            if value is not None
+        )
+        == deadline
+    ), dict(floors)
     assert latest_control["extension_evidence"] == {
         "approved_deadline": frozen_deadline.isoformat(),
         "effective_deadline": deadline.isoformat(),
