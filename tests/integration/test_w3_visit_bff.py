@@ -105,16 +105,17 @@ def _effects(tenant):
         }
 
 
-def _admitted_visit(sessions):
+def _admitted_visit(sessions, *, patch_pricing=True):
     owner, staff = sessions.owner, sessions.receptionist
-    status, pricing = browser_request(
-        owner,
-        "/api/settings/pricing",
-        method="PATCH",
-        body=pricing_patch(standard_new_exam_egp="100.00"),
-        key=str(uuid4()),
-    )
-    assert status == 200, pricing
+    if patch_pricing:
+        status, pricing = browser_request(
+            owner,
+            "/api/settings/pricing",
+            method="PATCH",
+            body=pricing_patch(standard_new_exam_egp="100.00"),
+            key=str(uuid4()),
+        )
+        assert status == 200, pricing
     status, patient = browser_request(
         staff, method="POST", body=PATIENT, key=str(uuid4())
     )
@@ -209,7 +210,7 @@ def _seed_legacy_receipt(tenant, actor, visit, key, body):
 
 def _confirmed_followup_target(sessions, actor):
     """Complete a new examination and book its confirmed Follow-up claim."""
-    admitted = _admitted_visit(sessions)
+    admitted = _admitted_visit(sessions, patch_pricing=False)
     visit = admitted["visit_id"]
     status, detail = browser_request(actor, f"/api/visits/{visit}")
     assert status == 200, detail
@@ -537,7 +538,7 @@ def test_visit_writes_reject_replaced_session_before_dispatch_and_at_replay(
     assert decided["data"]["actor_role"] == "DOCTOR_OWNER"
 
     # Doctor exceptional cancellation pair under the original session marker.
-    second = _admitted_visit(sessions)
+    second = _admitted_visit(sessions, patch_pricing=False)
     second_visit = UUID(second["visit_id"])
     second_path = f"/api/visits/{second_visit}"
     status, second_initial = browser_request(current, second_path)
