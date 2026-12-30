@@ -19,7 +19,6 @@ import { ApiError, type ApiEnvelope } from "../../../../lib/api";
 import { formatCairoDate, formatCairoInstant } from "../../../../lib/format";
 
 type Loaded = {
-  generation: number;
   visit: VisitDetail;
   source: AppointmentContext | null;
   confirmed: AppointmentContext | null;
@@ -160,7 +159,7 @@ export default function VisitPage() {
       }
       signal.throwIfAborted();
       if (!fenced()) return null;
-      const next: Loaded = { generation: sequence, visit, source, confirmed, handoff };
+      const next: Loaded = { visit, source, confirmed, handoff };
       loadedRef.current = next;
       setLoaded(next);
       setRefreshFailed(stale);
@@ -217,7 +216,7 @@ export default function VisitPage() {
     </div>;
   }
 
-  const { visit, source, confirmed, handoff, generation } = loaded;
+  const { visit, source, confirmed, handoff } = loaded;
   const priorDay = isPriorDayOpen(visit, handoff?.authoritativeCairoDate ?? null);
   return <div className={styles.page}>
     <header className={styles.identityHeader}>
@@ -260,18 +259,18 @@ export default function VisitPage() {
     </header>
     <div id="visit-actions" tabIndex={-1}>
       {doctor
-        ? <ClinicalForm key={generation} visit={visit} stale={refreshFailed} onSaved={refresh}
+        ? <ClinicalForm key={visit.visit_id} visit={visit} stale={refreshFailed} onSaved={refresh}
             registerHandle={handle => { clinicalHandle.current = handle; }} />
-        : <OperationalView key={generation} visit={visit} />}
+        : <OperationalView key={visit.visit_id} visit={visit} />}
     </div>
-    <CompletionPanel key={generation} visit={visit} doctor={doctor} stale={refreshFailed}
+    <CompletionPanel visit={visit} doctor={doctor} stale={refreshFailed}
       clinicalHandle={() => clinicalHandle.current}
       refreshVisit={load} onSettled={refresh} />
     <div id="visit-followup" tabIndex={-1}>
-      <FollowupDecisions key={generation} visit={visit} control={source?.decision_control ?? null}
+      <FollowupDecisions visit={visit} control={source?.decision_control ?? null}
         stale={refreshFailed} onSettled={refresh} />
     </div>
-    <ClaimExtension key={generation} visit={visit} confirmed={confirmed}
+    <ClaimExtension visit={visit} confirmed={confirmed}
       claimId={handoff?.confirmedClaimId}
       frozenApprovedDeadline={handoff?.confirmedApprovedDeadline}
       stale={refreshFailed} onSettled={refresh} />

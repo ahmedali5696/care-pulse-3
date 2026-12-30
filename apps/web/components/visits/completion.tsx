@@ -168,7 +168,7 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
   function saveAndContinue() {
     const active = continuation.current;
     const handle = clinicalHandle();
-    if (!active || !handle || gateBusy) return;
+    if (!active || !handle || gateBusy || recovery.isLocked() || command.pending || stale) return;
     const sequence = continuationSequence.current;
     setGateBusy(true);
     handle.save((saved, unknown) => {
@@ -184,7 +184,7 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
 
   function discardAndContinue() {
     const active = continuation.current;
-    if (!active || gateBusy || recovery.isLocked() || stale) return;
+    if (!active || gateBusy || recovery.isLocked() || command.pending || stale) return;
     clinicalHandle()?.discard();
     setGateBusy(true);
     void continueAfterGate(active, continuationSequence.current);
@@ -221,9 +221,11 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
       <h2 id={`${formId}-gate`} ref={gateHeading} tabIndex={-1}>{t("unsavedTitle")}</h2>
       <p className={styles.muted}>{t("unsavedIntro")}</p>
       <div className={styles.actions}>
-        <button type="button" className="button-primary" disabled={gateBusy || recovery.locked || stale}
+        <button type="button" className="button-primary"
+          disabled={gateBusy || recovery.locked || command.pending || stale}
           onClick={saveAndContinue}>{t("saveAndContinue")}</button>
-        <button type="button" className="button-secondary" disabled={gateBusy || recovery.locked || stale}
+        <button type="button" className="button-secondary"
+          disabled={gateBusy || recovery.locked || command.pending || stale}
           onClick={discardAndContinue}>{t("discardAndContinue")}</button>
         <button type="button" className="button-secondary"
           onClick={returnToEditing}>{t("returnToEditing")}</button>
