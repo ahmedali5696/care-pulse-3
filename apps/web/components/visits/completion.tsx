@@ -14,6 +14,10 @@ import { useVisitCommand } from "./visit-command";
 import styles from "./visits.module.css";
 
 type TerminalIntent = "complete" | "cancel";
+type Confirmation = {
+  intent: TerminalIntent | null; revisionKey: string; attested: boolean; reason: string;
+};
+type Continuation = { intent: TerminalIntent; revisionKey: string };
 
 /**
  * Separate completion and exceptional-cancellation forms. For the Doctor, an
@@ -43,43 +47,65 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
   const reasonRef = useRef<HTMLInputElement>(null);
   const gateHeading = useRef<HTMLHeadingElement>(null);
   const formId = useId();
+  const revisionKey = `${visit.visit_revision}:${visit.appointment_revision}:` +
+    `${visit.claim_revision ?? "-"}:${visit.source_decision_revision ?? "-"}:` +
+    `${visit.followup_revision ?? "-"}:${visit.authorization_revision ?? "-"}`;
+  // One synchronous gate shared by UI affordances and the last dispatch check.
+  const continuation = useRef<Continuation | null>(null);
+  const continuationSequence = useRef(0);
+  const confirmation = useRef<Confirmation | null>(null);
+  const seenRevision = useRef(revisionKey);
   // Stale (unrevalidated) facts block every terminal action.
   const locked = recovery.locked || command.pending || stale;
+  const actionsLocked = locked || gateBusy || gate !== null;
+
+  function invalidateConfirmation() {
+    confirmation.current = null;
+    setAttested(false);
+    setReason("");
+  }
 
   useEffect(() => { if (gate) gateHeading.current?.focus(); }, [gate]);
-  const gateRef = useRef<TerminalIntent | null>(null);
-  useEffect(() => { gateRef.current = gate; }, [gate]);
-  const revisionKey = `${visit.visit_revision}:${visit.appointment_revision}`;
-  const seenRevision = useRef(revisionKey);
   useEffect(() => {
     // Fresh facts require fresh terminal confirmation.
     if (seenRevision.current !== revisionKey) {
       seenRevision.current = revisionKey;
-      setAttested(false);
-      setReason("");
+      invalidateConfirmation();
     }
   }, [revisionKey]);
 
+  function updateConfirmation(patch: Partial<Pick<Confirmation, "attested" | "reason">>) {
+    confirmation.current = {
+      ...(confirmation.current ?? { intent: null, revisionKey, attested: false, reason: "" }),
+      ...patch,
+    };
+  }
+
   function dispatch(intent: TerminalIntent) {
     const completing = intent === "complete";
+    const current = confirmation.current;
+    if (actionsLocked || continuation.current !== null || recovery.isLocked() ||
+        command.pending || visit.status !== "In Examination" || clinicalHandle()?.dirty ||
+        !current || current.revisionKey !== revisionKey ||
+        (completing ? !current.attested : !validReason(current.reason))) return;
+    confirmation.current = { ...current, intent };
     setNotice(null);
     setFieldError(null);
     command.send("POST",
       `/api/visits/${visit.visit_id}/${completing ? "complete" : "cancel-exceptional"}`,
       completing
         ? { ...terminalRevisions(visit), examination_occurred: true }
-        : { ...terminalRevisions(visit), reason: reason.trim() },
+        : { ...terminalRevisions(visit), reason: current.reason.trim() },
       {
         validate: data => readTerminalReceipt(data, visit, completing),
-        verifyCurrent: (current, receipt) =>
-          current.status === receipt.status &&
-          current.appointment_revision >= receipt.appointment_revision &&
-          (!completing || current.completion_attestation !== null),
+        verifyCurrent: (currentVisit, receipt) =>
+          currentVisit.status === receipt.status &&
+          currentVisit.appointment_revision >= receipt.appointment_revision &&
+          (!completing || currentVisit.completion_attestation !== null),
         onConfirmed: () => {
           setNotice({ role: "status",
             key: completing ? "completedOutcome" : "cancelledOutcome" });
-          setAttested(false);
-          setReason("");
+          invalidateConfirmation();
           onSettled();
         },
         onConflict: () => { setNotice({ role: "alert", key: "conflict" }); onSettled(); },
@@ -92,15 +118,24 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
       });
   }
 
+  function enterGate(intent: TerminalIntent) {
+    continuationSequence.current++;
+    continuation.current = { intent, revisionKey };
+    invalidateConfirmation();
+    setFieldError(null);
+    setGate(intent);
+  }
+
   function attempt(intent: TerminalIntent) {
-    if (locked) return;
-    if (doctor && clinicalHandle()?.dirty) { setGate(intent); return; }
-    if (intent === "complete" && !attested) {
+    if (actionsLocked || continuation.current !== null || recovery.isLocked()) return;
+    if (doctor && clinicalHandle()?.dirty) { enterGate(intent); return; }
+    const current = confirmation.current;
+    if (intent === "complete" && !current?.attested) {
       setFieldError("attestationRequired");
       attestationRef.current?.focus();
       return;
     }
-    if (intent === "cancel" && !validReason(reason)) {
+    if (intent === "cancel" && !validReason(current?.reason ?? "")) {
       setFieldError("cancelReasonRequired");
       reasonRef.current?.focus();
       return;
@@ -108,48 +143,60 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
     dispatch(intent);
   }
 
-  async function continueAfterGate() {
-    // Fresh target, state and authority checks before the confirmation opens.
+  async function continueAfterGate(active: Continuation, sequence: number) {
     const fresh = await refreshVisit();
+    if (sequence !== continuationSequence.current || continuation.current !== active) return;
     setGateBusy(false);
+    continuation.current = null;
+    setGate(null);
+    invalidateConfirmation();
     if (!fresh || fresh.status !== "In Examination" ||
         fresh.visit_id !== visit.visit_id ||
         fresh.appointment_id !== visit.appointment_id ||
-        fresh.patient_id !== visit.patient_id) {
-      setGate(null);
+        fresh.patient_id !== visit.patient_id ||
+        fresh.doctor_staff_id !== visit.doctor_staff_id ||
+        fresh.service_date !== visit.service_date) {
       setNotice({ role: "alert", key: "conflict" });
       return;
     }
-    setGate(null);
-    setAttested(false);
-    setReason("");
-    setFieldError(null);
     requestAnimationFrame(() => {
-      if (gate === "complete") attestationRef.current?.focus();
+      if (active.intent === "complete") attestationRef.current?.focus();
       else reasonRef.current?.focus();
     });
   }
 
   function saveAndContinue() {
+    const active = continuation.current;
     const handle = clinicalHandle();
-    if (!handle || gateBusy) return;
+    if (!active || !handle || gateBusy) return;
+    const sequence = continuationSequence.current;
     setGateBusy(true);
     handle.save((saved, unknown) => {
-      if (!saved) {
+      if (sequence !== continuationSequence.current || continuation.current !== active) return;
+      if (!saved || unknown) {
         setGateBusy(false);
         setNotice({ role: "alert", key: "saveFailedStay" });
         return;
       }
-      if (gateRef.current === null) return;
-      void continueAfterGate();
+      void continueAfterGate(active, sequence);
     });
   }
 
   function discardAndContinue() {
-    if (gateBusy || recovery.isLocked() || stale) return;
+    const active = continuation.current;
+    if (!active || gateBusy || recovery.isLocked() || stale) return;
     clinicalHandle()?.discard();
     setGateBusy(true);
-    void continueAfterGate();
+    void continueAfterGate(active, continuationSequence.current);
+  }
+
+  function returnToEditing() {
+    continuationSequence.current++;
+    continuation.current = null;
+    setGate(null);
+    setGateBusy(false);
+    invalidateConfirmation();
+    clinicalHandle()?.focusEditor();
   }
 
   if (visit.status !== "In Examination") {
@@ -174,14 +221,12 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
       <h2 id={`${formId}-gate`} ref={gateHeading} tabIndex={-1}>{t("unsavedTitle")}</h2>
       <p className={styles.muted}>{t("unsavedIntro")}</p>
       <div className={styles.actions}>
-        <button type="button" className="button-primary" disabled={gateBusy || recovery.locked || stale}
+        <button type="button" className="button-primary" disabled={actionsLocked || stale}
           onClick={saveAndContinue}>{t("saveAndContinue")}</button>
-        <button type="button" className="button-secondary" disabled={gateBusy || recovery.locked || stale}
+        <button type="button" className="button-secondary" disabled={actionsLocked || stale}
           onClick={discardAndContinue}>{t("discardAndContinue")}</button>
         <button type="button" className="button-secondary"
-          onClick={() => { setGate(null); setGateBusy(false); clinicalHandle()?.focusEditor(); }}>
-          {t("returnToEditing")}
-        </button>
+          onClick={returnToEditing}>{t("returnToEditing")}</button>
       </div>
     </section>}
     <section className={styles.panel} aria-labelledby={`${formId}-complete`}>
@@ -197,17 +242,21 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
         onSubmit={event => { event.preventDefault(); attempt("complete"); }}>
         <div className={styles.checkboxField}>
           <input id={`${formId}-attestation`} ref={attestationRef} type="checkbox"
-            checked={attested} disabled={locked}
+            checked={attested} disabled={actionsLocked}
             aria-invalid={fieldError === "attestationRequired" || undefined}
             aria-describedby={fieldError === "attestationRequired" ? `${formId}-attestation-error` : undefined}
-            onChange={event => { setAttested(event.target.checked); setFieldError(null); }} />
+            onChange={event => {
+              setAttested(event.target.checked);
+              updateConfirmation({ attested: event.target.checked });
+              setFieldError(null);
+            }} />
           <label htmlFor={`${formId}-attestation`}>{t("attestation")}</label>
         </div>
         {fieldError === "attestationRequired" &&
           <p id={`${formId}-attestation-error`} role="alert" className={styles.fieldError}>
             {t("attestationRequired")}</p>}
         <div className={styles.actions}>
-          <button type="submit" className="button-primary" disabled={locked}>
+          <button type="submit" className="button-primary" disabled={actionsLocked}>
             {t(command.pending ? "completing" : "completeAction")}
           </button>
         </div>
@@ -226,16 +275,20 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
         <div className={styles.field}>
           <label htmlFor={`${formId}-reason`}>{t("cancelReason")}</label>
           <input id={`${formId}-reason`} ref={reasonRef} dir="auto" type="text"
-            value={reason} disabled={locked}
+            value={reason} disabled={actionsLocked}
             aria-invalid={fieldError === "cancelReasonRequired" || undefined}
             aria-describedby={fieldError === "cancelReasonRequired" ? `${formId}-reason-error` : undefined}
-            onChange={event => { setReason(event.target.value); setFieldError(null); }} />
+            onChange={event => {
+              setReason(event.target.value);
+              updateConfirmation({ reason: event.target.value });
+              setFieldError(null);
+            }} />
         </div>
         {fieldError === "cancelReasonRequired" &&
           <p id={`${formId}-reason-error`} role="alert" className={styles.fieldError}>
             {t("cancelReasonRequired")}</p>}
         <div className={styles.actions}>
-          <button type="submit" className="button-secondary" disabled={locked}>
+          <button type="submit" className="button-secondary" disabled={actionsLocked}>
             {t(command.pending ? "cancelling" : "cancelAction")}
           </button>
         </div>

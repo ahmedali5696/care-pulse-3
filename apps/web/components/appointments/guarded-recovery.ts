@@ -6,6 +6,7 @@ export type GuardedEvidence =
   | { kind: "booking"; receipt: BookingReceipt }
   | { kind: "appointment"; detail: AppointmentDetail }
   | { kind: "visit"; visitId: string; status: string; serviceDate: string }
+  | { kind: "extension-historical"; visitId: string; status: string; serviceDate: string }
   | {
       kind: "queue"; date: string; lane: "MAIN" | "EMERGENCY";
       queueDayRevision: number; visitId?: string;

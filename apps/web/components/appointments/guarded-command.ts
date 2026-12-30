@@ -3,11 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, isUnknownOutcome, type ApiEnvelope, type Command } from "../../lib/api";
 import { useProtectedSession } from "../clinic-shell";
-import { createGuardedRecovery, type GuardedReadback } from "./guarded-recovery";
+import { createGuardedRecovery, type GuardedEvidence, type GuardedReadback } from "./guarded-recovery";
 
 export type GuardedCommand = Command & { method: "POST" | "PATCH" };
 export type GuardedOptions<T> = GuardedReadback<T> & {
-  onConfirmed: (receipt: T) => void;
+  onConfirmed: (receipt: T, evidence: GuardedEvidence) => void;
   onConflict?: () => void;
   onDefinitiveError: (error: unknown) => void;
 };
@@ -58,9 +58,9 @@ export function useGuardedCommand<T>() {
         confirmed = options.validate(data);
         detached.remember(confirmed);
       }
-      await options.verify(confirmed, requestSignal, request);
+      const evidence = await options.verify(confirmed, requestSignal, request);
       requestSignal.throwIfAborted();
-      options.onConfirmed(confirmed);
+      options.onConfirmed(confirmed, evidence);
       retainLock = false;
       setUnknown(null);
     } catch (error) {

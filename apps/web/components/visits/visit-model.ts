@@ -6,6 +6,17 @@ export const CLINICAL_FIELDS = [
 ] as const;
 export type ClinicalField = (typeof CLINICAL_FIELDS)[number];
 export type ClinicalDraft = Record<ClinicalField, string>;
+/** An authored edit: the value the Doctor changed from and the intended value. */
+export type ClinicalEdit = { baseline: string | null; intent: string | null };
+export type ClinicalEdits = Partial<Record<ClinicalField, ClinicalEdit>>;
+
+/** Definitive denial, absence or protected projection violation (never retryable). */
+export class DeniedTargetError extends Error {
+  constructor() {
+    super("UNAVAILABLE");
+    this.name = "DeniedTargetError";
+  }
+}
 
 export type CompletionAttestation = {
   actor_staff_id: string; actor_role: string; completed_at: string; examination_occurred: true;
@@ -26,6 +37,12 @@ export type DecisionControl = {
   actor_role: string | null; can_revise: boolean; completion_local_date: string | null;
   source_decision_revision: number; visit_revision: number; followup_revision: number;
 };
+export type LatestExtension = {
+  event_id: string; authorization_revision: number; extended_deadline: string;
+};
+export type ExtensionEvidence = {
+  approved_deadline: string; effective_deadline: string; latest_extension: LatestExtension | null;
+};
 export type FollowupControl = {
   source_visit_id: string; claim_id: string; claim_revision: number;
   authorization_revision: number; source_decision_revision: number;
@@ -34,6 +51,7 @@ export type FollowupControl = {
   decision_actor_role: string | null; can_extend: boolean;
   approved_deadline: string | null;
   current_extension: { event_id: string; extended_deadline: string } | null;
+  extension_evidence: ExtensionEvidence | null;
 };
 export type AppointmentContext = {
   id: string; patient_id: string; doctor_staff_id: string; service_date: string;
@@ -43,7 +61,7 @@ export type AppointmentContext = {
   followup_control: FollowupControl | null;
 };
 
-const unavailable = () => new ApiError(503, "UNAVAILABLE");
+const denied = () => new DeniedTargetError();
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const revision = (value: unknown): value is number =>
@@ -60,6 +78,8 @@ const instant = (value: unknown): value is string =>
   typeof value === "string" &&
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) &&
   !Number.isNaN(Date.parse(value));
+const keysMatch = (value: Record<string, unknown>, expected: readonly string[]): boolean =>
+  Object.keys(value).sort().join() === [...expected].sort().join();
 
 const OPERATIONAL_FIELDS = [
   "visit_id", "appointment_id", "status", "visit_revision", "appointment_revision",
@@ -67,14 +87,30 @@ const OPERATIONAL_FIELDS = [
   "claim_revision", "source_decision_revision", "followup_revision",
   "authorization_revision", "source_visit_id",
 ] as const;
+const FOLLOWUP_CONTROL_FIELDS = [
+  "source_visit_id", "claim_id", "claim_revision", "authorization_revision",
+  "source_decision_revision", "visit_revision", "followup_revision",
+  "decision_kind", "decision_deadline_date", "decision_actor_role",
+  "can_extend", "approved_deadline", "current_extension",
+] as const;
+const followupControlKeys = (value: Record<string, unknown>): boolean =>
+  keysMatch(value, FOLLOWUP_CONTROL_FIELDS) ||
+  keysMatch(value, [...FOLLOWUP_CONTROL_FIELDS, "extension_evidence"]);
+const EXTENSION_EVIDENCE_FIELDS = [
+  "approved_deadline", "effective_deadline", "latest_extension",
+] as const;
+const LATEST_EXTENSION_FIELDS = [
+  "event_id", "authorization_revision", "extended_deadline",
+] as const;
 
 function readAttestation(value: unknown): CompletionAttestation | null {
   if (value === null) return null;
-  if (!record(value) || Object.keys(value).sort().join() !==
-      ["actor_role", "actor_staff_id", "completed_at", "examination_occurred"].sort().join() ||
+  if (!record(value) || !keysMatch(value, [
+    "actor_role", "actor_staff_id", "completed_at", "examination_occurred",
+  ]) ||
       !uuid(value.actor_staff_id) ||
       (value.actor_role !== "DOCTOR_OWNER" && value.actor_role !== "RECEPTIONIST") ||
-      !instant(value.completed_at) || value.examination_occurred !== true) throw unavailable();
+      !instant(value.completed_at) || value.examination_occurred !== true) throw denied();
   return value as unknown as CompletionAttestation;
 }
 
@@ -83,9 +119,9 @@ function readAttestation(value: unknown): CompletionAttestation | null {
  * clinical key is rejected whole rather than rendered partially.
  */
 export function readVisitDetail(value: unknown, expectedVisitId: string, doctor: boolean): VisitDetail {
-  if (!record(value)) throw unavailable();
+  if (!record(value)) throw denied();
   const expectedKeys = doctor ? [...OPERATIONAL_FIELDS, ...CLINICAL_FIELDS] : [...OPERATIONAL_FIELDS];
-  if (Object.keys(value).sort().join() !== expectedKeys.sort().join()) throw unavailable();
+  if (!keysMatch(value, expectedKeys)) throw denied();
   if (value.visit_id !== expectedVisitId || !uuid(value.appointment_id) ||
       !uuid(value.patient_id) || !uuid(value.doctor_staff_id) ||
       !["In Examination", "Completed", "Cancelled"].includes(value.status as string) ||
@@ -95,15 +131,15 @@ export function readVisitDetail(value: unknown, expectedVisitId: string, doctor:
       !nullableRevision(value.source_decision_revision) ||
       !nullableRevision(value.followup_revision) ||
       !nullableRevision(value.authorization_revision) ||
-      !(value.source_visit_id === null || uuid(value.source_visit_id))) throw unavailable();
+      !(value.source_visit_id === null || uuid(value.source_visit_id))) throw denied();
   const attestation = readAttestation(value.completion_attestation);
-  if ((value.status === "Completed") !== (attestation !== null)) throw unavailable();
+  if ((value.status === "Completed") !== (attestation !== null)) throw denied();
   let clinical: VisitDetail["clinical"] = null;
   if (doctor) {
     clinical = {} as Record<ClinicalField, string | null>;
     for (const field of CLINICAL_FIELDS) {
       const authored = value[field];
-      if (authored !== null && typeof authored !== "string") throw unavailable();
+      if (authored !== null && typeof authored !== "string") throw denied();
       clinical[field] = authored;
     }
   }
@@ -133,10 +169,37 @@ export function draftFromVisit(visit: VisitDetail): ClinicalDraft {
   return draft;
 }
 
+/** Server value for a field, with null representing an unset clinical field. */
+export function authoredClinicalValue(visit: VisitDetail, field: ClinicalField): string | null {
+  return visit.clinical?.[field] ?? null;
+}
+
 /**
- * Only explicitly changed fields are sent. Clearing a previously authored
- * field sends null; an untouched empty field sends nothing, so the two
- * remain distinguishable on the wire and in audit.
+ * Compare each pending edit's baseline and intent against a freshly verified
+ * Visit. Unchanged server values preserve the edit, converged values retire it,
+ * and divergent values surface a conflict that blocks every save.
+ */
+export function reconcileClinicalEdits(
+  visit: VisitDetail, edits: ClinicalEdits, previousConflicts: ClinicalField[],
+): { edits: ClinicalEdits; conflicts: ClinicalField[] } {
+  const resolved: ClinicalEdits = {};
+  const conflicts: ClinicalField[] = [];
+  for (const field of CLINICAL_FIELDS) {
+    const edit = edits[field];
+    if (!edit) continue;
+    const fresh = authoredClinicalValue(visit, field);
+    if (fresh === edit.baseline) resolved[field] = edit;
+    else if (fresh !== edit.intent) {
+      if (previousConflicts.includes(field)) resolved[field] = edit;
+      conflicts.push(field);
+    }
+  }
+  return { edits: resolved, conflicts };
+}
+
+/**
+ * Only explicitly resolved edits are sent. Clearing a previously authored
+ * field sends null; untouched or reverted fields are omitted.
  */
 export function changedClinicalFields(
   visit: VisitDetail, draft: ClinicalDraft,
@@ -148,6 +211,19 @@ export function changedClinicalFields(
     changed[field] = draft[field] === "" ? null : draft[field];
   }
   return changed;
+}
+
+/** Patch from per-field authored edits against the displayed Visit revision. */
+export function clinicalEditPatch(
+  edits: ClinicalEdits, conflicts: ClinicalField[],
+): Partial<Record<ClinicalField, string | null>> {
+  const patch: Partial<Record<ClinicalField, string | null>> = {};
+  for (const field of CLINICAL_FIELDS) {
+    if (conflicts.includes(field)) continue;
+    const edit = edits[field];
+    if (edit && edit.intent !== edit.baseline) patch[field] = edit.intent;
+  }
+  return patch;
 }
 
 export function hasUnsavedClinical(visit: VisitDetail, draft: ClinicalDraft): boolean {
@@ -183,29 +259,29 @@ export type MutationReceipt = {
 export function readTerminalReceipt(
   value: unknown, visit: VisitDetail, completing: boolean,
 ): MutationReceipt {
-  if (!record(value)) throw unavailable();
+  if (!record(value)) throw denied();
   const fields = ["visit_id", "appointment_id", "status", "visit_revision",
     "appointment_revision", "claim_revision",
     ...(completing ? ["completion_attestation"] : [])];
-  if (Object.keys(value).sort().join() !== fields.sort().join() ||
+  if (!keysMatch(value, fields) ||
       value.visit_id !== visit.visit_id || value.appointment_id !== visit.appointment_id ||
       value.status !== (completing ? "Completed" : "Cancelled") ||
       value.visit_revision !== visit.visit_revision ||
       value.appointment_revision !== visit.appointment_revision + 1 ||
       value.claim_revision !==
-        (visit.claim_revision === null ? null : visit.claim_revision + 1)) throw unavailable();
-  if (completing && readAttestation(value.completion_attestation) === null) throw unavailable();
+        (visit.claim_revision === null ? null : visit.claim_revision + 1)) throw denied();
+  if (completing && readAttestation(value.completion_attestation) === null) throw denied();
   return value as unknown as MutationReceipt;
 }
 
 export function readClinicalReceipt(value: unknown, visit: VisitDetail): MutationReceipt {
-  if (!record(value) ||
-      Object.keys(value).sort().join() !==
-        ["appointment_id", "appointment_revision", "status", "visit_id", "visit_revision"].sort().join() ||
+  if (!record(value) || !keysMatch(value, [
+    "appointment_id", "appointment_revision", "status", "visit_id", "visit_revision",
+  ]) ||
       value.visit_id !== visit.visit_id || value.appointment_id !== visit.appointment_id ||
       value.status !== visit.status ||
       value.visit_revision !== visit.visit_revision + 1 ||
-      value.appointment_revision !== visit.appointment_revision) throw unavailable();
+      value.appointment_revision !== visit.appointment_revision) throw denied();
   return { ...(value as unknown as MutationReceipt), claim_revision: visit.claim_revision };
 }
 
@@ -213,7 +289,10 @@ const DECISION_KINDS = ["DEFAULT", "OPTED_OUT", "DEADLINE", "NO_DECISION", "ANCE
 
 export function readDecisionControl(value: unknown): DecisionControl | null {
   if (value === undefined || value === null) return null;
-  if (!record(value) || !uuid(value.source_visit_id) ||
+  if (!record(value) || !keysMatch(value, [
+    "source_visit_id", "kind", "deadline_date", "actor_role", "can_revise",
+    "completion_local_date", "source_decision_revision", "visit_revision", "followup_revision",
+  ]) || !uuid(value.source_visit_id) ||
       !DECISION_KINDS.includes(value.kind as string) ||
       !(value.deadline_date === null || canonicalDate(value.deadline_date)) ||
       !(value.actor_role === null ||
@@ -221,15 +300,47 @@ export function readDecisionControl(value: unknown): DecisionControl | null {
       typeof value.can_revise !== "boolean" ||
       !(value.completion_local_date === null || canonicalDate(value.completion_local_date)) ||
       !revision(value.source_decision_revision) || !revision(value.visit_revision) ||
-      !revision(value.followup_revision)) throw unavailable();
-  if (value.kind === "DEADLINE" && value.deadline_date === null) throw unavailable();
-  if (value.kind !== "DEADLINE" && value.deadline_date !== null) throw unavailable();
+      !revision(value.followup_revision)) throw denied();
+  if (value.kind === "DEADLINE" && value.deadline_date === null) throw denied();
+  if (value.kind !== "DEADLINE" && value.deadline_date !== null) throw denied();
   return value as unknown as DecisionControl;
+}
+
+function readLatestExtension(value: unknown, enclosingRevision: number): LatestExtension | null {
+  if (value === null) return null;
+  if (!record(value) || !keysMatch(value, LATEST_EXTENSION_FIELDS) ||
+      !uuid(value.event_id) || value.authorization_revision !== enclosingRevision ||
+      typeof value.authorization_revision !== "number" ||
+      !Number.isSafeInteger(value.authorization_revision) || value.authorization_revision < 1 ||
+      !canonicalDate(value.extended_deadline)) return null;
+  return value as unknown as LatestExtension;
+}
+
+/**
+ * C2-only evidence: malformed, missing or null evidence leaves T013
+ * unavailable without denying the underlying identity or authorization.
+ */
+export function readExtensionEvidence(
+  value: unknown, enclosingRevision: number,
+): ExtensionEvidence | null {
+  if (!record(value) || !keysMatch(value, EXTENSION_EVIDENCE_FIELDS) ||
+      !canonicalDate(value.approved_deadline) ||
+      !canonicalDate(value.effective_deadline) ||
+      value.effective_deadline < value.approved_deadline) return null;
+  const latest = readLatestExtension(value.latest_extension, enclosingRevision);
+  if (value.latest_extension !== null && latest === null) return null;
+  if (latest && latest.extended_deadline !== value.effective_deadline) return null;
+  return {
+    approved_deadline: value.approved_deadline,
+    effective_deadline: value.effective_deadline,
+    latest_extension: latest,
+  };
 }
 
 export function readFollowupControl(value: unknown): FollowupControl | null {
   if (value === undefined || value === null) return null;
-  if (!record(value) || !uuid(value.source_visit_id) || !uuid(value.claim_id) ||
+  if (!record(value) || !followupControlKeys(value) ||
+      !uuid(value.source_visit_id) || !uuid(value.claim_id) ||
       !revision(value.claim_revision) || !revision(value.authorization_revision) ||
       !revision(value.source_decision_revision) || !revision(value.visit_revision) ||
       !revision(value.followup_revision) ||
@@ -239,19 +350,21 @@ export function readFollowupControl(value: unknown): FollowupControl | null {
         value.decision_actor_role === "DOCTOR_OWNER" ||
         value.decision_actor_role === "RECEPTIONIST") ||
       typeof value.can_extend !== "boolean" ||
-      !(value.approved_deadline === null || value.approved_deadline === undefined ||
-        canonicalDate(value.approved_deadline))) throw unavailable();
+      !(value.approved_deadline === null || canonicalDate(value.approved_deadline))) throw denied();
   let extension: FollowupControl["current_extension"] = null;
-  if (value.current_extension !== null && value.current_extension !== undefined) {
+  if (value.current_extension !== null) {
     const candidate = value.current_extension;
-    if (!record(candidate) || !uuid(candidate.event_id) ||
-        !canonicalDate(candidate.extended_deadline)) throw unavailable();
+    if (!record(candidate) || !keysMatch(candidate, ["event_id", "extended_deadline"]) ||
+        !uuid(candidate.event_id) ||
+        !canonicalDate(candidate.extended_deadline)) throw denied();
     extension = candidate as FollowupControl["current_extension"];
   }
+  const evidence = readExtensionEvidence(value.extension_evidence, value.authorization_revision);
   return {
     ...(value as unknown as FollowupControl),
-    approved_deadline: (value.approved_deadline as string | null | undefined) ?? null,
+    approved_deadline: value.approved_deadline as string | null,
     current_extension: extension,
+    extension_evidence: evidence,
   };
 }
 
@@ -262,7 +375,16 @@ export function readAppointmentContext(value: unknown, expectedId: string): Appo
       typeof value.status !== "string" || typeof value.service_type !== "string" ||
       typeof value.classification !== "string" || typeof value.lane !== "string" ||
       !(typeof value.number === "number" && Number.isSafeInteger(value.number) && value.number >= 1) ||
-      !revision(value.revision)) throw unavailable();
+      !revision(value.revision)) throw denied();
+  if (value.decision_control !== undefined && value.decision_control !== null &&
+      (!record(value.decision_control) ||
+       !keysMatch(value.decision_control, [
+         "source_visit_id", "kind", "deadline_date", "actor_role", "can_revise",
+         "completion_local_date", "source_decision_revision", "visit_revision", "followup_revision",
+       ]))) throw denied();
+  if (value.followup_control !== undefined && value.followup_control !== null &&
+      (!record(value.followup_control) ||
+       !followupControlKeys(value.followup_control))) throw denied();
   return {
     id: value.id, patient_id: value.patient_id, doctor_staff_id: value.doctor_staff_id,
     service_date: value.service_date, status: value.status,
@@ -290,7 +412,7 @@ export function readDecisionReceipt(
       value.followup_revision !== expected.followupRevision || !uuid(value.event_id) ||
       (value.actor_role !== "DOCTOR_OWNER" && value.actor_role !== "RECEPTIONIST") ||
       !record(value.followup_decision) || value.followup_decision.kind !== kind) {
-    throw unavailable();
+    throw denied();
   }
   return value as unknown as DecisionReceipt;
 }
@@ -302,52 +424,120 @@ export type ExtensionReceipt = {
   visit_revision: number; followup_revision: number; appointment_revision: number;
   event_id: string; actor_role: string;
 };
+export type ExtensionExpectation = {
+  visitId: string; appointmentId: string; claimId: string;
+  actorRole: "DOCTOR_OWNER" | "RECEPTIONIST"; deadline: string;
+  claimRevision: number; authorizationRevision: number;
+  sourceDecisionRevision: number; visitRevision: number;
+  followupRevision: number; appointmentRevision: number;
+};
+const EXTENSION_RECEIPT_FIELDS = [
+  "visit_id", "appointment_id", "extended_deadline", "revision", "claim_id",
+  "claim_revision", "authorization_revision", "source_decision_revision",
+  "visit_revision", "followup_revision", "appointment_revision", "event_id", "actor_role",
+] as const;
 
-export function readExtensionReceipt(
-  value: unknown, visitId: string, appointmentId: string, deadline: string,
-  expected: {
-    claimRevision: number; authorizationRevision: number;
-    sourceDecisionRevision: number; visitRevision: number;
-    followupRevision: number; appointmentRevision: number;
-  },
-): ExtensionReceipt {
-  if (!record(value) || value.visit_id !== visitId ||
-      value.appointment_id !== appointmentId || value.extended_deadline !== deadline ||
+export function readExtensionReceipt(value: unknown, expected: ExtensionExpectation): ExtensionReceipt {
+  if (!record(value) || !keysMatch(value, EXTENSION_RECEIPT_FIELDS) ||
+      value.visit_id !== expected.visitId ||
+      value.appointment_id !== expected.appointmentId ||
+      value.claim_id !== expected.claimId ||
+      value.extended_deadline !== expected.deadline ||
       value.revision !== expected.authorizationRevision + 1 ||
       value.authorization_revision !== expected.authorizationRevision + 1 ||
-      value.claim_revision !== expected.claimRevision || !uuid(value.claim_id) ||
+      value.claim_revision !== expected.claimRevision ||
       value.source_decision_revision !== expected.sourceDecisionRevision ||
       value.visit_revision !== expected.visitRevision ||
       value.followup_revision !== expected.followupRevision ||
       value.appointment_revision !== expected.appointmentRevision ||
-      !uuid(value.event_id) ||
-      (value.actor_role !== "DOCTOR_OWNER" && value.actor_role !== "RECEPTIONIST")) {
-    throw unavailable();
+      !uuid(value.event_id) || value.actor_role !== expected.actorRole) {
+    throw denied();
   }
   return value as unknown as ExtensionReceipt;
 }
 
 /**
  * Extension readback against the confirmed Appointment's followup_control.
- * The source Visit read cannot verify an extension: its claim-family tokens
- * bind only a claim targeting the Visit's own Appointment, so
- * authorization_revision is null on the source Visit. Frozen approved terms
- * must be unchanged and the current extension must cover the receipt.
+ * The source Visit read carries no claim authorization token for a claim
+ * targeting the confirmed Appointment, so verify the settled extension on
+ * that Appointment with the exact captured Claim ID and Event ID.
  */
 export function extensionReadbackMatches(
   context: AppointmentContext, receipt: ExtensionReceipt,
-  frozenApprovedDeadline: string | null,
+  frozenApprovedDeadline: string | null, expectedClaimId: string,
 ): boolean {
   const control = context.followup_control;
+  const evidence = control?.extension_evidence ?? null;
   return context.id === receipt.appointment_id && control !== null &&
+    evidence !== null &&
     control.source_visit_id === receipt.visit_id &&
+    control.claim_id === expectedClaimId &&
     control.claim_id === receipt.claim_id &&
     control.claim_revision === receipt.claim_revision &&
     control.authorization_revision >= receipt.authorization_revision &&
     control.source_decision_revision >= receipt.source_decision_revision &&
     control.approved_deadline === frozenApprovedDeadline &&
-    control.current_extension !== null &&
-    control.current_extension.extended_deadline >= receipt.extended_deadline;
+    evidence.approved_deadline === frozenApprovedDeadline &&
+    evidence.effective_deadline >= receipt.extended_deadline &&
+    (control.authorization_revision === receipt.authorization_revision
+      ? evidence.latest_extension !== null &&
+        evidence.latest_extension.event_id === receipt.event_id &&
+        evidence.latest_extension.extended_deadline === receipt.extended_deadline
+      : evidence.latest_extension !== null &&
+        evidence.latest_extension.event_id !== receipt.event_id &&
+        evidence.latest_extension.authorization_revision === control.authorization_revision &&
+        evidence.latest_extension.extended_deadline >= receipt.extended_deadline);
+}
+
+export type ExtensionSettlementInput = {
+  visit: VisitDetail;
+  target: AppointmentContext;
+  claimId: string;
+  frozenApprovedDeadline: string | null;
+  receipt: ExtensionReceipt;
+};
+
+/**
+ * One settlement decision shared by attached and detached extension recovery.
+ * Verifies the exact claim and event at equal authorization revision, or a
+ * verified later covering extension, or a corroborated lawful terminal
+ * transition. Anything else leaves the outcome unresolved.
+ */
+export function extensionSettlement(input: ExtensionSettlementInput):
+  "current" | "historical" | "unresolved" {
+  const { visit, target, claimId, frozenApprovedDeadline, receipt } = input;
+  const control = target.followup_control;
+  const evidence = control?.extension_evidence ?? null;
+  if (target.id !== receipt.appointment_id || control === null ||
+      target.patient_id !== visit.patient_id ||
+      target.doctor_staff_id !== visit.doctor_staff_id ||
+      control.source_visit_id !== receipt.visit_id ||
+      control.claim_id !== claimId || control.claim_id !== receipt.claim_id ||
+      control.approved_deadline !== frozenApprovedDeadline ||
+      control.source_decision_revision < receipt.source_decision_revision ||
+      control.visit_revision < receipt.visit_revision ||
+      control.followup_revision < receipt.followup_revision ||
+      control.authorization_revision < receipt.authorization_revision ||
+      visit.visit_revision < receipt.visit_revision ||
+      target.revision < receipt.appointment_revision) return "unresolved";
+  if (control.claim_revision !== receipt.claim_revision) {
+    return ["Completed", "Cancelled", "No-show"].includes(target.status) &&
+      target.revision > receipt.appointment_revision &&
+      control.claim_revision === receipt.claim_revision + 1 ? "historical" : "unresolved";
+  }
+  if (evidence === null || evidence.approved_deadline !== frozenApprovedDeadline) {
+    return "unresolved";
+  }
+  const latest = evidence.latest_extension;
+  if (control.authorization_revision === receipt.authorization_revision) {
+    return latest !== null &&
+      latest.event_id === receipt.event_id &&
+      latest.extended_deadline === receipt.extended_deadline ? "current" : "unresolved";
+  }
+  return latest !== null &&
+    latest.event_id !== receipt.event_id &&
+    latest.authorization_revision === control.authorization_revision &&
+    latest.extended_deadline >= receipt.extended_deadline ? "current" : "unresolved";
 }
 
 /** Reason rules mirror the server validator: nonblank, no control chars. */

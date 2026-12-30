@@ -19,6 +19,10 @@ export type VisitHandoff = {
   lane?: string;
   /** Confirmed Follow-up Appointment selected in Patient History (T013). */
   confirmedAppointmentId?: string;
+  /** Exact Claim ID captured from the authorized Appointment detail. */
+  confirmedClaimId?: string;
+  /** Frozen approved deadline captured with the selected claim. */
+  confirmedApprovedDeadline?: string;
   /** Confirmed server Cairo date, when an authorized read supplied one. */
   authoritativeCairoDate?: string;
 };

@@ -11,7 +11,7 @@ import { FollowupDecisions } from "../../../../components/visits/followup-decisi
 import { OperationalView } from "../../../../components/visits/operational-view";
 import { clearVisitHandoff, takeVisitHandoff, type VisitHandoff } from "../../../../components/visits/visit-handoff";
 import {
-  UUID, isPriorDayOpen, readAppointmentContext, readVisitDetail,
+  DeniedTargetError, UUID, isPriorDayOpen, readAppointmentContext, readVisitDetail,
   type AppointmentContext, type VisitDetail,
 } from "../../../../components/visits/visit-model";
 import styles from "../../../../components/visits/visits.module.css";
@@ -19,18 +19,72 @@ import { ApiError, type ApiEnvelope } from "../../../../lib/api";
 import { formatCairoDate, formatCairoInstant } from "../../../../lib/format";
 
 type Loaded = {
+  generation: number;
   visit: VisitDetail;
   source: AppointmentContext | null;
   confirmed: AppointmentContext | null;
   handoff: VisitHandoff | null;
 };
+const SUPPORTED_TARGET_STATUSES = ["Booked", "Waiting", "In Examination"];
+
+function matchesHandoff(visit: VisitDetail, handoff: VisitHandoff | null): boolean {
+  return !handoff ||
+    (!(handoff.appointmentId && handoff.appointmentId !== visit.appointment_id) &&
+     !(handoff.patientId && handoff.patientId !== visit.patient_id) &&
+     !(handoff.doctorStaffId && handoff.doctorStaffId !== visit.doctor_staff_id) &&
+     !(handoff.serviceDate && handoff.serviceDate !== visit.service_date));
+}
+
+function matchesConfirmed(
+  confirmed: AppointmentContext, visit: VisitDetail, handoff: VisitHandoff,
+): boolean {
+  const control = confirmed.followup_control;
+  return confirmed.id === handoff.confirmedAppointmentId &&
+    SUPPORTED_TARGET_STATUSES.includes(confirmed.status) &&
+    confirmed.service_type === "FOLLOW_UP" &&
+    confirmed.patient_id === visit.patient_id &&
+    confirmed.doctor_staff_id === visit.doctor_staff_id &&
+    control !== null &&
+    control.source_visit_id === visit.visit_id &&
+    (!handoff.confirmedClaimId || control.claim_id === handoff.confirmedClaimId) &&
+    (!handoff.confirmedApprovedDeadline ||
+     control.approved_deadline === handoff.confirmedApprovedDeadline);
+}
+
+function isDefinitive(error: unknown): boolean {
+  return error instanceof DeniedTargetError ||
+    (error instanceof ApiError && [401, 403, 404].includes(error.status));
+}
+
+type ProtectedRequest = typeof import("../../../../lib/api").apiRequest;
+
+async function readSourceContext(
+  request: ProtectedRequest, visit: VisitDetail, signal: AbortSignal,
+): Promise<AppointmentContext | null> {
+  const reply = await request<ApiEnvelope<unknown>>(
+    `/api/appointments/${visit.appointment_id}`, { signal });
+  const context = readAppointmentContext(reply.data, visit.appointment_id);
+  return context.patient_id === visit.patient_id &&
+    context.doctor_staff_id === visit.doctor_staff_id &&
+    context.service_date === visit.service_date ? context : null;
+}
+
+async function readConfirmedContext(
+  request: ProtectedRequest, visit: VisitDetail, handoff: VisitHandoff, signal: AbortSignal,
+): Promise<AppointmentContext> {
+  const reply = await request<ApiEnvelope<unknown>>(
+    `/api/appointments/${handoff.confirmedAppointmentId!}`, { signal });
+  const context = readAppointmentContext(reply.data, handoff.confirmedAppointmentId!);
+  if (!matchesConfirmed(context, visit, handoff)) throw new DeniedTargetError();
+  return context;
+}
 
 /**
  * Verified Visit entry: a fresh session-bound Visit read on entry, reload and
  * direct navigation. Supplied handoff expectations (Visit/Appointment/
  * Patient/original date/expected Doctor) are matched before identity is
  * composed or any action is enabled; missing, foreign or mismatched targets
- * get one generic unavailable state.
+ * get one generic unavailable state and clear all protected state.
  */
 export default function VisitPage() {
   const params = useParams();
@@ -46,14 +100,30 @@ export default function VisitPage() {
   const handoffRef = useRef<VisitHandoff | null>(null);
   const handoffTaken = useRef(false);
   const loadSequence = useRef(0);
+  const invalidated = useRef(false);
   const clinicalHandle = useRef<ClinicalFormHandle | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
 
+  const clearProtected = useCallback(() => {
+    loadSequence.current++;
+    invalidated.current = true;
+    loadedRef.current = null;
+    handoffRef.current = null;
+    clinicalHandle.current = null;
+    clearVisitHandoff();
+    setLoaded(null);
+    setRefreshFailed(false);
+    setPhase("unavailable");
+  }, []);
+
   const load = useCallback(async (): Promise<VisitDetail | null> => {
     const sequence = ++loadSequence.current;
+    invalidated.current = false;
     const signal = AbortSignal.any([sessionSignal, AbortSignal.timeout(15_000)]);
+    const fenced = () => sequence === loadSequence.current &&
+      !signal.aborted && !sessionSignal.aborted && !invalidated.current;
     try {
-      if (!UUID.test(visitId)) throw new ApiError(404, "UNAVAILABLE");
+      if (!UUID.test(visitId)) throw new DeniedTargetError();
       if (!handoffTaken.current) {
         handoffTaken.current = true;
         handoffRef.current = takeVisitHandoff(visitId, session.session_marker);
@@ -61,59 +131,61 @@ export default function VisitPage() {
       const handoff = handoffRef.current;
       const { data } = await request<ApiEnvelope<unknown>>(`/api/visits/${visitId}`, { signal });
       const visit = readVisitDetail(data, visitId, doctor);
-      if (handoff && (
-        (handoff.appointmentId && handoff.appointmentId !== visit.appointment_id) ||
-        (handoff.patientId && handoff.patientId !== visit.patient_id) ||
-        (handoff.doctorStaffId && handoff.doctorStaffId !== visit.doctor_staff_id) ||
-        (handoff.serviceDate && handoff.serviceDate !== visit.service_date))) {
-        throw new ApiError(404, "UNAVAILABLE");
+      if (!matchesHandoff(visit, handoff) ||
+          (loadedRef.current &&
+           (loadedRef.current.visit.appointment_id !== visit.appointment_id ||
+            loadedRef.current.visit.patient_id !== visit.patient_id ||
+            loadedRef.current.visit.doctor_staff_id !== visit.doctor_staff_id ||
+            loadedRef.current.visit.service_date !== visit.service_date))) {
+        throw new DeniedTargetError();
       }
       signal.throwIfAborted();
       // Selected-record context only: the Visit's own Appointment for the
       // source decision, and the History-selected confirmed Appointment for
       // extension. Optional enrichment failure never enables an action.
+      let stale = false;
       let source: AppointmentContext | null = null;
-      try {
-        const reply = await request<ApiEnvelope<unknown>>(
-          `/api/appointments/${visit.appointment_id}`, { signal });
-        const context = readAppointmentContext(reply.data, visit.appointment_id);
-        if (context.patient_id === visit.patient_id &&
-            context.doctor_staff_id === visit.doctor_staff_id &&
-            context.service_date === visit.service_date) source = context;
-      } catch { if (signal.aborted) throw new ApiError(503, "UNAVAILABLE"); }
+      try { source = await readSourceContext(request, visit, signal); }
+      catch (error) {
+        if (isDefinitive(error) || (signal.aborted && !sessionSignal.aborted)) throw error;
+        stale = true;
+      }
       let confirmed: AppointmentContext | null = null;
       if (handoff?.confirmedAppointmentId) {
-        try {
-          const reply = await request<ApiEnvelope<unknown>>(
-            `/api/appointments/${handoff.confirmedAppointmentId}`, { signal });
-          confirmed = readAppointmentContext(reply.data, handoff.confirmedAppointmentId);
-        } catch { if (signal.aborted) throw new ApiError(503, "UNAVAILABLE"); }
+        try { confirmed = await readConfirmedContext(request, visit, handoff, signal); }
+        catch (error) {
+          if (isDefinitive(error) || (signal.aborted && !sessionSignal.aborted)) throw error;
+          stale = true;
+        }
       }
       signal.throwIfAborted();
-      if (sequence !== loadSequence.current || sessionSignal.aborted) return null;
-      const next = { visit, source, confirmed, handoff };
+      if (!fenced()) return null;
+      const next: Loaded = { generation: sequence, visit, source, confirmed, handoff };
       loadedRef.current = next;
       setLoaded(next);
-      setRefreshFailed(false);
+      setRefreshFailed(stale);
       setPhase("ready");
       return visit;
-    } catch {
-      if (sequence === loadSequence.current && !sessionSignal.aborted) {
-        if (loadedRef.current) {
-          // Refresh failure keeps the last verified state and any permitted
-          // unsaved draft mounted, but marks it stale: every mutation control
-          // stays blocked until a fresh authorized read revalidates identity
-          // and revisions. Only initial load is generic unavailable.
-          setRefreshFailed(true);
-          setPhase("ready");
-        } else {
-          setLoaded(null);
-          setPhase("unavailable");
-        }
+    } catch (error) {
+      if (sessionSignal.aborted || !fenced()) return null;
+      if (isDefinitive(error)) {
+        clearProtected();
+        return null;
+      }
+      if (loadedRef.current) {
+        // Recoverable failure keeps the last verified state and any permitted
+        // unsaved draft mounted, but marks it stale: every mutation control
+        // stays blocked until a fresh authorized read revalidates identity
+        // and revisions. Only initial load is generic unavailable.
+        setRefreshFailed(true);
+        setPhase("ready");
+      } else {
+        setLoaded(null);
+        setPhase("unavailable");
       }
       return null;
     }
-  }, [visitId, session.session_marker, sessionSignal, request, doctor]);
+  }, [visitId, session.session_marker, sessionSignal, request, doctor, clearProtected]);
 
   useEffect(() => {
     if (!ready) return;
@@ -122,7 +194,9 @@ export default function VisitPage() {
   }, [ready, load]);
   useEffect(() => () => clearVisitHandoff(), []);
 
-  const refresh = useCallback(() => { void load(); }, [load]);
+  const refresh = useCallback(() => {
+    if (!invalidated.current && !sessionSignal.aborted) void load();
+  }, [load, sessionSignal]);
 
   if (phase !== "ready" || !loaded) {
     return <div className={styles.page}>
@@ -143,7 +217,7 @@ export default function VisitPage() {
     </div>;
   }
 
-  const { visit, source, confirmed, handoff } = loaded;
+  const { visit, source, confirmed, handoff, generation } = loaded;
   const priorDay = isPriorDayOpen(visit, handoff?.authoritativeCairoDate ?? null);
   return <div className={styles.page}>
     <header className={styles.identityHeader}>
@@ -186,17 +260,20 @@ export default function VisitPage() {
     </header>
     <div id="visit-actions" tabIndex={-1}>
       {doctor
-        ? <ClinicalForm key={visit.visit_id} visit={visit} stale={refreshFailed} onSaved={refresh}
+        ? <ClinicalForm key={generation} visit={visit} stale={refreshFailed} onSaved={refresh}
             registerHandle={handle => { clinicalHandle.current = handle; }} />
-        : <OperationalView visit={visit} />}
+        : <OperationalView key={generation} visit={visit} />}
     </div>
-    <CompletionPanel visit={visit} doctor={doctor} stale={refreshFailed}
+    <CompletionPanel key={generation} visit={visit} doctor={doctor} stale={refreshFailed}
       clinicalHandle={() => clinicalHandle.current}
       refreshVisit={load} onSettled={refresh} />
     <div id="visit-followup" tabIndex={-1}>
-      <FollowupDecisions visit={visit} control={source?.decision_control ?? null}
+      <FollowupDecisions key={generation} visit={visit} control={source?.decision_control ?? null}
         stale={refreshFailed} onSettled={refresh} />
     </div>
-    <ClaimExtension visit={visit} confirmed={confirmed} stale={refreshFailed} onSettled={refresh} />
+    <ClaimExtension key={generation} visit={visit} confirmed={confirmed}
+      claimId={handoff?.confirmedClaimId}
+      frozenApprovedDeadline={handoff?.confirmedApprovedDeadline}
+      stale={refreshFailed} onSettled={refresh} />
   </div>;
 }

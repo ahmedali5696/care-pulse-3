@@ -340,9 +340,12 @@ def test_collection_projection_rejects_incomplete_or_invalid_name_mapping(invali
 )
 def test_legacy_followup_evidence_requires_unchanged_read_snapshot(changed):
     actor = AuthorizedStaff(uuid4(), uuid4(), "RECEPTIONIST", False, 0, 0, 0, False)
+    target_appointment_id = uuid4()
+    source_visit_id = uuid4()
+    tail_event_id = uuid4()
     claim = {
         "id": uuid4(),
-        "source_visit_id": uuid4(),
+        "source_visit_id": source_visit_id,
         "claim_revision": 1,
         "state": "ACTIVE",
         "approved_deadline": date(2026, 11, 8),
@@ -371,8 +374,19 @@ def test_legacy_followup_evidence_requires_unchanged_read_snapshot(changed):
         "target_status": "Booked",
         "price_provenance_matches": True,
         "followup_revision": 1,
-        "extension_id": uuid4(),
+        "extension_id": tail_event_id,
         "extension_deadline": date(2026, 11, 10),
+        "target_appointment_id": target_appointment_id,
+        "tail_event_id": tail_event_id,
+        "tail_kind": "EXTENSION",
+        "tail_new_deadline": date(2026, 11, 10),
+        "tail_prior_deadline": date(2026, 11, 8),
+        "tail_authorization_revision": 1,
+        "tail_claim_revision": 1,
+        "tail_appointment_id": target_appointment_id,
+        "tail_source_visit_id": source_visit_id,
+        "tail_appointment_revision": 0,
+        "tail_reason": "Synthetic extension reason",
     }
     rechecked = dict(claim)
     if changed and changed != "outer_revision":
@@ -392,3 +406,153 @@ def test_legacy_followup_evidence_requires_unchanged_read_snapshot(changed):
         if changed is None
         else None
     )
+    assert control["extension_evidence"] == (
+        {
+            "approved_deadline": "2026-11-08",
+            "effective_deadline": "2026-11-10",
+            "latest_extension": {
+                "event_id": str(tail_event_id),
+                "authorization_revision": 1,
+                "extended_deadline": "2026-11-10",
+            },
+        }
+        if changed is None
+        else None
+    )
+
+
+def _c2_claim(**overrides):
+    target_appointment_id = uuid4()
+    source_visit_id = uuid4()
+    tail_event_id = uuid4()
+    claim = {
+        "id": uuid4(),
+        "source_visit_id": source_visit_id,
+        "claim_revision": 1,
+        "state": "ACTIVE",
+        "approved_deadline": date(2026, 11, 8),
+        "visit_revision": 0,
+        "source_doctor_id": uuid4(),
+        "source_decision_revision": 1,
+        "provenance_state": "VERIFIED",
+        "decision": {"kind": "DEFAULT"},
+        "decision_actor_role": "RECEPTIONIST",
+        "source_status": "Completed",
+        "source_type": "NEW_EXAMINATION",
+        "source_classification": "ROUTINE",
+        "source_appointment_id": uuid4(),
+        "source_appointment_revision": 1,
+        "source_matches": True,
+        "source_ledger_matches": True,
+        "claim_matches": True,
+        "target_matches": True,
+        "completion_date": date(2026, 11, 1),
+        "event_deadline": date(2026, 11, 10),
+        "legacy_deadline": None,
+        "authorization_revision": 1,
+        "target_revision": 3,
+        "target_classification": "ROUTINE",
+        "target_lane": "MAIN",
+        "target_status": "In Examination",
+        "price_provenance_matches": True,
+        "followup_revision": 1,
+        "extension_id": tail_event_id,
+        "extension_deadline": date(2026, 11, 10),
+        "target_appointment_id": target_appointment_id,
+        "tail_event_id": tail_event_id,
+        "tail_kind": "EXTENSION",
+        "tail_new_deadline": date(2026, 11, 10),
+        "tail_prior_deadline": date(2026, 11, 8),
+        "tail_authorization_revision": 1,
+        "tail_claim_revision": 1,
+        "tail_appointment_id": target_appointment_id,
+        "tail_source_visit_id": source_visit_id,
+        "tail_appointment_revision": 2,
+        "tail_reason": "Synthetic extension reason",
+    }
+    claim.update(overrides)
+    return claim
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        (
+            {},
+            {
+                "approved_deadline": "2026-11-08",
+                "effective_deadline": "2026-11-10",
+                "latest_extension": {
+                    "event_id": "tail",
+                    "authorization_revision": 1,
+                    "extended_deadline": "2026-11-10",
+                },
+            },
+        ),
+        (
+            {
+                "authorization_revision": 0,
+                "event_deadline": None,
+                "tail_event_id": None,
+            },
+            {
+                "approved_deadline": "2026-11-08",
+                "effective_deadline": "2026-11-08",
+                "latest_extension": None,
+            },
+        ),
+        (
+            {
+                "authorization_revision": 1,
+                "tail_kind": "NEW_DATE",
+                "tail_new_deadline": date(2026, 11, 9),
+                "event_deadline": date(2026, 11, 9),
+            },
+            {
+                "approved_deadline": "2026-11-08",
+                "effective_deadline": "2026-11-09",
+                "latest_extension": None,
+            },
+        ),
+        (
+            {
+                "legacy_deadline": date(2026, 11, 9),
+                "event_deadline": None,
+                "authorization_revision": 0,
+                "tail_event_id": None,
+            },
+            {
+                "approved_deadline": "2026-11-08",
+                "effective_deadline": "2026-11-09",
+                "latest_extension": None,
+            },
+        ),
+        ({"tail_reason": None}, None),
+        ({"tail_prior_deadline": date(2026, 11, 11)}, None),
+        ({"tail_appointment_id": uuid4()}, None),
+        ({"tail_authorization_revision": 0}, None),
+        ({"tail_appointment_revision": 4}, None),
+        ({"target_status": "Completed"}, None),
+    ],
+)
+def test_dedicated_extension_evidence_binds_tail_and_floor(overrides, expected):
+    actor = AuthorizedStaff(uuid4(), uuid4(), "RECEPTIONIST", False, 0, 0, 0, False)
+    claim = _c2_claim(**overrides)
+    if expected is not None and expected["latest_extension"] is not None:
+        expected = {
+            **expected,
+            "latest_extension": {
+                **expected["latest_extension"],
+                "event_id": str(claim["tail_event_id"]),
+            },
+        }
+    connection = Mock()
+    connection.execute.return_value.mappings.return_value.one_or_none.return_value = (
+        claim
+    )
+    control = confirmed_followup_control(
+        connection, actor, uuid4(), claim["target_revision"]
+    )
+    assert control["extension_evidence"] == expected
+    assert control["approved_deadline"] is None
+    assert control["current_extension"] is None

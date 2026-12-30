@@ -2,16 +2,87 @@
 
 import { useId, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { ApiError, type ApiEnvelope } from "../../lib/api";
+import { ApiError, bindProtectedRequest, type ApiEnvelope } from "../../lib/api";
 import { formatCairoDate } from "../../lib/format";
 import { useProtectedSession } from "../clinic-shell";
 import {
-  canonicalDate, extensionReadbackMatches, readAppointmentContext,
-  readExtensionReceipt, validReason,
+  DeniedTargetError, canonicalDate, extensionSettlement, readAppointmentContext,
+  readExtensionReceipt, readVisitDetail, validReason,
   type AppointmentContext, type ExtensionReceipt, type VisitDetail,
 } from "./visit-model";
 import { useVisitCommand } from "./visit-command";
 import styles from "./visits.module.css";
+
+type FrozenSelection = {
+  visit: VisitDetail; target: AppointmentContext; claimId: string;
+  frozenApproved: string | null; doctor: boolean;
+};
+type ProtectedRequest = ReturnType<typeof bindProtectedRequest>;
+
+function sameSource(current: VisitDetail, expected: VisitDetail): boolean {
+  return current.appointment_id === expected.appointment_id &&
+    current.patient_id === expected.patient_id &&
+    current.doctor_staff_id === expected.doctor_staff_id &&
+    current.service_date === expected.service_date;
+}
+
+function sameSelectedTarget(expected: FrozenSelection, target: AppointmentContext): boolean {
+  const control = target.followup_control;
+  return control?.claim_id === expected.claimId &&
+    control?.source_visit_id === expected.visit.visit_id &&
+    control?.approved_deadline === expected.frozenApproved &&
+    target.patient_id === expected.visit.patient_id &&
+    target.doctor_staff_id === expected.visit.doctor_staff_id;
+}
+
+async function readFrozenPair(
+  expected: FrozenSelection, signal: AbortSignal, request: ProtectedRequest,
+): Promise<{ visit: VisitDetail; target: AppointmentContext }> {
+  const { data: source } = await request<ApiEnvelope<unknown>>(
+    `/api/visits/${expected.visit.visit_id}`, { signal });
+  const visit = readVisitDetail(source, expected.visit.visit_id, expected.doctor);
+  if (!sameSource(visit, expected.visit)) throw new DeniedTargetError();
+  const { data } = await request<ApiEnvelope<unknown>>(
+    `/api/appointments/${expected.target.id}`, { signal });
+  const target = readAppointmentContext(data, expected.target.id);
+  if (!sameSelectedTarget(expected, target)) throw new DeniedTargetError();
+  return { visit, target };
+}
+
+type ExtensionInput = {
+  visit: VisitDetail; target: AppointmentContext; control: NonNullable<AppointmentContext["followup_control"]>;
+  claimId: string; deadline: string; reason: string; doctor: boolean;
+};
+
+function frozenExtensionCommand(input: ExtensionInput) {
+  const { visit, target, control, claimId, deadline, reason, doctor } = input;
+  return {
+    expected: {
+      visit, target, claimId, frozenApproved: control.approved_deadline, doctor,
+    } satisfies FrozenSelection,
+    expectedRevisions: {
+      visitId: visit.visit_id, appointmentId: target.id, claimId,
+      actorRole: doctor ? "DOCTOR_OWNER" as const : "RECEPTIONIST" as const,
+      deadline, claimRevision: control.claim_revision,
+      authorizationRevision: control.authorization_revision,
+      sourceDecisionRevision: control.source_decision_revision,
+      visitRevision: visit.visit_revision,
+      followupRevision: control.followup_revision,
+      appointmentRevision: target.revision,
+    },
+    body: {
+      appointment_id: target.id,
+      extended_deadline: deadline,
+      reason: reason.trim(),
+      expected_visit_revision: visit.visit_revision,
+      expected_claim_revision: control.claim_revision,
+      expected_source_decision_revision: control.source_decision_revision,
+      expected_followup_revision: control.followup_revision,
+      expected_authorization_revision: control.authorization_revision,
+      expected_appointment_revision: target.revision,
+    },
+  };
+}
 
 /**
  * Confirmed-claim extension for the Patient History-selected confirmed
@@ -19,15 +90,17 @@ import styles from "./visits.module.css";
  * current Visit/claim/source/policy/authorization/Appointment revisions;
  * frozen terms and price are server-owned and unchanged.
  */
-export function ClaimExtension({ visit, confirmed, stale, onSettled }: {
+export function ClaimExtension({ visit, confirmed, claimId, frozenApprovedDeadline, stale, onSettled }: {
   visit: VisitDetail;
   confirmed: AppointmentContext | null;
+  claimId?: string;
+  frozenApprovedDeadline?: string | null;
   stale: boolean;
   onSettled: () => void;
 }) {
   const t = useTranslations("visit");
   const locale = useLocale();
-  const { recovery } = useProtectedSession();
+  const { session, recovery } = useProtectedSession();
   const command = useVisitCommand<ExtensionReceipt>(visit);
   const [reason, setReason] = useState("");
   const [deadline, setDeadline] = useState("");
@@ -39,6 +112,15 @@ export function ClaimExtension({ visit, confirmed, stale, onSettled }: {
   // Stale (unrevalidated) facts block extension submits.
   const locked = recovery.locked || command.pending || stale;
   const control = confirmed?.followup_control ?? null;
+  const evidence = control?.extension_evidence ?? null;
+  const selected = !!confirmed && !!control && !!evidence && !!claimId &&
+    control.claim_id === claimId &&
+    control.source_visit_id === visit.visit_id &&
+    confirmed.service_type === "FOLLOW_UP" &&
+    ["Booked", "Waiting", "In Examination"].includes(confirmed.status) &&
+    confirmed.patient_id === visit.patient_id &&
+    confirmed.doctor_staff_id === visit.doctor_staff_id &&
+    (frozenApprovedDeadline === undefined || control.approved_deadline === frozenApprovedDeadline);
 
   if (!confirmed) {
     return <section className={styles.panel} aria-labelledby={`${formId}-title`}>
@@ -46,19 +128,21 @@ export function ClaimExtension({ visit, confirmed, stale, onSettled }: {
       <p className={styles.muted}>{t("extensionSelectViaHistory")}</p>
     </section>;
   }
-  if (!control || control.source_visit_id !== visit.visit_id ||
-      confirmed.patient_id !== visit.patient_id ||
-      confirmed.doctor_staff_id !== visit.doctor_staff_id) {
+  if (!selected || control === null || evidence === null || claimId === undefined) {
     return <section className={styles.panel} aria-labelledby={`${formId}-title`}>
       <h2 id={`${formId}-title`} tabIndex={-1}>{t("extensionTitle")}</h2>
-      <p role="alert" className={styles.error}>{t("extensionUnavailable")}</p>
+      <p role="alert" className={styles.error}>
+        {t(control && !evidence ? "extensionUnavailableEvidence" : "extensionUnavailable")}
+      </p>
     </section>;
   }
 
-  const currentDeadline = control.current_extension?.extended_deadline ??
-    control.approved_deadline;
+  const doctor = session.role === "DOCTOR_OWNER";
+  const effectiveDeadline = evidence.effective_deadline;
   const doctorRestriction = control.decision_actor_role === "DOCTOR_OWNER" &&
     (control.decision_kind === "OPTED_OUT" || control.decision_kind === "DEADLINE");
+  const doctorCap = !doctor && control.decision_kind === "DEADLINE" &&
+    control.decision_actor_role === "DOCTOR_OWNER" ? control.decision_deadline_date : null;
 
   function submit() {
     if (locked || !control!.can_extend) return;
@@ -67,45 +151,42 @@ export function ClaimExtension({ visit, confirmed, stale, onSettled }: {
       reasonRef.current?.focus();
       return;
     }
-    if (!canonicalDate(deadline) ||
-        (currentDeadline !== null && deadline <= currentDeadline)) {
+    if (!canonicalDate(deadline) || deadline <= effectiveDeadline ||
+        (doctorCap !== null && deadline > doctorCap)) {
       setFieldError("extensionDeadlineRequired");
       deadlineRef.current?.focus();
       return;
     }
     setFieldError(null);
     setNotice(null);
-    command.send("POST", `/api/visits/${visit.visit_id}/extend-followup`, {
-      appointment_id: confirmed!.id,
-      extended_deadline: deadline,
-      reason: reason.trim(),
-      expected_visit_revision: visit.visit_revision,
-      expected_claim_revision: control!.claim_revision,
-      expected_source_decision_revision: control!.source_decision_revision,
-      expected_followup_revision: control!.followup_revision,
-      expected_authorization_revision: control!.authorization_revision,
-      expected_appointment_revision: confirmed!.revision,
-    }, {
-      validate: data => readExtensionReceipt(data, visit.visit_id, confirmed!.id, deadline, {
-        claimRevision: control!.claim_revision,
-        authorizationRevision: control!.authorization_revision,
-        sourceDecisionRevision: control!.source_decision_revision,
-        visitRevision: visit.visit_revision,
-        followupRevision: control!.followup_revision,
-        appointmentRevision: confirmed!.revision,
-      }),
-      // The source Visit read carries no claim authorization token for a
-      // claim targeting the confirmed Appointment; verify the settled
-      // extension and unchanged frozen terms on that Appointment instead.
-      verifyReadback: async (receipt, signal, request) => {
-        const { data } = await request<ApiEnvelope<unknown>>(
-          `/api/appointments/${confirmed!.id}`, { signal });
-        return extensionReadbackMatches(
-          readAppointmentContext(data, confirmed!.id), receipt,
-          control!.approved_deadline);
+    // Freeze the exact selection and expected revision set synchronously.
+    const frozen = frozenExtensionCommand({
+      visit, target: confirmed!, control: control!, claimId: claimId!, deadline, reason, doctor,
+    });
+    const expected = frozen.expected;
+    command.send("POST", `/api/visits/${visit.visit_id}/extend-followup`, frozen.body, {
+      validate: data => readExtensionReceipt(data, frozen.expectedRevisions),
+      reconcileSelection: async (signal, request) => {
+        await readFrozenPair(expected, signal, request);
       },
-      onConfirmed: () => {
-        setNotice({ role: "status", key: "extensionSaved" });
+      verifyEvidence: async (receipt, signal, request) => {
+        const { visit: currentVisit, target: currentTarget } =
+          await readFrozenPair(expected, signal, request);
+        const outcome = extensionSettlement({
+          visit: currentVisit, target: currentTarget, claimId: expected.claimId,
+          frozenApprovedDeadline: expected.frozenApproved, receipt,
+        });
+        if (outcome === "unresolved") throw new ApiError(503, "UNAVAILABLE");
+        return outcome === "historical"
+          ? { kind: "extension-historical", visitId: currentVisit.visit_id,
+              status: currentTarget.status, serviceDate: currentVisit.service_date }
+          : { kind: "visit", visitId: currentVisit.visit_id,
+              status: currentVisit.status, serviceDate: currentVisit.service_date };
+      },
+      onConfirmed: (_receipt, verified) => {
+        setNotice({ role: "status",
+          key: verified.kind === "extension-historical"
+            ? "extensionHistoricalSettled" : "extensionSaved" });
         setReason("");
         setDeadline("");
         onSettled();
@@ -127,11 +208,13 @@ export function ClaimExtension({ visit, confirmed, stale, onSettled }: {
         <dd className={styles.numeric}>
           {formatCairoDate(confirmed.service_date, locale)} · {t("bookingNumber")} {confirmed.number}
         </dd></div>
-      {control.approved_deadline && <div><dt>{t("approvedDeadline")}</dt>
-        <dd className={styles.numeric}>{formatCairoDate(control.approved_deadline, locale)}</dd></div>}
-      {control.current_extension && <div><dt>{t("currentExtension")}</dt>
+      {evidence.approved_deadline && <div><dt>{t("approvedDeadline")}</dt>
+        <dd className={styles.numeric}>{formatCairoDate(evidence.approved_deadline, locale)}</dd></div>}
+      <div><dt>{t("effectiveDeadline")}</dt>
+        <dd className={styles.numeric}>{formatCairoDate(evidence.effective_deadline, locale)}</dd></div>
+      {evidence.latest_extension && <div><dt>{t("latestExtension")}</dt>
         <dd className={styles.numeric}>
-          {formatCairoDate(control.current_extension.extended_deadline, locale)}</dd></div>}
+          {formatCairoDate(evidence.latest_extension.extended_deadline, locale)}</dd></div>}
       <div><dt>{t("currentDecision")}</dt>
         <dd>{t.has(`values.${control.decision_kind}`)
           ? t(`values.${control.decision_kind}`) : control.decision_kind}

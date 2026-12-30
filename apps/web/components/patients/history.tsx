@@ -22,7 +22,9 @@ type HistoryEntry = {
 type AppointmentDetail = Appointment & {
   history: HistoryEntry[];
   decision_control?: { source_visit_id: string } | null;
-  followup_control?: { source_visit_id: string } | null;
+  followup_control?: {
+    source_visit_id: string; claim_id: string; approved_deadline?: string | null;
+  } | null;
 };
 type AppointmentPage = { items: Appointment[]; next_cursor: string | null };
 type VisitReference = { visit_id: string; appointment_id: string; patient_id: string; doctor_staff_id: string };
@@ -91,7 +93,8 @@ async function verifyOwnVisit(detail: AppointmentDetail, request: typeof apiRequ
 async function verifyConfirmedSource(detail: AppointmentDetail, request: typeof apiRequest, signal: AbortSignal): Promise<VisitState> {
   const visitId = detail.followup_control?.source_visit_id;
   if (!visitId) return { phase: "absent" };
-  if (!UUID.test(visitId)) return { phase: "unavailable" };
+  const claimId = detail.followup_control?.claim_id;
+  if (!UUID.test(visitId) || !claimId || !UUID.test(claimId)) return { phase: "unavailable" };
   const { data: visit } = await request<ApiEnvelope<VisitReference>>(`/api/visits/${visitId}`, { signal });
   if (visit.visit_id !== visitId || visit.patient_id !== detail.patient_id ||
       visit.doctor_staff_id !== detail.doctor_staff_id) {
@@ -186,6 +189,8 @@ function AppointmentDetails({ appointmentId, patientId, patientName, onClose }: 
             sessionMarker: session.session_marker, visitId: sourceVisit.id,
             patientId: detail.patient_id, doctorStaffId: detail.doctor_staff_id,
             patientName, confirmedAppointmentId: detail.id,
+            confirmedClaimId: detail.followup_control?.claim_id,
+            confirmedApprovedDeadline: detail.followup_control?.approved_deadline ?? undefined,
           });
         }}>{t("openConfirmedSource")}</Link>
     </div>}

@@ -378,6 +378,58 @@ def followup_qualification(
     return qualification
 
 
+def _extension_evidence(
+    claim, authorization_revision: int, effective_deadline: date
+) -> dict | None:
+    """Dedicated T013 tail evidence; an unestablished tail yields None."""
+    frozen = claim["approved_deadline"]
+    if not isinstance(frozen, date) or not isinstance(effective_deadline, date):
+        return None
+    latest = None
+    if authorization_revision == 0:
+        if claim.get("tail_event_id") is not None:
+            return None
+    elif (
+        claim.get("tail_event_id") is None
+        or claim.get("tail_authorization_revision") != authorization_revision
+        or claim.get("tail_appointment_id") != claim.get("target_appointment_id")
+        or claim.get("tail_source_visit_id") != claim["source_visit_id"]
+    ):
+        return None
+    elif claim.get("tail_kind") == "NEW_DATE" and authorization_revision == 1:
+        latest = None
+    elif claim.get("tail_kind") == "EXTENSION":
+        new_deadline = claim.get("tail_new_deadline")
+        prior_deadline = claim.get("tail_prior_deadline")
+        reason = claim.get("tail_reason")
+        tail_revision = claim.get("tail_appointment_revision")
+        if (
+            claim.get("tail_claim_revision") != claim["claim_revision"]
+            or claim["state"] != "ACTIVE"
+            or not isinstance(tail_revision, int)
+            or tail_revision > claim["target_revision"]
+            or not isinstance(new_deadline, date)
+            or not isinstance(prior_deadline, date)
+            or new_deadline < prior_deadline
+            or new_deadline != effective_deadline
+            or not isinstance(reason, str)
+            or not reason.strip()
+        ):
+            return None
+        latest = {
+            "event_id": str(claim["tail_event_id"]),
+            "authorization_revision": authorization_revision,
+            "extended_deadline": new_deadline.isoformat(),
+        }
+    else:
+        return None
+    return {
+        "approved_deadline": frozen.isoformat(),
+        "effective_deadline": effective_deadline.isoformat(),
+        "latest_extension": latest,
+    }
+
+
 def confirmed_followup_control(
     connection: Connection,
     actor: AuthorizedStaff,
@@ -433,6 +485,7 @@ def confirmed_followup_control(
                         AS price_provenance_matches,
                        h.revision AS followup_revision,
                        ext.extension_id,
+                        t.id AS target_appointment_id,
                        ext.extension_deadline
                 FROM public.followup_claims c
                 JOIN public.visits v
@@ -462,6 +515,20 @@ def confirmed_followup_control(
                       AND e.new_deadline>c.approved_deadline
                     LIMIT 1
                 ) ext ON true
+                LEFT JOIN LATERAL (
+                    SELECT e.id AS tail_event_id, e.kind AS tail_kind,
+                           e.new_deadline AS tail_new_deadline,
+                           e.prior_deadline AS tail_prior_deadline,
+                           e.authorization_revision AS tail_authorization_revision,
+                           e.claim_revision AS tail_claim_revision,
+                           e.appointment_id AS tail_appointment_id,
+                           e.source_visit_id AS tail_source_visit_id,
+                           e.appointment_revision AS tail_appointment_revision,
+                           e.reason AS tail_reason
+                    FROM public.followup_authorization_events e
+                    WHERE e.organization_id=c.organization_id AND e.claim_id=c.id
+                    ORDER BY e.authorization_revision DESC LIMIT 1
+                ) tail ON true
                 WHERE c.organization_id=:tenant AND c.appointment_id=:appointment
             """)
     params = {"tenant": actor.organization_id, "appointment": appointment_id}
@@ -535,16 +602,37 @@ def confirmed_followup_control(
         and claim["approved_deadline"] is not None
         and (outer_revision is None or claim["target_revision"] == outer_revision)
     )
-    if evidence_eligible and legacy_fallback:
+    # T013 dedicated evidence covers Booked, Waiting and In Examination;
+    # T009 keeps its narrower Booked/Waiting MAIN/ROUTINE predicate above.
+    c2_eligible = (
+        claim["state"] == "ACTIVE"
+        and claim["provenance_state"] == "VERIFIED"
+        and source_eligible
+        and claim["target_status"] in ("Booked", "Waiting", "In Examination")
+        and claim["claim_matches"] is True
+        and claim["source_ledger_matches"] is True
+        and claim["price_provenance_matches"] is True
+        and isinstance(claim["approved_deadline"], date)
+        and (outer_revision is None or claim["target_revision"] == outer_revision)
+    )
+    if legacy_fallback and (evidence_eligible or c2_eligible):
         # Legacy proof is a separate statement: bind it to the entire original read.
         recheck = connection.execute(statement, params).mappings().one_or_none()
-        evidence_eligible = recheck == snapshot
+        unchanged = recheck == snapshot
+        evidence_eligible = evidence_eligible and unchanged
+        c2_eligible = c2_eligible and unchanged
+    authorization_revision = claim["authorization_revision"] or 0
+    extension_evidence = (
+        _extension_evidence(claim, authorization_revision, effective_deadline)
+        if c2_eligible
+        else None
+    )
     frozen_deadline = claim["approved_deadline"]
     return {
         "source_visit_id": str(claim["source_visit_id"]),
         "claim_id": str(claim["id"]),
         "claim_revision": claim["claim_revision"],
-        "authorization_revision": claim["authorization_revision"] or 0,
+        "authorization_revision": authorization_revision,
         "source_decision_revision": claim["source_decision_revision"],
         "visit_revision": claim["visit_revision"],
         "followup_revision": claim["followup_revision"],
@@ -578,6 +666,7 @@ def confirmed_followup_control(
             if evidence_eligible and claim["extension_id"] is not None
             else None
         ),
+        "extension_evidence": extension_evidence,
         "can_extend": (
             claim["state"] == "ACTIVE"
             and claim["provenance_state"] == "VERIFIED"

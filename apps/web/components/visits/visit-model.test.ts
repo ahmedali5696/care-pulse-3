@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  changedClinicalFields, draftFromVisit, extensionReadbackMatches,
-  isPriorDayOpen, readVisitDetail, terminalRevisions,
-  type AppointmentContext, type ExtensionReceipt, type VisitDetail,
+  changedClinicalFields, clinicalEditPatch, draftFromVisit, extensionReadbackMatches,
+  extensionSettlement, isPriorDayOpen, readAppointmentContext, readExtensionEvidence,
+  readExtensionReceipt, readVisitDetail, reconcileClinicalEdits, terminalRevisions,
+  type AppointmentContext, type ClinicalField, type ExtensionEvidence,
+  type ExtensionReceipt, type VisitDetail,
 } from "./visit-model.ts";
 
 const VISIT_ID = "00000000-0000-4000-8000-000000000001";
+const TARGET_ID = "00000000-0000-4000-8000-000000000010";
+const CLAIM_ID = "00000000-0000-4000-8000-000000000011";
+const EVENT_ID = "00000000-0000-4000-8000-000000000012";
 const operational = {
   visit_id: VISIT_ID,
   appointment_id: "00000000-0000-4000-8000-000000000002",
@@ -28,6 +33,55 @@ const clinical = {
   examination: "Synthetic examination", findings: null, diagnosis: "Synthetic diagnosis",
   medical_notes: null, treatment: null, tests: null, recommendation: null,
 };
+
+function extensionReceipt(overrides: Partial<ExtensionReceipt> = {}): ExtensionReceipt {
+  return {
+    visit_id: VISIT_ID, appointment_id: TARGET_ID,
+    extended_deadline: "2027-01-08", revision: 2,
+    claim_id: CLAIM_ID, claim_revision: 2,
+    authorization_revision: 2, source_decision_revision: 3,
+    visit_revision: 3, followup_revision: 4, appointment_revision: 5,
+    event_id: EVENT_ID, actor_role: "RECEPTIONIST", ...overrides,
+  };
+}
+
+function extensionEvidence(overrides: Partial<ExtensionEvidence> = {}): ExtensionEvidence {
+  return {
+    approved_deadline: "2027-01-05", effective_deadline: "2027-01-08",
+    latest_extension: {
+      event_id: EVENT_ID, authorization_revision: 2, extended_deadline: "2027-01-08",
+    },
+    ...overrides,
+  };
+}
+
+function contextWith(
+  evidence: ExtensionEvidence | null | undefined,
+  overrides: Partial<NonNullable<AppointmentContext["followup_control"]>> = {},
+  appointment: Partial<AppointmentContext> = {},
+): AppointmentContext {
+  const control = {
+    source_visit_id: VISIT_ID, claim_id: CLAIM_ID,
+    claim_revision: 2, authorization_revision: 2,
+    source_decision_revision: 3, visit_revision: 3, followup_revision: 4,
+    decision_kind: "DEFAULT", decision_deadline_date: null,
+    decision_actor_role: "DOCTOR_OWNER", can_extend: true,
+    approved_deadline: "2027-01-05",
+    current_extension: { event_id: EVENT_ID, extended_deadline: "2027-01-08" },
+    ...(evidence === undefined ? {} : { extension_evidence: evidence }),
+    ...overrides,
+  };
+  return {
+    id: TARGET_ID,
+    patient_id: "00000000-0000-4000-8000-000000000003",
+    doctor_staff_id: "00000000-0000-4000-8000-000000000004",
+    service_date: "2026-12-29", status: "Booked", service_type: "FOLLOW_UP",
+    classification: "ROUTINE", lane: "MAIN", number: 1, revision: 5,
+    decision_control: null,
+    followup_control: control as NonNullable<AppointmentContext["followup_control"]>,
+    ...appointment,
+  };
+}
 
 test("receptionist projection with narrative keys is rejected whole", () => {
   const visit = readVisitDetail(operational, VISIT_ID, false);
@@ -71,47 +125,121 @@ test("prior-day label requires a confirmed server Cairo date", () => {
   assert.equal(isPriorDayOpen({ ...visit, status: "Completed" }, "2026-12-29"), false);
 });
 
-test("extension readback matches the confirmed claim, not the source visit", () => {
-  const receipt: ExtensionReceipt = {
-    visit_id: VISIT_ID,
-    appointment_id: "00000000-0000-4000-8000-000000000010",
-    extended_deadline: "2027-01-08", revision: 1,
-    claim_id: "00000000-0000-4000-8000-000000000011", claim_revision: 2,
-    authorization_revision: 1, source_decision_revision: 3,
-    visit_revision: 3, followup_revision: 4, appointment_revision: 5,
-    event_id: "00000000-0000-4000-8000-000000000012",
-    actor_role: "RECEPTIONIST",
+test("authored edits survive disjoint refreshes, retire on convergence and conflict on divergence", () => {
+  const initial = readVisitDetail({ ...operational, ...clinical }, VISIT_ID, true);
+  const edits = {
+    diagnosis: { baseline: "Synthetic diagnosis", intent: "Doctor diagnosis" },
+    findings: { baseline: null, intent: "Doctor finding" },
+    treatment: { baseline: null, intent: "Synthetic treatment" },
   };
-  const context: AppointmentContext = {
-    id: receipt.appointment_id,
-    patient_id: "00000000-0000-4000-8000-000000000003",
-    doctor_staff_id: "00000000-0000-4000-8000-000000000004",
-    service_date: "2026-12-29", status: "Booked", service_type: "FOLLOW_UP",
-    classification: "ROUTINE", lane: "MAIN", number: 1, revision: 5,
-    decision_control: null,
-    followup_control: {
-      source_visit_id: VISIT_ID, claim_id: receipt.claim_id,
-      claim_revision: 2, authorization_revision: 1,
-      source_decision_revision: 3, visit_revision: 3, followup_revision: 4,
-      decision_kind: "DEFAULT", decision_deadline_date: null,
-      decision_actor_role: "DOCTOR_OWNER", can_extend: true,
-      approved_deadline: "2027-01-05",
-      current_extension: {
-        event_id: receipt.event_id, extended_deadline: "2027-01-08",
-      },
+  const refreshed = readVisitDetail({
+    ...operational, ...clinical, visit_revision: 4,
+    findings: "Other Doctor finding", treatment: "Synthetic treatment",
+  }, VISIT_ID, true);
+  const reconciled = reconcileClinicalEdits(refreshed, edits, []);
+  assert.deepEqual(reconciled.conflicts, ["findings"]);
+  assert.deepEqual(reconciled.edits.diagnosis, edits.diagnosis);
+  assert.equal(reconciled.edits.treatment, undefined);
+  assert.deepEqual(clinicalEditPatch(reconciled.edits, reconciled.conflicts), {
+    diagnosis: "Doctor diagnosis",
+  });
+  // A further conflicting write requires a fresh choice.
+  const changedAgain = readVisitDetail({
+    ...operational, ...clinical, visit_revision: 5, findings: "Third finding",
+  }, VISIT_ID, true);
+  const second = reconcileClinicalEdits(changedAgain, {
+    findings: { baseline: "Other Doctor finding", intent: "Doctor finding" },
+  }, ["findings"]);
+  assert.deepEqual(second.conflicts, ["findings"]);
+  assert.equal(clinicalEditPatch(second.edits, second.conflicts).findings, undefined);
+  // Resolving against the displayed revision sends only the chosen field.
+  assert.deepEqual(clinicalEditPatch({
+    findings: { baseline: "Third finding", intent: "Doctor finding" },
+  }, []), { findings: "Doctor finding" });
+});
+
+test("clinical edit patch preserves an explicit clear and omits untouched fields", () => {
+  const edits: Partial<Record<ClinicalField, { baseline: string | null; intent: string | null }>> = {
+    diagnosis: { baseline: "Synthetic diagnosis", intent: null },
+    examination: { baseline: "Synthetic examination", intent: "Synthetic examination" },
+  };
+  assert.deepEqual(clinicalEditPatch(edits, []), { diagnosis: null });
+});
+
+test("extension evidence enforces nested allowlists, canonical dates and enclosing revision", () => {
+  assert.deepEqual(readExtensionEvidence(extensionEvidence(), 2), extensionEvidence());
+  assert.equal(readExtensionEvidence({ ...extensionEvidence(), injected: true }, 2), null);
+  assert.equal(readExtensionEvidence(extensionEvidence(), 1), null);
+  assert.equal(readExtensionEvidence(extensionEvidence({
+    latest_extension: { event_id: EVENT_ID, authorization_revision: 2, extended_deadline: "2027-01-07" },
+  }), 2), null);
+  assert.equal(readExtensionEvidence(extensionEvidence({
+    approved_deadline: "2027-02-30",
+  }), 2), null);
+  // Missing C2-only key leaves the confirmed target usable with unavailable extension controls.
+  const older = readAppointmentContext(contextWith(undefined), TARGET_ID);
+  assert.equal(older.followup_control?.extension_evidence, null);
+  assert.equal(readAppointmentContext({
+    ...older, followup_control: { ...older.followup_control, extension_evidence: null },
+  }, TARGET_ID).followup_control?.extension_evidence, null);
+});
+
+test("extension receipt binds the exact captured Claim ID and actor role", () => {
+  const expected = {
+    visitId: VISIT_ID, appointmentId: TARGET_ID, claimId: CLAIM_ID,
+    actorRole: "RECEPTIONIST" as const, deadline: "2027-01-08",
+    claimRevision: 2, authorizationRevision: 1, sourceDecisionRevision: 3,
+    visitRevision: 3, followupRevision: 4, appointmentRevision: 5,
+  };
+  assert.equal(readExtensionReceipt(extensionReceipt(), expected).event_id, EVENT_ID);
+  assert.throws(() => readExtensionReceipt(
+    extensionReceipt({ claim_id: "00000000-0000-4000-8000-000000000099" }), expected));
+  assert.throws(() => readExtensionReceipt(extensionReceipt({ actor_role: "DOCTOR_OWNER" }), expected));
+});
+
+test("extension readback matches the exact event at equal revision and a verified later tail", () => {
+  const receipt = extensionReceipt();
+  const context = contextWith(extensionEvidence());
+  assert.equal(extensionReadbackMatches(context, receipt, "2027-01-05", CLAIM_ID), true);
+  assert.equal(extensionReadbackMatches(context, receipt, "2027-01-06", CLAIM_ID), false);
+  assert.equal(extensionReadbackMatches(context, receipt, "2027-01-05",
+    "00000000-0000-4000-8000-000000000099"), false);
+  const mismatchedEvent = contextWith(extensionEvidence({
+    latest_extension: {
+      event_id: "00000000-0000-4000-8000-000000000099",
+      authorization_revision: 2, extended_deadline: "2027-01-08",
     },
+  }));
+  assert.equal(extensionReadbackMatches(mismatchedEvent, receipt, "2027-01-05", CLAIM_ID), false);
+  const later = contextWith(extensionEvidence({
+    effective_deadline: "2027-01-09",
+    latest_extension: {
+      event_id: "00000000-0000-4000-8000-000000000099",
+      authorization_revision: 3, extended_deadline: "2027-01-09",
+    },
+  }), { authorization_revision: 3 });
+  assert.equal(extensionReadbackMatches(later, receipt, "2027-01-05", CLAIM_ID), true);
+  const noExtension = contextWith(extensionEvidence({ latest_extension: null }));
+  assert.equal(extensionReadbackMatches(noExtension, receipt, "2027-01-05", CLAIM_ID), false);
+});
+
+test("extension settlement distinguishes current, historical and unresolved readback", () => {
+  const receipt = extensionReceipt();
+  const visit = readVisitDetail({ ...operational, ...clinical }, VISIT_ID, true);
+  const input = {
+    visit, claimId: CLAIM_ID, frozenApprovedDeadline: "2027-01-05", receipt,
   };
-  assert.equal(extensionReadbackMatches(context, receipt, "2027-01-05"), true);
-  // Frozen terms moved, extension absent, or stale authorization: no match.
-  assert.equal(extensionReadbackMatches(context, receipt, "2027-01-06"), false);
-  const noExtension = {
-    ...context,
-    followup_control: { ...context.followup_control!, current_extension: null },
-  };
-  assert.equal(extensionReadbackMatches(noExtension, receipt, "2027-01-05"), false);
-  const stale = {
-    ...context,
-    followup_control: { ...context.followup_control!, authorization_revision: 0 },
-  };
-  assert.equal(extensionReadbackMatches(stale, receipt, "2027-01-05"), false);
+  assert.equal(extensionSettlement({ ...input, target: contextWith(extensionEvidence()) }), "current");
+  assert.equal(extensionSettlement({
+    ...input, target: contextWith(null, { claim_revision: 3 }),
+  }), "unresolved");
+  assert.equal(extensionSettlement({
+    ...input, target: contextWith(null, { claim_revision: 3 }, { status: "Completed", revision: 6 }),
+  }), "historical");
+  assert.equal(extensionSettlement({
+    ...input, target: contextWith(null, {}, { status: "In Examination", revision: 6 }),
+  }), "unresolved");
+  assert.equal(extensionSettlement({
+    ...input, target: contextWith(extensionEvidence(), { approved_deadline: "2027-01-06" }),
+  }), "unresolved");
 });

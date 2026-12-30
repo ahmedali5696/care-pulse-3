@@ -5,8 +5,9 @@ import { useTranslations } from "next-intl";
 import { ApiError } from "../../lib/api";
 import { useProtectedSession } from "../clinic-shell";
 import {
-  CLINICAL_FIELDS, changedClinicalFields, draftFromVisit, hasUnsavedClinical,
-  readClinicalReceipt, type ClinicalDraft, type MutationReceipt, type VisitDetail,
+  CLINICAL_FIELDS, authoredClinicalValue, clinicalEditPatch, readClinicalReceipt,
+  reconcileClinicalEdits, type ClinicalDraft, type ClinicalEdits,
+  type ClinicalField, type MutationReceipt, type VisitDetail,
 } from "./visit-model";
 import { useVisitCommand } from "./visit-command";
 import styles from "./visits.module.css";
@@ -18,11 +19,22 @@ export type ClinicalFormHandle = {
   focusEditor: () => void;
 };
 
+function displayedDraft(
+  visit: VisitDetail, edits: ClinicalEdits, conflicts: ClinicalField[],
+): ClinicalDraft {
+  const draft = {} as ClinicalDraft;
+  for (const field of CLINICAL_FIELDS) {
+    const edit = conflicts.includes(field) ? undefined : edits[field];
+    draft[field] = edit ? (edit.intent ?? "") : (authoredClinicalValue(visit, field) ?? "");
+  }
+  return draft;
+}
+
 /**
- * Doctor-only explicit-save documentation. Only changed permitted fields are
- * submitted with the current Visit revision; post-terminal corrections keep
- * the terminal state. The parent owns the unsaved-edit gate before either
- * terminal action through the registered handle.
+ * Doctor-only explicit-save documentation. Each edited field keeps its
+ * baseline, local intent and fresh verified server value so a refresh never
+ * mixes stale intent with a new revision. Only resolved changed fields are
+ * submitted; post-terminal corrections keep the terminal state.
  */
 export function ClinicalForm({ visit, stale, onSaved, registerHandle }: {
   visit: VisitDetail;
@@ -33,23 +45,26 @@ export function ClinicalForm({ visit, stale, onSaved, registerHandle }: {
   const t = useTranslations("visit");
   const { recovery } = useProtectedSession();
   const command = useVisitCommand<MutationReceipt>(visit);
-  const [draft, setDraft] = useState<ClinicalDraft>(() => draftFromVisit(visit));
+  const [edits, setEdits] = useState<ClinicalEdits>({});
+  const [conflicts, setConflicts] = useState<ClinicalField[]>([]);
   const [notice, setNotice] = useState<{ role: "status" | "alert"; key: string } | null>(null);
   const firstField = useRef<HTMLTextAreaElement>(null);
   const settled = useRef<((saved: boolean, unknown?: boolean) => void) | null>(null);
   const unknownNotified = useRef(false);
   const formId = useId();
   const terminal = visit.status !== "In Examination";
-  const dirty = hasUnsavedClinical(visit, draft);
+  const draft = displayedDraft(visit, edits, conflicts);
+  const dirty = Object.keys(edits).length > 0 || conflicts.length > 0;
   // Stale (unrevalidated) facts keep the draft mounted but block saving.
-  const locked = recovery.locked || command.pending || stale;
+  const locked = recovery.locked || command.pending || stale || conflicts.length > 0;
 
-  const baseline = useRef(visit);
   useEffect(() => {
-    // Adopt a refreshed baseline only when no unsaved draft would be lost;
-    // a conflict refetch must not silently discard same-authority work.
-    if (!hasUnsavedClinical(baseline.current, draft)) setDraft(draftFromVisit(visit));
-    baseline.current = visit;
+    if (Object.keys(edits).length === 0) return;
+    // Reconcile against each freshly verified Visit; the server value decides
+    // whether an authored edit survives, is already applied, or needs a choice.
+    const next = reconcileClinicalEdits(visit, edits, conflicts);
+    setEdits(next.edits);
+    setConflicts(next.conflicts);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visit]);
 
@@ -62,23 +77,56 @@ export function ClinicalForm({ visit, stale, onSaved, registerHandle }: {
     }
   }, [command.unknown]);
 
+  function changeField(field: ClinicalField, value: string) {
+    if (recovery.isLocked()) return;
+    setEdits(previous => ({
+      ...previous,
+      [field]: { baseline: authoredClinicalValue(visit, field), intent: value === "" ? null : value },
+    }));
+    setConflicts(previous => previous.filter(item => item !== field));
+  }
+
+  function resolveConflict(field: ClinicalField, keepEdit: boolean) {
+    setConflicts(previous => previous.filter(item => item !== field));
+    if (keepEdit) {
+      setEdits(previous => previous[field] ? {
+        ...previous,
+        [field]: { ...previous[field]!, baseline: authoredClinicalValue(visit, field) },
+      } : previous);
+    } else {
+      setEdits(previous => {
+        const next = { ...previous };
+        delete next[field];
+        return next;
+      });
+    }
+  }
+
   function save(onSettled?: (saved: boolean, unknown?: boolean) => void) {
-    const changed = changedClinicalFields(visit, draft);
-    if (Object.keys(changed).length === 0) { onSettled?.(true); return; }
-    if (recovery.isLocked() || command.pending || stale) { onSettled?.(false); return; }
+    const patch = clinicalEditPatch(edits, conflicts);
+    if (Object.keys(patch).length === 0) { onSettled?.(true); return; }
+    if (recovery.isLocked() || command.pending || stale || conflicts.length > 0) {
+      onSettled?.(false);
+      return;
+    }
     settled.current = onSettled ?? null;
     unknownNotified.current = false;
     setNotice(null);
     command.send("PATCH", `/api/visits/${visit.visit_id}`, {
-      ...changed, expected_visit_revision: visit.visit_revision,
+      ...patch, expected_visit_revision: visit.visit_revision,
     }, {
       validate: data => readClinicalReceipt(data, visit),
       verifyCurrent: (current, receipt) =>
         current.status === receipt.status &&
         current.visit_revision >= receipt.visit_revision &&
         CLINICAL_FIELDS.every(field =>
-          !(field in changed) || (current.clinical?.[field] ?? null) === changed[field]),
+          !(field in patch) || (current.clinical?.[field] ?? null) === patch[field]),
       onConfirmed: () => {
+        setEdits(previous => {
+          const next = { ...previous };
+          for (const field of Object.keys(patch) as ClinicalField[]) delete next[field];
+          return next;
+        });
         setNotice({ role: "status", key: "clinicalSaved" });
         const callback = settled.current; settled.current = null;
         onSaved();
@@ -98,13 +146,13 @@ export function ClinicalForm({ visit, stale, onSaved, registerHandle }: {
     registerHandle({
       dirty,
       save: onSettled => save(onSettled),
-      discard: () => { setDraft(draftFromVisit(visit)); setNotice(null); },
+      discard: () => { setEdits({}); setConflicts([]); setNotice(null); },
       focusEditor: () => firstField.current?.focus(),
     });
     return () => registerHandle(null);
-    // The handle must always close over the current draft and visit.
+    // The handle must always close over the current edits and visit.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dirty, draft, visit, command.pending, stale]);
+  }, [dirty, edits, conflicts, visit, command.pending, stale]);
 
   return <section className={styles.panel} aria-labelledby={`${formId}-title`}>
     <h2 id={`${formId}-title`} tabIndex={-1}>{t(terminal ? "correctTitle" : "clinicalTitle")}</h2>
@@ -116,16 +164,24 @@ export function ClinicalForm({ visit, stale, onSaved, registerHandle }: {
       {notice?.role === "alert" ? t(notice.key) : null}
     </p>
     {dirty && <p role="status" className={styles.muted}>{t("unsavedChanges")}</p>}
+    {conflicts.length > 0 && <div role="alert" className={styles.error}>
+      <h3>{t("conflictTitle")}</h3>
+      <p>{t("conflictHint")}</p>
+      {conflicts.map(field => <div key={field} className={styles.actions}>
+        <span>{t(`fields.${field}`)}</span>
+        <button type="button" className="button-secondary"
+          onClick={() => resolveConflict(field, false)}>{t("useCurrentValue")}</button>
+        <button type="button" className="button-secondary"
+          onClick={() => resolveConflict(field, true)}>{t("keepMyEdit")}</button>
+      </div>)}
+    </div>}
     <form aria-busy={command.pending} onSubmit={event => { event.preventDefault(); save(); }}>
       <div className={styles.fields}>
         {CLINICAL_FIELDS.map((field, index) => <div className={styles.field} key={field}>
           <label htmlFor={`${formId}-${field}`}>{t(`fields.${field}`)}</label>
           <textarea id={`${formId}-${field}`} ref={index === 0 ? firstField : undefined}
             dir="auto" value={draft[field]} disabled={locked}
-            onChange={event => {
-              if (recovery.isLocked()) return;
-              setDraft(previous => ({ ...previous, [field]: event.target.value }));
-            }} />
+            onChange={event => changeField(field, event.target.value)} />
         </div>)}
       </div>
       <div className={styles.actions}>

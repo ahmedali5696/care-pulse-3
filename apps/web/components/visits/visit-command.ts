@@ -4,9 +4,11 @@ import {
   ApiError, createCommand, type ApiEnvelope, type bindProtectedRequest,
 } from "../../lib/api";
 import { useGuardedCommand } from "../appointments/guarded-command";
+import type { GuardedEvidence } from "../appointments/guarded-recovery";
 import { useProtectedSession } from "../clinic-shell";
 import { readVisitDetail, type VisitDetail } from "./visit-model";
 
+type ProtectedRequest = ReturnType<typeof bindProtectedRequest>;
 export type VisitCommandOptions<T> = {
   validate: (data: T) => T;
   /** Current-state facts the confirmed receipt must still match. */
@@ -15,11 +17,12 @@ export type VisitCommandOptions<T> = {
    * Readback against a different authorized record when the Visit read
    * cannot observe the settled state (confirmed-claim extension).
    */
-  verifyReadback?: (
-    receipt: T, signal: AbortSignal,
-    request: ReturnType<typeof bindProtectedRequest>,
-  ) => Promise<boolean>;
-  onConfirmed: (receipt: T) => void;
+  verifyReadback?: (receipt: T, signal: AbortSignal, request: ProtectedRequest) => Promise<boolean>;
+  /** One settlement decision used by attached and detached recovery. */
+  verifyEvidence?: (receipt: T, signal: AbortSignal, request: ProtectedRequest) => Promise<GuardedEvidence>;
+  /** Exact selection re-establishment before an unknown-outcome replay. */
+  reconcileSelection?: (signal: AbortSignal, request: ProtectedRequest) => Promise<void>;
+  onConfirmed: (receipt: T, evidence: GuardedEvidence) => void;
   onConflict?: () => void;
   onDefinitiveError: (error: unknown) => void;
 };
@@ -42,6 +45,10 @@ export function useVisitCommand<T>(visit: VisitDetail) {
     guarded.send(command, {
       validate: options.validate,
       reconcile: async (signal, request) => {
+        if (options.reconcileSelection) {
+          await options.reconcileSelection(signal, request);
+          return;
+        }
         const { data } = await request<ApiEnvelope<unknown>>(
           `/api/visits/${visit.visit_id}`, { signal });
         const current = readVisitDetail(data, visit.visit_id, doctor);
@@ -53,6 +60,7 @@ export function useVisitCommand<T>(visit: VisitDetail) {
         }
       },
       verify: async (receipt, signal, request) => {
+        if (options.verifyEvidence) return await options.verifyEvidence(receipt, signal, request);
         if (options.verifyReadback) {
           if (!await options.verifyReadback(receipt, signal, request)) {
             throw new ApiError(503, "UNAVAILABLE");

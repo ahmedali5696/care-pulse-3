@@ -194,7 +194,9 @@ function Evidence({ evidence }: { evidence: RecoveryEvidence }) {
       <div><dt>{queue("recoveryCurrentState")}</dt>
         <dd>{queue(evidence.current.paused ? "paused" : "open")} · {queue("controlRevision")} {evidence.current.control_revision}</dd></div>}
   </dl>;
-  if (evidence.kind === "visit") return <dl>
+  if (evidence.kind === "visit" || evidence.kind === "extension-historical") return <dl>
+    {evidence.kind === "extension-historical" &&
+      <p role="status">{visit("extensionHistoricalSettled")}</p>}
     <div><dt>{visit("status")}</dt>
       <dd>{visit.has("values." + evidence.status) ? visit("values." + evidence.status) : evidence.status}</dd></div>
     <div><dt>{visit("serviceDate")}</dt><dd>{formatCairoDate(evidence.serviceDate, locale)}</dd></div>
