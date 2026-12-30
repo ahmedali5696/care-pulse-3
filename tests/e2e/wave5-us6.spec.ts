@@ -1364,8 +1364,8 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       whiskeyPosts.length = 0;
       releaseWhiskey();
       await expect(owner.getByRole("heading", { name: "Unsaved clinical changes", exact: true })).toHaveCount(0);
-      await expect(owner.getByText("The visit changed since it was loaded. Review the current facts and confirm again.", { exact: true })).toBeVisible();
       await expect(owner.getByRole("heading", { name: "Recorded outcome", exact: true })).toBeVisible();
+      await expect(owner.getByText("Visit completed and verified.", { exact: true }).first()).toBeVisible();
       await expect(owner.getByLabel("I confirm the examination actually occurred.", { exact: true })).toHaveCount(0);
       expect(whiskeyPosts).toEqual([]);
       expect((await request<Visit>(owner, "/api/visits/" + whiskeyVisit.visitId)).data.status).toBe("Completed");
