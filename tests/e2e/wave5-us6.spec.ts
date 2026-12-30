@@ -686,6 +686,9 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
     const bContext = await browser.newContext({ baseURL: origin, locale: "en-US" });
     const b = await bContext.newPage();
     try {
+      // The C6 logins share the runner source bucket (4 attempts/10 min);
+      // reset only that synthetic bucket, mirroring activate().
+      if (privateFixture(["clear-source"]) !== "SOURCE_RESET") throw new Error("Synthetic U-06 source reset unavailable");
       await login(b, ownerEmail, password);
       const markerB = (await request<Session>(b, "/api/session")).data.session_marker;
       const cookiesB = await bContext.cookies();
@@ -722,6 +725,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       for (const entry of cookiesB) expect(sentCookies[entry.name]).toBe(entry.value);
       expect((await request<Visit>(b, "/api/visits/" + indiaVisit.visitId)).data.diagnosis ?? null).toBeNull();
       await owner.unroute("**/api/visits/" + indiaVisit.visitId);
+      if (privateFixture(["clear-source"]) !== "SOURCE_RESET") throw new Error("Synthetic U-06 source reset unavailable");
       await login(owner, ownerEmail, password);
       const indiaDetail = await request<Appointment>(owner, "/api/appointments/" + indiaVisit.appointment.id);
       const indiaCurrent = await request<Visit>(owner, "/api/visits/" + indiaVisit.visitId);
@@ -796,6 +800,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       expect((await request<Visit>(b, "/api/visits/" + kiloVisit.visitId)).data.diagnosis).toBe("Synthetic replay replacement");
       expect((await request<Visit>(b, "/api/visits/" + kiloVisit.visitId)).revision).toBe(kiloCommitted.revision);
       await owner.unroute("**/api/visits/" + kiloVisit.visitId);
+      if (privateFixture(["clear-source"]) !== "SOURCE_RESET") throw new Error("Synthetic U-06 source reset unavailable");
       await login(owner, ownerEmail, password);
       const kiloDetail = await request<Appointment>(owner, "/api/appointments/" + kiloVisit.appointment.id);
       const kiloCurrent = await request<Visit>(owner, "/api/visits/" + kiloVisit.visitId);
