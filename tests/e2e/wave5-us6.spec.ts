@@ -698,13 +698,18 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       // route.fetch, because guarded recovery reads before it replays; the
       // two witnesses are distinct and neither substitutes for the other.
       await ownerContext.addCookies(cookiesB);
+      const jarCookies = await ownerContext.cookies();
+      for (const entry of cookiesB) {
+        expect(jarCookies.find(cookie => cookie.name === entry.name)?.value).toBe(entry.value);
+      }
       let observedMarker = "";
       let observedCookies = "";
-      owner.on("request", outgoing => {
-        if (outgoing.method() === "PATCH" && outgoing.url().includes("/api/visits/" + indiaVisit.visitId)) {
-          observedMarker = outgoing.headers()["x-carepulse-expected-session"] ?? "";
-          observedCookies = outgoing.headers()["cookie"] ?? "";
+      await owner.route("**/api/visits/" + indiaVisit.visitId, async route => {
+        if (route.request().method() === "PATCH") {
+          observedMarker = route.request().headers()["x-carepulse-expected-session"] ?? "";
+          observedCookies = route.request().headers()["cookie"] ?? "";
         }
+        await route.continue();
       });
       await owner.getByLabel("Diagnosis", { exact: true }).fill("Synthetic replacement denied");
       await owner.getByRole("button", { name: "Save clinical documentation", exact: true }).click();
@@ -716,6 +721,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       }));
       for (const entry of cookiesB) expect(sentCookies[entry.name]).toBe(entry.value);
       expect((await request<Visit>(b, "/api/visits/" + indiaVisit.visitId)).data.diagnosis ?? null).toBeNull();
+      await owner.unroute("**/api/visits/" + indiaVisit.visitId);
       await login(owner, ownerEmail, password);
       const indiaDetail = await request<Appointment>(owner, "/api/appointments/" + indiaVisit.appointment.id);
       const indiaCurrent = await request<Visit>(owner, "/api/visits/" + indiaVisit.visitId);
