@@ -7,6 +7,7 @@ import { ApiError, type apiRequest, type ApiEnvelope } from "../../lib/api";
 import { formatCairoDate, formatCairoInstant, parseQualifiedInstant } from "../../lib/format";
 import { useProtectedSession } from "../clinic-shell";
 import { rememberVisitHandoff } from "../visits/visit-handoff";
+import { canonicalDate } from "../visits/visit-model";
 import styles from "./patients.module.css";
 
 type Appointment = {
@@ -66,9 +67,9 @@ function HistoryEntries({ entries }: { entries: HistoryEntry[] }) {
     {entries.length === 0 ? <p className={styles.muted}>{t("emptyChanges")}</p> : <ol className={styles.list}>
       {entries.map(entry => <li className={styles.row} key={entry.appointment_revision}>
         <div className={styles.identity}>
-          <strong>{label(entry.action)} · {t("revision")} {entry.appointment_revision}</strong>
-          <span>{t("previous")}: {entry.old_status === null ? t("notApplicable") : `${label(entry.old_status)} · ${date(entry.old_service_date)} · ${t("number")} ${entry.old_number}`}</span>
-          <span>{t("current")}: {label(entry.new_status)} · {date(entry.new_service_date)} · {t("number")} {entry.new_number}</span>
+          <strong>{label(entry.action)} Â· {t("revision")} {entry.appointment_revision}</strong>
+          <span>{t("previous")}: {entry.old_status === null ? t("notApplicable") : `${label(entry.old_status)} Â· ${date(entry.old_service_date)} Â· ${t("number")} ${entry.old_number}`}</span>
+          <span>{t("current")}: {label(entry.new_status)} Â· {date(entry.new_service_date)} Â· {t("number")} {entry.new_number}</span>
         </div>
       </li>)}
     </ol>}
@@ -114,6 +115,7 @@ function AppointmentDetails({ appointmentId, patientId, patientName, onClose }: 
   const [phase, setPhase] = useState<"loading" | "ready" | "unavailable">("loading");
   const [visit, setVisit] = useState<VisitState>({ phase: "loading" });
   const [sourceVisit, setSourceVisit] = useState<VisitState>({ phase: "loading" });
+  const [authoritativeCairoDate, setAuthoritativeCairoDate] = useState<string | null>(null);
 
   const reopen = useCallback(async () => {
     request.current?.abort();
@@ -121,6 +123,7 @@ function AppointmentDetails({ appointmentId, patientId, patientName, onClose }: 
     request.current = controller;
     const signal = AbortSignal.any([controller.signal, sessionSignal, AbortSignal.timeout(15_000)]);
     setDetail(null);
+    setAuthoritativeCairoDate(null);
     setPhase("loading");
     setVisit({ phase: "loading" });
     setSourceVisit({ phase: "loading" });
@@ -131,6 +134,16 @@ function AppointmentDetails({ appointmentId, patientId, patientName, onClose }: 
       if (fresh.ends_at !== null) parseQualifiedInstant(fresh.ends_at);
       signal.throwIfAborted();
       setDetail(fresh);
+      if (fresh.status === "In Examination") {
+        try {
+          const day = await protectedRequest<ApiEnvelope<{ current_service_date?: unknown }>>(
+            `/api/reconciliation?date=${fresh.service_date}&limit=1`, { signal });
+          if (canonicalDate(day.data.current_service_date)) {
+            signal.throwIfAborted();
+            setAuthoritativeCairoDate(day.data.current_service_date);
+          }
+        } catch { if (!signal.aborted && !sessionSignal.aborted) setAuthoritativeCairoDate(null); }
+      }
       setPhase("ready");
       try {
         const verified = await verifyOwnVisit(fresh, protectedRequest, signal);
@@ -177,6 +190,7 @@ function AppointmentDetails({ appointmentId, patientId, patientName, onClose }: 
             appointmentId: detail.id, patientId: detail.patient_id,
             doctorStaffId: detail.doctor_staff_id, serviceDate: detail.service_date,
             patientName, bookingNumber: detail.number, lane: detail.lane,
+            authoritativeCairoDate: authoritativeCairoDate ?? undefined,
           });
         }}>{t("openVisit")}</Link>
     </div>}
@@ -191,6 +205,7 @@ function AppointmentDetails({ appointmentId, patientId, patientName, onClose }: 
             patientName, confirmedAppointmentId: detail.id,
             confirmedClaimId: detail.followup_control?.claim_id,
             confirmedApprovedDeadline: detail.followup_control?.approved_deadline ?? undefined,
+            authoritativeCairoDate: authoritativeCairoDate ?? undefined,
           });
         }}>{t("openConfirmedSource")}</Link>
     </div>}
@@ -252,8 +267,8 @@ export function PatientHistory({ patientId, patientName }: { patientId: string; 
     {!!listing?.items.length && <ul className={styles.list}>
         {listing.items.map(appointment => <li key={appointment.id} className={styles.row}>
           <div className={styles.identity}>
-            <strong>{date(appointment.service_date)} · {t("number")} {appointment.number}</strong>
-            <span>{label(appointment.status)} · {label(appointment.service_type)} · {label(appointment.classification)}</span>
+            <strong>{date(appointment.service_date)} Â· {t("number")} {appointment.number}</strong>
+            <span>{label(appointment.status)} Â· {label(appointment.service_type)} Â· {label(appointment.classification)}</span>
             <bdi dir="ltr" className={`${styles.numeric} ${styles.muted}`}>{appointment.id}</bdi>
           </div>
           <button type="button" className="button-secondary" aria-expanded={selected?.id === appointment.id}

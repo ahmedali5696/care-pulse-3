@@ -1,6 +1,7 @@
 """B-16 real browser sessions, BFF signing and disjoint Visit authority."""
 
 import json
+from datetime import date, timedelta
 from hashlib import sha256
 from types import SimpleNamespace
 from urllib.error import HTTPError
@@ -204,6 +205,76 @@ def _seed_legacy_receipt(tenant, actor, visit, key, body):
     finally:
         engine.dispose()
     return {"data": projection, "revision": 0}
+
+
+def _confirmed_followup_target(sessions, actor):
+    """Complete a new examination and book its confirmed Follow-up claim."""
+    admitted = _admitted_visit(sessions)
+    visit = admitted["visit_id"]
+    status, detail = browser_request(actor, f"/api/visits/{visit}")
+    assert status == 200, detail
+    status, appointment = browser_request(
+        actor, f"/api/appointments/{admitted['appointment_id']}"
+    )
+    assert status == 200, appointment
+    status, completed = browser_request(
+        actor,
+        f"/api/visits/{visit}/complete",
+        method="POST",
+        body={
+            "examination_occurred": True,
+            "expected_visit_revision": detail["revision"],
+            "expected_appointment_revision": appointment["revision"],
+        },
+        key=str(uuid4()),
+    )
+    assert status == 200, completed
+    day = (
+        date.fromisoformat(appointment["data"]["service_date"]) + timedelta(days=2)
+    ).isoformat()
+    status, qualified = browser_request(
+        actor,
+        f"/api/appointments/{appointment['data']['id']}?intended_service_date={day}",
+    )
+    assert status == 200, qualified
+    qualification = qualified["data"]["followup_qualification"]
+    quote = qualification["price_quote"]
+    status, slots = browser_request(actor, f"/api/slots?service_date={day}")
+    assert status == 200, slots
+    status, target = browser_request(
+        actor,
+        "/api/appointments",
+        method="POST",
+        body={
+            "patient_id": appointment["data"]["patient_id"],
+            "service_date": day,
+            "requested_service_type": "FOLLOW_UP",
+            "discount": {
+                "discount_type": "NONE",
+                "discount_value": "0",
+                "discount_reason": None,
+            },
+            "expected_base_egp": quote["base_egp"],
+            "expected_net_egp": quote["net_egp"],
+            "expected_price_revision": quote["price_revision"],
+            "expected_schedule_revision": slots["data"]["schedule_revision"],
+            "expected_followup_revision": quote["followup_revision"],
+            "source_visit_id": qualification["source_visit_id"],
+            "expected_source_decision_revision": qualification[
+                "source_decision_revision"
+            ],
+            "expected_visit_revision": qualification["visit_revision"],
+        },
+        key=str(uuid4()),
+    )
+    assert status == 201, target
+    status, target_detail = browser_request(
+        actor, f"/api/appointments/{target['data']['id']}"
+    )
+    assert status == 200, target_detail
+    control = target_detail["data"]["followup_control"]
+    assert control is not None and control["approved_deadline"] is not None
+    return visit, target["data"]["id"], control
 
 
 def test_browser_visit_patch_families_sign_original_bytes_and_preserve_source_replay(
@@ -464,3 +535,48 @@ def test_visit_writes_reject_replaced_session_before_dispatch_and_at_replay(
         200,
     )
     assert decided["data"]["actor_role"] == "DOCTOR_OWNER"
+
+    # Doctor exceptional cancellation pair under the original session marker.
+    second = _admitted_visit(sessions)
+    second_visit = UUID(second["visit_id"])
+    second_path = f"/api/visits/{second_visit}"
+    status, second_initial = browser_request(current, second_path)
+    assert status == 200, second_initial
+    cancelled = exercise(
+        "POST",
+        second_path + "/cancel-exceptional",
+        {
+            "reason": "Synthetic R02 exceptional cancellation",
+            "expected_visit_revision": second_initial["revision"],
+            "expected_appointment_revision": second_initial["data"][
+                "appointment_revision"
+            ],
+        },
+        200,
+    )
+    assert cancelled["data"]["status"] == "Cancelled"
+
+    # Confirmed-claim extension pair under the original session marker.
+    source_visit, target_id, control = _confirmed_followup_target(sessions, current)
+    status, latest_visit = browser_request(current, f"/api/visits/{source_visit}")
+    assert status == 200, latest_visit
+    extension_path = f"/api/visits/{source_visit}/extend-followup"
+    extended = exercise(
+        "POST",
+        extension_path,
+        {
+            "appointment_id": target_id,
+            "extended_deadline": (
+                date.fromisoformat(control["approved_deadline"]) + timedelta(days=3)
+            ).isoformat(),
+            "reason": "Synthetic R02 confirmed extension",
+            "expected_visit_revision": latest_visit["revision"],
+            "expected_claim_revision": control["claim_revision"],
+            "expected_source_decision_revision": control["source_decision_revision"],
+            "expected_followup_revision": control["followup_revision"],
+            "expected_authorization_revision": control["authorization_revision"],
+            "expected_appointment_revision": control["target_revision"],
+        },
+        201,
+    )
+    assert extended["data"]["claim_id"] == control["claim_id"]

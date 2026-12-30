@@ -676,6 +676,112 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       expected_visit_revision: hotelCurrent.revision,
     });
 
+    console.log("US6_PHASE c6-lost-response-and-replacement");
+    const india = await patient(owner, "India");
+    const indiaVisit = await admitEmergency(owner, india);
+    await owner.goto("/visits/" + indiaVisit.visitId);
+    await expect(owner.getByRole("heading", { name: "Clinical documentation", exact: true })).toBeVisible();
+    const markerA = (await request<Session>(owner, "/api/session")).data.session_marker;
+    const cookieA = (await ownerContext.cookies()).map(entry => `${entry.name}=${entry.value}`).join("; ");
+    const bContext = await browser.newContext({ baseURL: origin, locale: "en-US" });
+    const b = await bContext.newPage();
+    try {
+      await login(b, ownerEmail, password);
+      const markerB = (await request<Session>(b, "/api/session")).data.session_marker;
+      const cookieB = (await bContext.cookies()).map(entry => `${entry.name}=${entry.value}`).join("; ");
+      expect(markerB).not.toBe(markerA);
+      expect(cookieB).not.toBe(cookieA);
+      let observedCookie = "";
+      let observedMarker = "";
+      await owner.route("**/api/visits/" + indiaVisit.visitId, async route => {
+        if (route.request().method() === "PATCH") {
+          observedCookie = route.request().headers()["cookie"] ?? "";
+          observedMarker = route.request().headers()["x-carepulse-expected-session"] ?? "";
+          await route.continue({ headers: { ...route.request().headers(), cookie: cookieB } });
+        } else await route.continue();
+      });
+      await owner.getByLabel("Diagnosis", { exact: true }).fill("Synthetic replacement denied");
+      await owner.getByRole("button", { name: "Save clinical documentation", exact: true }).click();
+      await owner.waitForURL(origin + "/auth/login");
+      expect(observedCookie).toBe(cookieB);
+      expect(observedMarker).toBe(markerA);
+      expect((await ownerContext.cookies()).map(entry => `${entry.name}=${entry.value}`).join("; ")).toBe(cookieA);
+      expect((await request<Visit>(b, "/api/visits/" + indiaVisit.visitId)).data.diagnosis ?? null).toBeNull();
+      await owner.unroute("**/api/visits/" + indiaVisit.visitId);
+      await login(owner, ownerEmail, password);
+
+      const julia = await patient(owner, "Julia");
+      const juliaVisit = await admitEmergency(owner, julia);
+      await owner.goto("/visits/" + juliaVisit.visitId);
+      await expect(owner.getByRole("heading", { name: "Clinical documentation", exact: true })).toBeVisible();
+      let suppressedCommits = 0;
+      let juliaPatches = 0;
+      owner.on("request", outgoing => {
+        if (outgoing.method() === "PATCH" && outgoing.url().includes("/api/visits/" + juliaVisit.visitId)) juliaPatches += 1;
+      });
+      await owner.route("**/api/visits/" + juliaVisit.visitId, async route => {
+        if (route.request().method() === "PATCH" && suppressedCommits === 0) {
+          suppressedCommits += 1;
+          const upstream = await route.fetch();
+          expect(upstream.status()).toBe(200);
+          await route.abort("failed");
+        } else await route.continue();
+      });
+      await owner.getByLabel("Diagnosis", { exact: true }).fill("Synthetic committed lost response");
+      await owner.getByRole("button", { name: "Save clinical documentation", exact: true }).click();
+      await expect(owner.getByText("The outcome is not yet confirmed. Check the original request before making another change.", { exact: true })).toBeVisible();
+      expect((await request<Visit>(owner, "/api/visits/" + juliaVisit.visitId)).data.diagnosis).toBe("Synthetic committed lost response");
+      await owner.getByRole("button", { name: "Check original request", exact: true }).click();
+      await expect(owner.getByText("Clinical documentation saved and verified.", { exact: true })).toBeVisible();
+      expect(suppressedCommits).toBe(1);
+      expect(juliaPatches).toBe(2);
+      await owner.unroute("**/api/visits/" + juliaVisit.visitId);
+      const juliaDetail = await request<Appointment>(owner, "/api/appointments/" + juliaVisit.appointment.id);
+      const juliaCurrent = await request<Visit>(owner, "/api/visits/" + juliaVisit.visitId);
+      await request(owner, "/api/visits/" + juliaVisit.visitId + "/complete", "POST", {
+        examination_occurred: true,
+        expected_appointment_revision: juliaDetail.revision,
+        expected_visit_revision: juliaCurrent.revision,
+      });
+
+      const kilo = await patient(owner, "Kilo");
+      const kiloVisit = await admitEmergency(owner, kilo);
+      await owner.goto("/visits/" + kiloVisit.visitId);
+      await expect(owner.getByRole("heading", { name: "Clinical documentation", exact: true })).toBeVisible();
+      let kiloSuppressed = 0;
+      let kiloReplayCookie = "";
+      await owner.route("**/api/visits/" + kiloVisit.visitId, async route => {
+        const method = route.request().method();
+        if (method === "PATCH" && kiloSuppressed === 0) {
+          kiloSuppressed += 1;
+          const upstream = await route.fetch();
+          expect(upstream.status()).toBe(200);
+          await route.abort("failed");
+        } else if (method === "PATCH") {
+          kiloReplayCookie = route.request().headers()["cookie"] ?? "";
+          await route.continue({ headers: { ...route.request().headers(), cookie: cookieB } });
+        } else await route.continue();
+      });
+      await owner.getByLabel("Diagnosis", { exact: true }).fill("Synthetic replay replacement");
+      await owner.getByRole("button", { name: "Save clinical documentation", exact: true }).click();
+      await expect(owner.getByText("The outcome is not yet confirmed. Check the original request before making another change.", { exact: true })).toBeVisible();
+      await owner.getByRole("button", { name: "Check original request", exact: true }).click();
+      await owner.waitForURL(origin + "/auth/login");
+      expect(kiloReplayCookie).toBe(cookieB);
+      expect((await request<Visit>(b, "/api/visits/" + kiloVisit.visitId)).data.diagnosis).toBe("Synthetic replay replacement");
+      await owner.unroute("**/api/visits/" + kiloVisit.visitId);
+      await login(owner, ownerEmail, password);
+      const kiloDetail = await request<Appointment>(owner, "/api/appointments/" + kiloVisit.appointment.id);
+      const kiloCurrent = await request<Visit>(owner, "/api/visits/" + kiloVisit.visitId);
+      await request(owner, "/api/visits/" + kiloVisit.visitId + "/complete", "POST", {
+        examination_occurred: true,
+        expected_appointment_revision: kiloDetail.revision,
+        expected_visit_revision: kiloCurrent.revision,
+      });
+    } finally {
+      await bContext.close();
+    }
+
     console.log("US6_PHASE older-active-reopen-arabic");
     const golf = await patient(owner, "Golf");
     const golfVisit = await admitEmergency(owner, golf);
