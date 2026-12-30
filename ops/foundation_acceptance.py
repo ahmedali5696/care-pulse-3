@@ -150,6 +150,32 @@ def us2_pagination_markers(lines: Iterable[str]) -> Iterator[str]:
             yield f"US2_PAGINATION {marker[1]} {marker[2]}={marker[3]}"
 
 
+_BROWSER_MARKER_PATTERNS = (
+    re.compile(r"US[1-6]_PHASE [a-z0-9]+(?:-[a-z0-9]+)*"),
+    re.compile(r"US[1-6]_AWAIT (?:begin|end|reject) [a-z0-9-]+(?: ms=[0-9]+)?"),
+    re.compile(r"US[1-6]_BFCACHE (?:RESTORED|NOT_RESTORED)"),
+    re.compile(
+        r"BFCACHE_NATIVE_(?:RESTORED|NOT_RESTORED_UNVERIFIED"
+        r"|FILE_LINES [0-9]+|FILE_ABSENT"
+        r"|REASON (?:[a-z][a-z-]{0,79}|redacted|unavailable))"
+    ),
+)
+
+
+def browser_marker_lines(lines: Iterable[str]) -> Iterator[str]:
+    """Yield only canonical allowlisted browser markers, emitted verbatim.
+
+    A line publishes only when its entire stripped content matches one
+    fixed marker grammar. Reporter-prefixed, embedded, or credential-like
+    text is dropped, never echoed. Publication is observational only: it
+    cannot turn a failed run into a successful one.
+    """
+    for raw in lines:
+        line = re.sub(r"\x1b\[[0-9;]*m|\x1b\[[0-?]*[ -/]*[@-~]", "", raw).strip()
+        if any(pattern.fullmatch(line) for pattern in _BROWSER_MARKER_PATTERNS):
+            yield line
+
+
 _U04_APPOINTMENT_WITNESSES = frozenset(
     [
         "appointment-number",
@@ -663,7 +689,17 @@ def _publish_acceptance(env: dict[str, str]) -> None:
 
 
 def main(argv: list[str], env: dict[str, str]) -> None:
-    if argv == ["validate-request"]:
+    if len(argv) == 3 and argv[0] == "publish-browser-markers":
+        for source in (Path(argv[1]), Path(argv[2])):
+            try:
+                lines = source.read_text(
+                    encoding="utf-8", errors="replace"
+                ).splitlines()
+            except OSError:
+                continue
+            for marker in browser_marker_lines(lines):
+                print(marker)
+    elif argv == ["validate-request"]:
         result = validate_request(env)
         _assert_checkout_sha(result["candidate_sha"])
         output_path = env.get("GITHUB_OUTPUT", "")

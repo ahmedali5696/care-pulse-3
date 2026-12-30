@@ -584,6 +584,44 @@ def test_us2_pagination_projection_only_emits_fixed_markers():
     ]
 
 
+def test_browser_marker_projection_only_emits_canonical_allowlisted_lines():
+    canary = "synthetic-canary-secret-value"
+    lines = [
+        "US6_PHASE extension-preflight",
+        "\x1b[32mUS6_PHASE zulu-released\x1b[0m",
+        "US2_AWAIT begin document-exit-native-history ms=42",
+        "US6_BFCACHE NOT_RESTORED",
+        "BFCACHE_NATIVE_NOT_RESTORED_UNVERIFIED",
+        "BFCACHE_NATIVE_REASON response-cache-control-no-store",
+        "BFCACHE_NATIVE_FILE_LINES 4",
+        # Embedded or prefixed canary text must never publish.
+        f"Error: US6_PHASE extension-preflight cookie={canary}",
+        f"[chromium] US6_PHASE extension-preflight {canary}",
+        f"US6_PHASE extension-preflight {canary}",
+        "US6_PHASE Extension_Preflight",
+        "US6_PHASE status-429 trailing",
+        "BFCACHE_NATIVE_REASON " + canary.upper(),
+        "BFCACHE_NATIVE_REASON has space",
+        "prefix BFCACHE_NATIVE_RESTORED",
+        "US999_PHASE x",
+    ]
+    assert list(acceptance.browser_marker_lines(lines)) == [
+        "US6_PHASE extension-preflight",
+        "US6_PHASE zulu-released",
+        "US2_AWAIT begin document-exit-native-history ms=42",
+        "US6_BFCACHE NOT_RESTORED",
+        "BFCACHE_NATIVE_NOT_RESTORED_UNVERIFIED",
+        "BFCACHE_NATIVE_REASON response-cache-control-no-store",
+        "BFCACHE_NATIVE_FILE_LINES 4",
+    ]
+
+
+def test_publish_browser_markers_cli_tolerates_missing_files(tmp_path, capsys):
+    missing = tmp_path / "absent.log"
+    acceptance.main(["publish-browser-markers", str(missing), str(missing)], {})
+    assert capsys.readouterr().out == ""
+
+
 def test_us4_capture_failure_projection_requires_one_contextual_marker():
     marker = (
         "U04_CAPTURE_FAILURE state=u04-cross-day-confirmed locale=en "

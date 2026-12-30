@@ -1520,8 +1520,8 @@ PY
     PLAYWRIGHT_JUNIT_OUTPUT_FILE="$private/foundation-results/$suite.xml" \
     pnpm --filter @carepulse/web "test:$suite" --reporter=line,junit \
     > "$private/$story-playwright.log" 2>&1 || playwright_status=$?
-  sed 's/\x1b\[[0-9;]*m//g' "$private/$story-playwright.log" | \
-    grep -aE 'US[0-9]+_(PHASE|AWAIT|BFCACHE)\b|BFCACHE_NATIVE_[A-Z_]+' || true
+  python3 -m ops.foundation_acceptance publish-browser-markers \
+    "$private/$story-playwright.log" "$private/$story-bfcache-outcome.log" || true
   if [ "$playwright_status" -ne 0 ]; then
     printf 'FAIL U-%s Playwright (exit %s)\n' "$unit" "$playwright_status"
     browser_story="$story"; browser_label="${story^^}"
@@ -1845,8 +1845,8 @@ if [ "$foundation_browser" = true ]; then
   restore_browser_setup_output
   echo "PASS $browser_label synthetic setup and provisioning completed"
   if [ -f "$private/$browser_story-bfcache-outcome.log" ]; then
-    echo "BFCACHE_NATIVE_FILE_LINES $(wc -l < "$private/$browser_story-bfcache-outcome.log")"
-    grep -aE '^BFCACHE_NATIVE_[A-Z_]+( [a-z0-9-]+)?$' "$private/$browser_story-bfcache-outcome.log" || true
+    python3 -m ops.foundation_acceptance publish-browser-markers \
+      "$private/$browser_story-playwright.log" "$private/$browser_story-bfcache-outcome.log" || true
   else
     echo "BFCACHE_NATIVE_FILE_ABSENT"
   fi

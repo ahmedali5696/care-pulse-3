@@ -101,7 +101,6 @@ async function request<T>(page: Page, path: string, method: "GET" | "POST" | "PA
       ...(body ? { body: JSON.stringify(body) } : {}) });
     return { status: response.status, payload: await response.json() };
   }, { path, method, body, key: randomUUID() });
-  if (reply.status !== expected) console.log("US6_PHASE status-" + reply.status);
   expect(reply.status).toBe(expected);
   return reply.payload as Envelope<T>;
 }
@@ -324,6 +323,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
   // marker, TODO-043) without spending another identity-throttled login.
   let retainedDoctorContext: BrowserContext | null = null;
   let retainedDoctorPage: Page | null = null;
+  let primaryError: unknown;
   try {
     const owner = await ownerContext.newPage();
     const reception = await receptionContext.newPage();
@@ -1857,9 +1857,15 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
     await expect(owner.getByRole("heading", { name: "Clinical documentation", exact: true })).toBeVisible();
     // Leave the older active visit open: midnight review never closes it here.
     expect((await request<Visit>(owner, "/api/visits/" + golfVisit.visitId)).data.status).toBe("In Examination");
-  } finally {
-    await retainedDoctorContext?.close().catch(() => undefined);
-    await ownerContext.close().catch(() => undefined);
-    await receptionContext.close().catch(() => undefined);
+  } catch (error) {
+    primaryError = error;
   }
+  // Cleanup errors are meaningful: surface the first one when the body
+  // passed, and never let cleanup replace a primary failure.
+  let cleanupError: unknown;
+  try { await retainedDoctorContext?.close(); } catch (error) { cleanupError ??= error; }
+  try { await ownerContext.close(); } catch (error) { cleanupError ??= error; }
+  try { await receptionContext.close(); } catch (error) { cleanupError ??= error; }
+  if (primaryError) throw primaryError;
+  if (cleanupError) throw cleanupError;
 });
