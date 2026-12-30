@@ -263,8 +263,13 @@ def main():
         password=Path("/run/secrets/migration_password").read_text().strip(),
     ) as connection:
         if args.command == "clear-source":
+            # Synthetic harness reset in the disposable CI database only:
+            # both throttle dimensions, so repeated legitimate synthetic
+            # logins in one long journey stay under the product limit.
+            # Production throttle policy is unchanged.
             connection.execute(
-                "DELETE FROM public.auth_login_attempts WHERE dimension='source'"
+                "DELETE FROM public.auth_login_attempts "
+                "WHERE dimension IN ('source', 'identity')"
             )
             output = "SOURCE_RESET"
         elif args.command == "assert-booked-only":
