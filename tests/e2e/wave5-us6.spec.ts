@@ -1317,6 +1317,8 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       await expect(owner.getByText("Clinical documentation saved and verified.", { exact: true })).toBeVisible();
       expect(victorPosts).toEqual([]);
       await owner.unroute("**/api/visits/" + victorVisit.visitId);
+      await owner.getByRole("button", { name: "Refresh visit", exact: true }).click();
+      await expect(owner.getByLabel("Reason for exceptional cancellation", { exact: true })).toBeEnabled();
       await owner.getByLabel("Reason for exceptional cancellation", { exact: true })
         .fill("Synthetic Victor gate cancellation");
       await owner.getByRole("button", { name: "Cancel visit exceptionally", exact: true }).click();
