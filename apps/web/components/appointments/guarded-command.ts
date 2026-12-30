@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError, isUnknownOutcome, type ApiEnvelope, type Command } from "../../lib/api";
 import { useProtectedSession } from "../clinic-shell";
 import { createGuardedRecovery, type GuardedEvidence, type GuardedReadback } from "./guarded-recovery";
+import { isDeniedTargetError } from "../visits/visit-model";
 
 export type GuardedCommand = Command & { method: "POST" | "PATCH" };
 export type GuardedOptions<T> = GuardedReadback<T> & {
@@ -67,10 +68,8 @@ export function useGuardedCommand<T>() {
       if (controller.signal.aborted || signal.aborted || attempt.aborted) return;
       // A definitive identity denial discovered during readback must clear
       // the command instead of being retained as an unknown outcome, even
-      // though a receipt was received. Duck-typed to keep this generic
-      // layer free of Visit-model imports.
-      const definitiveIdentity =
-        error instanceof Error && error.name === "DeniedTargetError";
+      // though a receipt was received.
+      const definitiveIdentity = isDeniedTargetError(error);
       if (!definitiveIdentity && (retainLock || timeout.aborted || isUnknownOutcome(error) ||
           (error instanceof ApiError && error.code === "IDEMPOTENCY_CONFLICT"))) {
         retainLock = true;

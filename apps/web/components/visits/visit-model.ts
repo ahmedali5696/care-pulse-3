@@ -18,6 +18,10 @@ export class DeniedTargetError extends Error {
   }
 }
 
+export function isDeniedTargetError(error: unknown): boolean {
+  return error instanceof DeniedTargetError;
+}
+
 export type CompletionAttestation = {
   actor_staff_id: string; actor_role: string; completed_at: string; examination_occurred: true;
 };
