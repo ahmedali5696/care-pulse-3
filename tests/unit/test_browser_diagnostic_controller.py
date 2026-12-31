@@ -74,10 +74,12 @@ def _shim_bin(tmp_path: Path) -> Path:
     shim = tmp_path / "shimbin"
     shim.mkdir(exist_ok=True)
     python = _posix(Path(sys.executable))
-    (shim / "python3").write_text(
+    target = shim / "python3"
+    target.write_text(
         f'#!/bin/sh\nexec "{python}" -m ops.foundation_acceptance "$@"\n',
         encoding="utf-8",
     )
+    target.chmod(0o755)
     return shim
 
 
@@ -238,10 +240,12 @@ def test_controller_missing_junit_fails_despite_success_status(tmp_path):
 def test_controller_cleanup_failure_turns_success_into_failure(tmp_path):
     _, _, cleanup_fn = _controller_fragments()
     shim = _shim_bin(tmp_path)
-    (shim / "docker").write_text(
+    docker_shim = shim / "docker"
+    docker_shim.write_text(
         '#!/bin/sh\nfor arg in "$@"; do if [ "$arg" = down ]; then exit 1; fi; done\nexit 0\n',
         encoding="utf-8",
     )
+    docker_shim.chmod(0o755)
     private = tmp_path / "foundation-ci-private"
     private.mkdir(parents=True)
     (private / "synthetic-secret").write_text(CANARY, encoding="utf-8")
@@ -259,7 +263,7 @@ def test_controller_cleanup_failure_turns_success_into_failure(tmp_path):
         f'export PATH="{_posix(shim)}:$PATH"\n'
         f'private="{_posix(private)}"\n'
         "host_pid=''\nfoundation_browser=false\nfoundation_full=false\n"
-        "browser_setup_capture=false\nCP_B04_SPIKE=false\n"
+        "browser_setup_capture=false\nCP_B04_SPIKE=false\nfocused_target=''\n"
         f"{cleanup_fn}\n"
         "trap cleanup EXIT\n"
         "exit 0\n"
