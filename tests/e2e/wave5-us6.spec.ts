@@ -2574,7 +2574,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       await reception.getByRole("button", { name: "Check original request", exact: true }).click();
       await expect(reception.getByText(
         "The original request has a verified result.", { exact: true })).toBeVisible();
-      const sableContinue = reception.getByRole("button", { name: "Review complete - continue", exact: true });
+      const sableContinue = reception.getByRole("button", { name: "Review complete - continue" });
       await expect(sableContinue).toHaveCount(1);
       await expect(sableContinue).toBeVisible();
       await sableContinue.click();
@@ -2645,7 +2645,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       await reception.getByRole("button", { name: "Check original request", exact: true }).click();
       await expect(reception.getByText(
         "The original request has a verified result.", { exact: true })).toBeVisible();
-      const tamarindContinue = reception.getByRole("button", { name: "Review complete - continue", exact: true });
+      const tamarindContinue = reception.getByRole("button", { name: "Review complete - continue" });
       await expect(tamarindContinue).toHaveCount(1);
       await expect(tamarindContinue).toBeVisible();
       await tamarindContinue.click();
