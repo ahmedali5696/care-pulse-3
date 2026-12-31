@@ -152,27 +152,27 @@ async function login(page: Page, email: string, password: string) {
 async function expectAuthorityLoss(page: Page) {
   // C6/SC-11: confirm the old session cookie is present and unchanged in
   // the browser jar before re-login; compare in memory, report presence only.
-  const jarBefore = await page.context().cookies();
-  const oldSessionCookie = jarBefore.find(entry => entry.name.endsWith("session_token"));
-  expect(oldSessionCookie !== undefined, "old session cookie present before re-login").toBe(true);
-  // Observe the actual Cookie on the outgoing revalidation request that
-  // the shell dispatches after authority loss: it must carry the
-  // invalidated cookie unchanged. Compared in memory only; the value is
-  // never printed, logged or asserted in output. Route interception is
-  // used because it exposes the wire Cookie header (request events do
-  // not reliably surface it for fetch), as the India phase proves.
-  const sessionName = oldSessionCookie!.name;
-  let wireCookieHeader = "";
+  // Observe the actual Cookie on outgoing revalidation requests the shell
+  // dispatches after authority loss: at least one must carry the
+  // invalidated cookie unchanged. The route is installed before the jar
+  // read and every observed header is retained, so a pre-dispatch already
+  // in flight or a later post-denial request cannot lose the proof.
+  // Compared in memory only; the value is never printed, logged or
+  // asserted in output. Route interception is used because it exposes the
+  // wire Cookie header (request events do not reliably surface it for
+  // fetch), as the India phase proves.
+  const wireCookieHeaders: string[] = [];
   const observeWire = async (route: Route) => {
     if (route.request().url().endsWith("/api/session")) {
-      const header = route.request().headers()["cookie"] ?? "";
-      if (!wireCookieHeader && header.includes(`${sessionName}=`)) {
-        wireCookieHeader = header;
-      }
+      wireCookieHeaders.push(route.request().headers()["cookie"] ?? "");
     }
     await route.continue().catch(() => undefined);
   };
   await page.route("**/api/session", observeWire);
+  const jarBefore = await page.context().cookies();
+  const oldSessionCookie = jarBefore.find(entry => entry.name.endsWith("session_token"));
+  expect(oldSessionCookie !== undefined, "old session cookie present before re-login").toBe(true);
+  const sessionName = oldSessionCookie!.name;
   try {
     if (new URL(page.url()).pathname !== "/auth/login") {
       // If the redirect is already in flight this evaluate can lose its
@@ -183,8 +183,10 @@ async function expectAuthorityLoss(page: Page) {
   } finally {
     await page.unroute("**/api/session", observeWire);
   }
-  expect(wireCookieHeader.split("; ").some(pair =>
-    pair === `${sessionName}=${oldSessionCookie!.value}`),
+  expect(wireCookieHeaders.length > 0,
+    "revalidation request observed on the wire").toBe(true);
+  expect(wireCookieHeaders.some(header => header.split("; ").some(pair =>
+    pair === `${sessionName}=${oldSessionCookie!.value}`)),
   "outgoing request carried the invalidated session cookie").toBe(true);
   const denied = await request<unknown>(page, "/api/session", "GET", undefined, 401) as unknown as
     { error: { code: string } };
