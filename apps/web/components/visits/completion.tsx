@@ -7,8 +7,9 @@ import { formatCairoInstant } from "../../lib/format";
 import { useProtectedSession } from "../clinic-shell";
 import type { ClinicalFormHandle } from "./clinical-form";
 import {
-  readTerminalReceipt, terminalRevisions, validReason,
-  type MutationReceipt, type VisitDetail,
+  guardAllowsDispatch, guardMatchesVisit, readTerminalReceipt, terminalRevisions,
+  validReason, visitRevisionKey,
+  type MutationReceipt, type VisitDetail, type VisitSnapshotGuard,
 } from "./visit-model";
 import { useVisitCommand } from "./visit-command";
 import styles from "./visits.module.css";
@@ -18,6 +19,7 @@ type Confirmation = {
   intent: TerminalIntent | null; revisionKey: string; attested: boolean; reason: string;
 };
 type Continuation = { intent: TerminalIntent; revisionKey: string };
+type AuthorizedContinuation = { intent: TerminalIntent; generation: number; revisionKey: string };
 
 /**
  * Separate completion and exceptional-cancellation forms. For the Doctor, an
@@ -25,18 +27,22 @@ type Continuation = { intent: TerminalIntent; revisionKey: string };
  * Return; the terminal command is never auto-submitted and always needs its
  * own fresh attestation or reason plus a separate submit.
  */
-export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshVisit, onSettled }: {
+export function CompletionPanel({
+  visit, doctor, stale, clinicalHandle, refreshVisit, onSettled, guard, onDefinitiveDenial,
+}: {
   visit: VisitDetail;
   doctor: boolean;
   stale: boolean;
   clinicalHandle: () => ClinicalFormHandle | null;
-  refreshVisit: () => Promise<VisitDetail | null>;
+  refreshVisit: () => Promise<{ visit: VisitDetail; complete: boolean } | null>;
   onSettled: () => void;
+  guard: VisitSnapshotGuard;
+  onDefinitiveDenial: () => void;
 }) {
   const t = useTranslations("visit");
   const locale = useLocale();
   const { recovery } = useProtectedSession();
-  const command = useVisitCommand<MutationReceipt>(visit);
+  const command = useVisitCommand<MutationReceipt>(visit, guard, onDefinitiveDenial);
   const [attested, setAttested] = useState(false);
   const [reason, setReason] = useState("");
   const [gate, setGate] = useState<TerminalIntent | null>(null);
@@ -50,11 +56,13 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
   const reasonRef = useRef<HTMLInputElement>(null);
   const gateHeading = useRef<HTMLHeadingElement>(null);
   const formId = useId();
-  const revisionKey = `${visit.visit_revision}:${visit.appointment_revision}:` +
-    `${visit.claim_revision ?? "-"}:${visit.source_decision_revision ?? "-"}:` +
-    `${visit.followup_revision ?? "-"}:${visit.authorization_revision ?? "-"}`;
+  const revisionKey = visitRevisionKey(visit);
   // One synchronous gate shared by UI affordances and the last dispatch check.
   const continuation = useRef<Continuation | null>(null);
+  // Synchronous mirror of the gate-authorized intent: dispatch consults
+  // this ref and the page guard, never rendered state alone, so a later
+  // refresh (even same-revision or partial) cannot silently arm it.
+  const authorizedContinuation = useRef<AuthorizedContinuation | null>(null);
   const continuationSequence = useRef(0);
   const confirmation = useRef<Confirmation | null>(null);
   const seenRevision = useRef(revisionKey);
@@ -70,11 +78,16 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
 
   useEffect(() => { if (gate) gateHeading.current?.focus(); }, [gate]);
   useEffect(() => {
-    // Fresh facts require fresh terminal confirmation.
+    // Fresh facts require fresh terminal confirmation, except the exact
+    // publication a completed gate continuation just authorized.
     if (seenRevision.current !== revisionKey) {
       seenRevision.current = revisionKey;
       invalidateConfirmation();
-      setPendingIntent(null);
+      const authorized = authorizedContinuation.current;
+      if (!authorized || authorized.revisionKey !== revisionKey) {
+        authorizedContinuation.current = null;
+        setPendingIntent(null);
+      }
     }
   }, [revisionKey]);
 
@@ -88,7 +101,17 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
   function dispatch(intent: TerminalIntent) {
     const completing = intent === "complete";
     const current = confirmation.current;
-    if (actionsLocked || continuation.current !== null || recovery.isLocked() ||
+    const authorized = authorizedContinuation.current;
+    // Synchronous authorization: a gate-authorized continuation is valid
+    // only for its generation and revision key in the page guard; an
+    // ordinary dispatch requires the guard to match the rendered visit.
+    const guardBlocked = authorized
+      ? intent !== authorized.intent ||
+        !guardAllowsDispatch(guard, authorized.generation) ||
+        guard.visitRevisionKey !== authorized.revisionKey
+      : !guardAllowsDispatch(guard, guard.generation) ||
+        !guardMatchesVisit(guard, visit);
+    if (actionsLocked || guardBlocked || continuation.current !== null || recovery.isLocked() ||
         command.pending || visit.status !== "In Examination" || clinicalHandle()?.dirty ||
         (pendingIntent !== null && intent !== pendingIntent) ||
         !current || current.revisionKey !== revisionKey ||
@@ -111,6 +134,7 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
           setNotice({ role: "status",
             key: completing ? "completedOutcome" : "cancelledOutcome" });
           invalidateConfirmation();
+          authorizedContinuation.current = null;
           setPendingIntent(null);
           onSettled();
         },
@@ -127,6 +151,7 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
   function enterGate(intent: TerminalIntent) {
     continuationSequence.current++;
     continuation.current = { intent, revisionKey };
+    authorizedContinuation.current = null;
     invalidateConfirmation();
     setPendingIntent(null);
     setFieldError(null);
@@ -140,6 +165,7 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
       // Only the gate-authorized intent may advance. A deliberate switch
       // abandons that authorization and requires fresh input plus a new
       // explicit submit; it never dispatches from the stale confirmation.
+      authorizedContinuation.current = null;
       setPendingIntent(null);
       invalidateConfirmation();
       if (intent === "complete") attestationRef.current?.focus();
@@ -161,30 +187,32 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
   }
 
   async function continueAfterGate(active: Continuation, sequence: number) {
-    const fresh = await refreshVisit();
+    const result = await refreshVisit();
     if (sequence !== continuationSequence.current || continuation.current !== active) return;
     setGateBusy(false);
     continuation.current = null;
     setGate(null);
     invalidateConfirmation();
-    if (!fresh || fresh.status !== "In Examination" ||
+    // Only a complete, coherent composed read may arm the confirmation:
+    // a stale or partially enriched publication never advances one, and
+    // the synchronous authorized record binds generation + revision key.
+    const fresh = result?.visit ?? null;
+    if (!result?.complete || !fresh || fresh.status !== "In Examination" ||
         fresh.visit_id !== visit.visit_id ||
         fresh.appointment_id !== visit.appointment_id ||
         fresh.patient_id !== visit.patient_id ||
         fresh.doctor_staff_id !== visit.doctor_staff_id ||
-        fresh.service_date !== visit.service_date) {
+        fresh.service_date !== visit.service_date ||
+        !guardMatchesVisit(guard, fresh)) {
+      authorizedContinuation.current = null;
       setPendingIntent(null);
       setNotice({ role: "alert", key: "conflict" });
       return;
     }
-    // One composed revalidation verified the facts: authorize only the
-    // requested intent, with fresh input and a separate explicit submit.
-    // Sync the seen revision first so the revision-change effect does not
-    // immediately clear this just-authorized intent (e.g. after a save
-    // continuation advanced the visit revision).
-    seenRevision.current = `${fresh.visit_revision}:${fresh.appointment_revision}:` +
-      `${fresh.claim_revision ?? "-"}:${fresh.source_decision_revision ?? "-"}:` +
-      `${fresh.followup_revision ?? "-"}:${fresh.authorization_revision ?? "-"}`;
+    authorizedContinuation.current = {
+      intent: active.intent, generation: guard.generation,
+      revisionKey: visitRevisionKey(fresh),
+    };
     setPendingIntent(active.intent);
     requestAnimationFrame(() => {
       if (sequence !== continuationSequence.current) return;
@@ -196,7 +224,8 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
   function saveAndContinue() {
     const active = continuation.current;
     const handle = clinicalHandle();
-    if (!active || !handle || gateBusy || recovery.isLocked() || command.pending || stale) return;
+    if (!active || !handle || gateBusy || recovery.isLocked() || command.pending || stale ||
+        !guardAllowsDispatch(guard, guard.generation)) return;
     const sequence = continuationSequence.current;
     setGateBusy(true);
     handle.save((saved, unknown) => {
@@ -212,7 +241,8 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
 
   function discardAndContinue() {
     const active = continuation.current;
-    if (!active || gateBusy || recovery.isLocked() || command.pending || stale) return;
+    if (!active || gateBusy || recovery.isLocked() || command.pending || stale ||
+        !guardAllowsDispatch(guard, guard.generation)) return;
     clinicalHandle()?.discard();
     setGateBusy(true);
     void continueAfterGate(active, continuationSequence.current);
@@ -221,6 +251,7 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
   function returnToEditing() {
     continuationSequence.current++;
     continuation.current = null;
+    authorizedContinuation.current = null;
     setGate(null);
     setGateBusy(false);
     setPendingIntent(null);
@@ -242,6 +273,11 @@ export function CompletionPanel({ visit, doctor, stale, clinicalHandle, refreshV
         <div><dt>{t("completedAt")}</dt>
           <dd className={styles.numeric}>{formatCairoInstant(attestation.completed_at, locale)}</dd></div>
       </dl>}
+      {command.unknown && <div>
+        <p role="alert" className={styles.error}>{t("unknownOutcome")}</p>
+        <button type="button" className="button-secondary" disabled={command.pending}
+          onClick={() => command.reconcile(command.unknown!)}>{t("checkOriginal")}</button>
+      </div>}
     </section>;
   }
 

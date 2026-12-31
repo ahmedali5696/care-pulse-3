@@ -6,8 +6,9 @@ import { ApiError } from "../../lib/api";
 import { formatCairoDate } from "../../lib/format";
 import { useProtectedSession } from "../clinic-shell";
 import {
-  canonicalDate, readDecisionReceipt, validReason,
-  type DecisionControl, type DecisionReceipt, type VisitDetail,
+  canonicalDate, decisionControlKey, guardAllowsDispatch, guardMatchesVisit,
+  readDecisionReceipt, validReason,
+  type DecisionControl, type DecisionReceipt, type VisitDetail, type VisitSnapshotGuard,
 } from "./visit-model";
 import { useVisitCommand } from "./visit-command";
 import styles from "./visits.module.css";
@@ -20,16 +21,18 @@ type DecisionKind = "DEFAULT" | "OPTED_OUT" | "DEADLINE";
  * DEADLINE a Cairo date on or after completion. The server can_revise flag
  * governs who may revise (Doctor-only genuine restriction).
  */
-export function FollowupDecisions({ visit, control, stale, onSettled }: {
+export function FollowupDecisions({ visit, control, stale, onSettled, guard, onDefinitiveDenial }: {
   visit: VisitDetail;
   control: DecisionControl | null;
   stale: boolean;
   onSettled: () => void;
+  guard: VisitSnapshotGuard;
+  onDefinitiveDenial: () => void;
 }) {
   const t = useTranslations("visit");
   const locale = useLocale();
   const { recovery } = useProtectedSession();
-  const command = useVisitCommand<DecisionReceipt>(visit);
+  const command = useVisitCommand<DecisionReceipt>(visit, guard, onDefinitiveDenial);
   const [kind, setKind] = useState<DecisionKind>("DEFAULT");
   const [reason, setReason] = useState("");
   const [deadline, setDeadline] = useState("");
@@ -43,14 +46,21 @@ export function FollowupDecisions({ visit, control, stale, onSettled }: {
 
   const diverged = useRef(false);
   const syncedControl = useRef("");
+  // Decision facts the retained intent was last reviewed against,
+  // recorded synchronously from the page guard on every user touch.
+  const reviewedKey = useRef("");
+  function touchDecision() {
+    diverged.current = true;
+    reviewedKey.current = guard.sourceDecisionKey;
+    setNeedsReview(false);
+  }
   const [needsReview, setNeedsReview] = useState(false);
   useEffect(() => {
     if (!control) return;
     // Coherence identity covers every revision domain the submit freezes:
     // a refreshed restriction or policy revision must not ride along with
     // stale entered intent.
-    const identity = `${control.source_visit_id}:${control.source_decision_revision}:` +
-      `${control.visit_revision}:${control.followup_revision}`;
+    const identity = decisionControlKey(control);
     if (syncedControl.current === identity) return;
     const firstSync = syncedControl.current === "";
     syncedControl.current = identity;
@@ -59,6 +69,7 @@ export function FollowupDecisions({ visit, control, stale, onSettled }: {
     // diverged form keeps its entered values for fresh review and is told
     // the facts changed instead of blindly submitting stale revisions.
     if (!diverged.current && ["DEFAULT", "OPTED_OUT", "DEADLINE"].includes(control.kind)) {
+      reviewedKey.current = identity;
       setKind(control.kind as DecisionKind);
       setDeadline(control.deadline_date ?? "");
     } else if (diverged.current && !firstSync) {
@@ -75,6 +86,11 @@ export function FollowupDecisions({ visit, control, stale, onSettled }: {
     return <section className={styles.panel} aria-labelledby={`${formId}-title`}>
       <h2 id={`${formId}-title`} tabIndex={-1}>{t("decisionTitle")}</h2>
       <p className={styles.muted}>{t("decisionUnavailable")}</p>
+      {command.unknown && <div>
+        <p role="alert" className={styles.error}>{t("unknownOutcome")}</p>
+        <button type="button" className="button-secondary" disabled={command.pending}
+          onClick={() => command.reconcile(command.unknown!)}>{t("checkOriginal")}</button>
+      </div>}
     </section>;
   }
 
@@ -84,14 +100,27 @@ export function FollowupDecisions({ visit, control, stale, onSettled }: {
 
   function submit() {
     if (locked || !control!.can_revise) return;
-    if (needsReview) {
+    // Synchronous fresh-review fence: retained intent may submit only
+    // against the decision facts it was reviewed under, read from the
+    // page guard (updated at publication, before effects/renders). A
+    // not-yet-synced control or a diverged intent reviewed under older
+    // facts is blocked instead of silently rebinding to fresh tokens.
+    const reviewedAgainst = diverged.current
+      ? reviewedKey.current
+      : syncedControl.current;
+    if (needsReview || reviewedAgainst !== guard.sourceDecisionKey ||
+        !guardAllowsDispatch(guard, guard.generation) ||
+        !guardMatchesVisit(guard, visit)) {
       setNotice({ role: "alert", key: "conflict" });
+      setNeedsReview(true);
       reasonRef.current?.focus();
       return;
     }
-    // Cross-check the Visit and decision-control revision domains agree
-    // before freezing tokens for dispatch.
+    // Cross-check Visit, source-decision and policy revision domains
+    // agree before freezing tokens for dispatch.
     if (control!.visit_revision !== visit.visit_revision ||
+        control!.source_decision_revision !== visit.source_decision_revision ||
+        control!.followup_revision !== visit.followup_revision ||
         control!.source_visit_id !== visit.visit_id) {
       setNotice({ role: "alert", key: "conflict" });
       onSettled();
@@ -129,6 +158,8 @@ export function FollowupDecisions({ visit, control, stale, onSettled }: {
         current.source_decision_revision >= receipt.source_decision_revision,
       onConfirmed: () => {
         diverged.current = false;
+        reviewedKey.current = decisionControlKey(control);
+        setNeedsReview(false);
         setNotice({ role: "status", key: "decisionSaved" });
         setReason("");
         onSettled();
@@ -173,7 +204,7 @@ export function FollowupDecisions({ visit, control, stale, onSettled }: {
             <div className={styles.field}>
               <label htmlFor={`${formId}-kind`}>{t("decisionKind")}</label>
               <select id={`${formId}-kind`} value={kind} disabled={locked}
-                onChange={event => { diverged.current = true; setNeedsReview(false); setKind(event.target.value as DecisionKind); setFieldError(null); }}>
+                onChange={event => { touchDecision(); setKind(event.target.value as DecisionKind); setFieldError(null); }}>
                 <option value="DEFAULT">{t("values.DEFAULT")}</option>
                 <option value="OPTED_OUT">{t("values.OPTED_OUT")}</option>
                 <option value="DEADLINE">{t("values.DEADLINE")}</option>
@@ -185,7 +216,7 @@ export function FollowupDecisions({ visit, control, stale, onSettled }: {
                 value={deadline} min={completionDate} disabled={locked}
                 aria-invalid={fieldError === "decisionDeadlineRequired" || undefined}
                 aria-describedby={`${formId}-deadline-hint`}
-                onChange={event => { diverged.current = true; setNeedsReview(false); setDeadline(event.target.value); setFieldError(null); }} />
+                onChange={event => { touchDecision(); setDeadline(event.target.value); setFieldError(null); }} />
               <span id={`${formId}-deadline-hint`} className={styles.muted}>
                 {t("decisionDeadlineHint", { date: formatCairoDate(completionDate, locale) })}</span>
             </div>}
@@ -195,7 +226,7 @@ export function FollowupDecisions({ visit, control, stale, onSettled }: {
               <input id={`${formId}-reason`} ref={reasonRef} dir="auto" type="text"
                 value={reason} disabled={locked}
                 aria-invalid={fieldError === "decisionReasonRequired" || undefined}
-                onChange={event => { setReason(event.target.value); setFieldError(null); }} />
+                onChange={event => { touchDecision(); setReason(event.target.value); setFieldError(null); }} />
             </div>
           </div>
           {fieldError && <p role="alert" className={styles.fieldError}>{t(fieldError)}</p>}

@@ -150,30 +150,383 @@ def us2_pagination_markers(lines: Iterable[str]) -> Iterator[str]:
             yield f"US2_PAGINATION {marker[1]} {marker[2]}={marker[3]}"
 
 
-_BROWSER_MARKER_PATTERNS = (
-    re.compile(r"US[1-6]_PHASE [a-z0-9]+(?:-[a-z0-9]+)*"),
-    re.compile(r"US[1-6]_AWAIT (?:begin|end|reject) [a-z0-9-]+(?: ms=[0-9]+)?"),
-    re.compile(r"US[1-6]_BFCACHE (?:RESTORED|NOT_RESTORED)"),
-    re.compile(
-        r"BFCACHE_NATIVE_(?:RESTORED|NOT_RESTORED_UNVERIFIED"
-        r"|FILE_LINES [0-9]+|FILE_ABSENT"
-        r"|REASON (?:[a-z][a-z-]{0,79}|redacted|unavailable))"
+_R16_STAGES = (
+    "status-apply",
+    "lane-apply",
+    "patient-apply",
+    "patient-clear",
+    "lane-clear",
+    "status-clear",
+)
+_BROWSER_PHASES: dict[str, frozenset[str]] = {
+    "US3_PHASE": frozenset(
+        [
+            "body-complete",
+            "booked-fixture-begin",
+            "booked-fixture-complete",
+            "booking-exit-guards-disabled-controls",
+            "exact-booking",
+            "fixture-setup",
+            "frozen-price-history",
+            "interval-display-checks",
+            "open-booking",
+            "open-confirmation",
+            "price-conflict",
+            "slot-conflict",
+            "source-conflict-fallback",
+        ]
+        + [f"r16-{stage}-verified" for stage in _R16_STAGES]
     ),
+    "US4_PHASE": frozenset(
+        [
+            "cancel",
+            "cross-day-reschedule",
+            "emergency-intake",
+            "fixture-setup",
+            "followup-reschedule",
+            "fresh-followup-session",
+            "prebooked-checkin",
+            "routine-fallback-intake",
+            "routine-followup-intake",
+            "stale-urgent-quote",
+            "urgent-intake",
+            "urgent-replacement",
+            "urgent-same-day-move",
+            "waiting-followup-cancel",
+        ]
+    ),
+    "US5_PHASE": frozenset(
+        [
+            "admission-and-visit",
+            "date-clearing",
+            "detached-recovery",
+            "doctor-approval-revoke",
+            "doctor-panel-pending",
+            "doctor-targeting",
+            "exit-inventory",
+            "explicit-sign-out",
+            "extra-case-admission",
+            "fixture-setup",
+            "independent-lanes",
+            "late-response-session-loss",
+            "marker-matrix",
+            "missed-turn",
+            "offline-checking",
+            "pagehide-bfcache",
+            "pause-resume",
+            "placement",
+            "placement-after-admission",
+            "stale-placement",
+        ]
+    ),
+    "US6_PHASE": frozenset(
+        [
+            "admission-handoff-operational-completion",
+            "bfcache-reauthorization",
+            "c6-lost-response-and-replacement",
+            "concurrent-doctor-overlap",
+            "confirmed-extension-frozen-terms",
+            "doctor-correction-history-reopen",
+            "exceptional-cancellation",
+            "extension-preflight",
+            "extension-preflight-refresh-race",
+            "gate-save-unknown",
+            "historical-settlement-recovery",
+            "loader-timeout-denial-late-response",
+            "manager-parity-no-narrative",
+            "older-active-reopen-arabic",
+            "revocation-during-recovery",
+            "source-decision-matrix",
+            "stale-and-bad-reference",
+            "stale-refresh-blocks-mutations",
+            "terminal-gate-matrix",
+            "terminal-gate-variants",
+            "unsaved-edit-gate",
+            "zulu-admitted",
+            "zulu-booked",
+            "zulu-cancelled",
+            "zulu-completed",
+            "zulu-default",
+            "zulu-form",
+            "zulu-held",
+            "zulu-released",
+            "zulu-start",
+        ]
+    ),
+}
+_BROWSER_AWAITS: dict[str, frozenset[str]] = {
+    "US2_AWAIT": frozenset(
+        [
+            "back-to-family-directory",
+            "bff-request",
+            "browser-privacy-read",
+            "context-cleanup",
+            "current-facts-response",
+            "distinct-family-search",
+            "document-exit-native-history",
+            "document-exit-reload",
+            "document-exit-revoked-back",
+            "document-exit-transport",
+            "edit-response",
+            "empty-directory-owner",
+            "empty-directory-receptionist",
+            "family-search-response",
+            "full-document-exit",
+            "history-appointment-response",
+            "history-detail-navigation",
+            "history-list-response",
+            "history-patient-response",
+            "history-visit-response",
+            "late-logout-request",
+            "late-registration-logout",
+            "late-registration-replacement",
+            "late-replacement-request",
+            "lifecycle-response",
+            "logout-transport",
+            "open-first-patient",
+            "open-saved-patient",
+            "owner-activation",
+            "owner-context",
+            "owner-page",
+            "patient-response-committed",
+            "patient-response-release",
+            "reception-context",
+            "reception-page",
+            "receptionist-invitation",
+            "receptionist-second-patient",
+            "register-response",
+            "registration-history-back",
+            "registration-history-forward",
+            "registration-history-recovery",
+            "registration-transport",
+            "registry-cursor-keyboard-retry",
+            "replacement-before-registration",
+            "replacement-denial-response",
+            "replacement-dispatch-held",
+            "revision-conflict",
+            "revision-patient-history",
+            "revision-transport",
+            "role-safe-lifecycle",
+            "second-registration",
+        ]
+    ),
+    "US3_AWAIT": frozenset(
+        [
+            "booked-collection-read",
+            "booked-confirmed-focus",
+            "booked-confirmed-text",
+            "booked-detail-json",
+            "booked-detail-response",
+            "booked-post-confirm",
+            "booked-post-exit-guards",
+            "booked-post-first-abort",
+            "booked-post-other-fulfill",
+            "booked-post-reconcile-visible",
+            "booked-post-replay-click",
+            "booked-post-replay-fulfill",
+            "booked-post-replay-response",
+            "booked-post-transport",
+            "booked-post-transport-json",
+            "booked-post-unroute",
+            "booked-price-visible",
+            "booked-queue-read",
+            "booked-receipt-json",
+            "booking-exit-guard-link-enter",
+            "booking-exit-guard-link-focus",
+            "booking-exit-guard-locale-click",
+            "booking-history-recovery",
+            "calendar-identity-proof",
+            "committed-booking-transport",
+            "history-booking-committed",
+            "history-booking-dispose",
+            "history-booking-release",
+            "interval-display-locale",
+            "interval-display-restore-locale",
+            "late-booking-committed",
+            "late-booking-dispose",
+            "late-booking-release",
+            "late-booking-replacement",
+            "narrow-calendar-intercepted",
+            "narrow-calendar-transport",
+            "narrow-calendar-unroute",
+            "open-booked-post",
+            "open-close-booking-click",
+            "open-close-narrow-viewport",
+            "open-close-restore-viewport",
+            "open-interval-display",
+            "open-readback",
+            "open-receipt-continuity",
+            "owner-activation",
+            "owner-context",
+            "owner-context-cleanup",
+            "owner-page",
+            "r16-browse-draft",
+            "r16-calendar-refresh",
+            "r16-refresh-slots-response",
+            "receipt-continuity-after-change",
+            "receipt-continuity-before-change",
+            "receipt-continuity-calendar-date",
+            "receipt-continuity-change-patient",
+            "receipt-continuity-fill-search",
+            "receipt-continuity-locale",
+            "receipt-continuity-new-booking",
+            "receipt-continuity-search-response",
+            "receipt-continuity-select-patient",
+            "receipt-continuity-submit-search",
+            "reception-context",
+            "reception-context-cleanup",
+            "reception-page",
+            "receptionist-invitation",
+            "replacement-booking-unroute",
+            "replacement-denial-response",
+            "replacement-dispatch-held",
+            "replacement-dispatch-release",
+            "replacement-during-recovery",
+            "replacement-facts-response",
+            "replacement-final-release",
+            "followup-prerequisites-owner",
+            "followup-prerequisites-receptionist",
+        ]
+        + [f"r16-{stage}-response" for stage in _R16_STAGES]
+        + [f"r16-{stage}-action" for stage in _R16_STAGES]
+    ),
+    "US4_AWAIT": frozenset(
+        [
+            "owner-activation",
+            "owner-context",
+            "owner-page",
+            "reception-context",
+            "reception-page",
+            "receptionist-invitation",
+        ]
+    ),
+}
+_BROWSER_AWAIT_STATES: dict[str, frozenset[str]] = {
+    "US2_AWAIT": frozenset(["begin", "end"]),
+    "US3_AWAIT": frozenset(["begin", "end", "reject"]),
+    "US4_AWAIT": frozenset(["begin", "end", "reject"]),
+}
+_BFCACHE_REASONS = frozenset(
+    [
+        "masked",
+        "redacted",
+        "response-cache-control-no-store",
+        "response-cache-control-no-store-with-js-network-request",
+        "unavailable",
+    ]
 )
 
 
-def browser_marker_lines(lines: Iterable[str]) -> Iterator[str]:
-    """Yield only canonical allowlisted browser markers, emitted verbatim.
+def _approved_browser_marker(line: str) -> bool:
+    parts = line.split(" ")
+    kind = parts[0]
+    if kind in {
+        "BFCACHE_NATIVE_RESTORED",
+        "BFCACHE_NATIVE_NOT_RESTORED_UNVERIFIED",
+        "BFCACHE_NATIVE_FILE_ABSENT",
+    }:
+        return len(parts) == 1
+    if len(parts) < 2:
+        return False
+    value = parts[1]
+    if kind in _BROWSER_PHASES:
+        return len(parts) == 2 and value in _BROWSER_PHASES[kind]
+    if kind in _BROWSER_AWAITS:
+        if value not in _BROWSER_AWAIT_STATES[kind] or len(parts) < 3:
+            return False
+        if parts[2] not in _BROWSER_AWAITS[kind]:
+            return False
+        if value == "begin":
+            return len(parts) == 3
+        return len(parts) == 4 and re.fullmatch(r"ms=[0-9]+", parts[3]) is not None
+    if kind == "US5_BFCACHE":
+        return len(parts) == 2 and value in {
+            "persisted-pageshow-observed",
+            "not-restored",
+        }
+    if kind == "BFCACHE_NATIVE_FILE_LINES":
+        return len(parts) == 2 and parts[1].isdigit()
+    if kind == "BFCACHE_NATIVE_REASON":
+        return len(parts) == 2 and value in _BFCACHE_REASONS
+    return False
 
-    A line publishes only when its entire stripped content matches one
-    fixed marker grammar. Reporter-prefixed, embedded, or credential-like
-    text is dropped, never echoed. Publication is observational only: it
-    cannot turn a failed run into a successful one.
+
+def browser_marker_lines(lines: Iterable[str]) -> Iterator[str]:
+    """Yield only explicit-allowlist browser markers, emitted verbatim.
+
+    A line publishes only when its kind, phase/await/reason value and
+    shape match the approved inventory exactly. Grammar-shaped but
+    unapproved values (including credential-shaped hex) are dropped,
+    never echoed, so publication validates before anything is printed.
+    Publication is observational only: it cannot turn a failed run into
+    a successful one.
     """
     for raw in lines:
         line = re.sub(r"\x1b\[[0-9;]*m|\x1b\[[0-?]*[ -/]*[@-~]", "", raw).strip()
-        if any(pattern.fullmatch(line) for pattern in _BROWSER_MARKER_PATTERNS):
+        if _approved_browser_marker(line):
             yield line
+
+
+def browser_failure_projection(lines: Iterable[str], story: str) -> Iterator[str]:
+    """Yield the sanitized failure projection for one browser story.
+
+    Structured fields only: allowlisted phase/await values, a fixed
+    category vocabulary, and numeric source locations. Arbitrary log
+    text never reaches the projection.
+    """
+    if story not in {"us2", "us4", "us6"}:
+        raise ValueError("invalid browser diagnostic story")
+    rows = list(lines)
+    phase = stage = state = "unavailable"
+    category = "runner-or-unclassified"
+    locations: list[str] = []
+    filename = f"wave5-{story}.spec.ts"
+    for raw in rows:
+        line = re.sub(r"\x1b\[[0-9;]*m|\x1b\[[0-?]*[ -/]*[@-~]", "", raw).strip()
+        marker = re.fullmatch(r"(US[34]_PHASE|US6_PHASE) (\S+)", line)
+        if marker and marker.group(2) in _BROWSER_PHASES.get(
+            marker.group(1), frozenset()
+        ):
+            phase = marker.group(2)
+        marker = re.fullmatch(r"US4_AWAIT (\S+) (\S+)(?: ms=[0-9]+)?", line)
+        if (
+            marker
+            and marker.group(1) in _BROWSER_AWAIT_STATES["US4_AWAIT"]
+            and marker.group(2) in _BROWSER_AWAITS["US4_AWAIT"]
+        ):
+            state, stage = marker.group(1), marker.group(2)
+        if re.match(r"(?:TimeoutError:|Test timeout [0-9]+ms exceeded)", line):
+            category = "timeout"
+        elif category == "runner-or-unclassified" and re.match(
+            r"Error: expect\(", line
+        ):
+            category = "assertion"
+        elif category == "runner-or-unclassified" and re.match(r"Error:", line):
+            category = "test-error"
+        match = re.fullmatch(
+            r"at .*[/\\]"
+            + re.escape(filename)
+            + r":([1-9][0-9]{0,3}):([1-9][0-9]{0,2})\)?",
+            line,
+        )
+        if match and len(locations) < 2:
+            locations.append(f"{filename}:{match.group(1)}:{match.group(2)}")
+    location = locations[0] if locations else "unavailable"
+    if story == "us4":
+        yield (
+            f"US4 failure: phase={phase} await={stage} await_state={state} "
+            f"category={category} location={location}"
+        )
+        yield (
+            us4_capture_failure_marker(rows) or "US4 capture failure detail unavailable"
+        )
+    elif story == "us6":
+        yield (
+            f"US6 failure: phase={phase} category={category} location={location} "
+            f"caller={locations[1] if len(locations) > 1 else 'unavailable'}"
+        )
+    else:
+        yield f"US2 failure: category={category} location={location}"
 
 
 _U04_APPOINTMENT_WITNESSES = frozenset(
@@ -689,7 +1042,16 @@ def _publish_acceptance(env: dict[str, str]) -> None:
 
 
 def main(argv: list[str], env: dict[str, str]) -> None:
-    if len(argv) == 3 and argv[0] == "publish-browser-markers":
+    if len(argv) == 3 and argv[0] == "browser-failure-projection":
+        try:
+            lines = (
+                Path(argv[2]).read_text(encoding="utf-8", errors="replace").splitlines()
+            )
+        except OSError:
+            lines = []
+        for projection in browser_failure_projection(lines, argv[1]):
+            print(projection)
+    elif len(argv) == 3 and argv[0] == "publish-browser-markers":
         for source in (Path(argv[1]), Path(argv[2])):
             try:
                 lines = source.read_text(

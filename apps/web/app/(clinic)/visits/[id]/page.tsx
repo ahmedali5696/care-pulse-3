@@ -11,7 +11,8 @@ import { FollowupDecisions } from "../../../../components/visits/followup-decisi
 import { OperationalView } from "../../../../components/visits/operational-view";
 import { clearVisitHandoff, takeVisitHandoff, type VisitHandoff } from "../../../../components/visits/visit-handoff";
 import {
-  DeniedTargetError, UUID, isPriorDayOpen, readAppointmentContext, readVisitDetail,
+  DeniedTargetError, UUID, beginGuardLoad, createVisitSnapshotGuard, invalidateGuard,
+  isPriorDayOpen, publishGuardSnapshot, readAppointmentContext, readVisitDetail,
   type AppointmentContext, type VisitDetail,
 } from "../../../../components/visits/visit-model";
 import styles from "../../../../components/visits/visits.module.css";
@@ -34,31 +35,42 @@ function matchesHandoff(visit: VisitDetail, handoff: VisitHandoff | null): boole
      !(handoff.serviceDate && handoff.serviceDate !== visit.service_date));
 }
 
-function matchesConfirmed(
+type ConfirmedRead = { context: AppointmentContext; evidenceUnavailable: boolean };
+
+function readConfirmed(
   confirmed: AppointmentContext, visit: VisitDetail, handoff: VisitHandoff,
-): boolean {
+): ConfirmedRead {
   const control = confirmed.followup_control;
+  const evidence = control?.extension_evidence ?? null;
   // Dedicated evidence is the frozen-deadline authority across Booked,
   // Waiting and In Examination; the legacy outer deadline may be null
   // once the target is admitted and only mirrors it while present.
-  const frozen = control?.extension_evidence?.approved_deadline ??
-    control?.approved_deadline ?? null;
-  // A lawful terminal target retains its claim identity with null dedicated
-  // evidence; retaining it as enrichment preserves historical feedback on
-  // refresh instead of definitively clearing the whole Visit workspace.
-  // Present evidence with a contradictory frozen deadline still denies.
+  const frozen = evidence?.approved_deadline ?? control?.approved_deadline ?? null;
   const terminal = ["Completed", "Cancelled", "No-show"].includes(confirmed.status);
-  const evidence = control?.extension_evidence ?? null;
-  return confirmed.id === handoff.confirmedAppointmentId &&
-    (SUPPORTED_TARGET_STATUSES.includes(confirmed.status) || terminal) &&
+  const identityMatches = confirmed.id === handoff.confirmedAppointmentId &&
     confirmed.service_type === "FOLLOW_UP" &&
     confirmed.patient_id === visit.patient_id &&
     confirmed.doctor_staff_id === visit.doctor_staff_id &&
     control !== null &&
     control.source_visit_id === visit.visit_id &&
-    (!handoff.confirmedClaimId || control.claim_id === handoff.confirmedClaimId) &&
-    (!handoff.confirmedApprovedDeadline || frozen === handoff.confirmedApprovedDeadline ||
-      (terminal && evidence === null));
+    (!handoff.confirmedClaimId || control.claim_id === handoff.confirmedClaimId);
+  if (!identityMatches ||
+      !(SUPPORTED_TARGET_STATUSES.includes(confirmed.status) || terminal)) {
+    throw new DeniedTargetError();
+  }
+  if (evidence === null) {
+    // Identity-matched target whose current extension evidence is
+    // unavailable: a lawful terminal target retains claim identity for
+    // historical feedback, and any other identity-matched target retains
+    // the verified source workspace with T013 unavailable. Neither is a
+    // definitive linkage denial; present contradictory evidence still is.
+    return { context: confirmed, evidenceUnavailable: true };
+  }
+  if (handoff.confirmedApprovedDeadline &&
+      frozen !== handoff.confirmedApprovedDeadline) {
+    throw new DeniedTargetError();
+  }
+  return { context: confirmed, evidenceUnavailable: false };
 }
 
 function isDefinitive(error: unknown): boolean {
@@ -88,12 +100,11 @@ async function readSourceContext(
 
 async function readConfirmedContext(
   request: ProtectedRequest, visit: VisitDetail, handoff: VisitHandoff, signal: AbortSignal,
-): Promise<AppointmentContext> {
+): Promise<ConfirmedRead> {
   const reply = await request<ApiEnvelope<unknown>>(
     `/api/appointments/${handoff.confirmedAppointmentId!}`, { signal });
-  const context = readAppointmentContext(reply.data, handoff.confirmedAppointmentId!);
-  if (!matchesConfirmed(context, visit, handoff)) throw new DeniedTargetError();
-  return context;
+  return readConfirmed(
+    readAppointmentContext(reply.data, handoff.confirmedAppointmentId!), visit, handoff);
 }
 
 /**
@@ -111,7 +122,7 @@ export default function VisitPage() {
   const { session, signal: sessionSignal, request, recovery, ready } = useProtectedSession();
   const doctor = session.role === "DOCTOR_OWNER";
   const [loaded, setLoaded] = useState<Loaded | null>(null);
-  const [generation, setGeneration] = useState(0);
+  const guardRef = useRef(createVisitSnapshotGuard());
   const [phase, setPhase] = useState<"loading" | "ready" | "unavailable">("loading");
   const [refreshFailed, setRefreshFailed] = useState(false);
   const [revalidating, setRevalidating] = useState(false);
@@ -126,6 +137,7 @@ export default function VisitPage() {
   const clearProtected = useCallback(() => {
     loadSequence.current++;
     invalidated.current = true;
+    invalidateGuard(guardRef.current);
     loadedRef.current = null;
     handoffRef.current = null;
     clinicalHandle.current = null;
@@ -135,9 +147,13 @@ export default function VisitPage() {
     setPhase("unavailable");
   }, []);
 
-  const load = useCallback(async (): Promise<VisitDetail | null> => {
+  const load = useCallback(async (): Promise<{ visit: VisitDetail; complete: boolean } | null> => {
     const sequence = ++loadSequence.current;
     invalidated.current = false;
+    // Synchronous fence: generation steps and revalidation locks before
+    // the first await, so any already-running preflight or submit that
+    // rechecks the guard observes the refresh immediately.
+    beginGuardLoad(guardRef.current);
     // Lock every mutation synchronously while a revalidation is in flight;
     // the previous verified facts may be superseded by the incoming read.
     if (loadedRef.current) setRevalidating(true);
@@ -183,7 +199,13 @@ export default function VisitPage() {
       }
       let confirmed: AppointmentContext | null = null;
       if (handoff?.confirmedAppointmentId) {
-        try { confirmed = await readConfirmedContext(request, visit, handoff, signal); }
+        try {
+          const read = await readConfirmedContext(request, visit, handoff, signal);
+          confirmed = read.context;
+          // Identity-matched but current extension evidence unavailable:
+          // retain the verified source workspace, stale-lock mutations.
+          if (read.evidenceUnavailable) stale = true;
+        }
         catch (error) {
           if (isDefinitive(error)) throw error;
           stale = true;
@@ -191,13 +213,15 @@ export default function VisitPage() {
       }
       if (!fenced()) { endRevalidation(); return null; }
       const next: Loaded = { visit, source, confirmed, handoff };
+      // Publish into the synchronous guard before React state so dispatch
+      // checks never observe a render that lags the verified facts.
+      publishGuardSnapshot(guardRef.current, visit, source?.decision_control ?? null, !stale);
       loadedRef.current = next;
       setLoaded(next);
-      setGeneration(value => value + 1);
       setRefreshFailed(stale);
       setPhase("ready");
       endRevalidation();
-      return visit;
+      return { visit, complete: !stale };
     } catch (error) {
       endRevalidation();
       if (sessionSignal.aborted || !fenced()) return null;
@@ -205,6 +229,10 @@ export default function VisitPage() {
         clearProtected();
         return null;
       }
+      // Synchronous: no dispatch may use the retained facts after this
+      // failed revalidation, even before the stale render lands.
+      guardRef.current.complete = false;
+      guardRef.current.revalidating = false;
       if (loadedRef.current) {
         // Recoverable failure (including timeout) keeps the last verified
         // state and any permitted unsaved draft mounted, but marks it stale:
@@ -295,17 +323,21 @@ export default function VisitPage() {
     <div id="visit-actions" tabIndex={-1}>
       {doctor
         ? <ClinicalForm key={visit.visit_id} visit={visit} stale={refreshFailed || revalidating} onSaved={refresh}
+            guard={guardRef.current} onDefinitiveDenial={clearProtected}
             registerHandle={handle => { clinicalHandle.current = handle; }} />
         : <OperationalView key={visit.visit_id} visit={visit} />}
     </div>
     <CompletionPanel visit={visit} doctor={doctor} stale={refreshFailed || revalidating}
+      guard={guardRef.current} onDefinitiveDenial={clearProtected}
       clinicalHandle={() => clinicalHandle.current}
       refreshVisit={load} onSettled={refresh} />
     <div id="visit-followup" tabIndex={-1}>
       <FollowupDecisions visit={visit} control={source?.decision_control ?? null}
-        stale={refreshFailed || revalidating} onSettled={refresh} />
+        stale={refreshFailed || revalidating} guard={guardRef.current}
+        onDefinitiveDenial={clearProtected} onSettled={refresh} />
     </div>
-    <ClaimExtension visit={visit} confirmed={confirmed} generation={generation}
+    <ClaimExtension visit={visit} confirmed={confirmed} guard={guardRef.current}
+      onDefinitiveDenial={clearProtected}
       claimId={handoff?.confirmedClaimId}
       frozenApprovedDeadline={handoff?.confirmedApprovedDeadline}
       stale={refreshFailed || revalidating} onSettled={refresh} />

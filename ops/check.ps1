@@ -1784,55 +1784,10 @@ else
 fi
 }
 browser_failure_location() {
-  python3 - "$private/$browser_story-playwright.log" "$browser_story" <<'PY'
-import re
-import sys
-from pathlib import Path
-
-phases = {'fixture-setup', 'emergency-intake', 'prebooked-checkin', 'routine-followup-intake',
-          'routine-fallback-intake', 'urgent-intake', 'stale-urgent-quote', 'urgent-replacement',
-          'cancel', 'cross-day-reschedule', 'urgent-same-day-move', 'followup-reschedule'}
-awaits = {'owner-context', 'reception-context', 'owner-page', 'reception-page', 'owner-activation', 'receptionist-invitation'}
-phase = stage = state = location = 'unavailable'
-locations = []
-category = 'runner-or-unclassified'
-story = sys.argv[2]
-if story not in {'us2', 'us4', 'us6'}:
-    raise SystemExit('FAIL invalid browser diagnostic story')
-filename = f'wave5-{story}.spec.ts'
-with Path(sys.argv[1]).open(encoding='utf-8', errors='replace') as log:
-    for raw in log:
-        line = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', raw).strip()
-        marker = re.fullmatch(r'US4_PHASE ([a-z-]+)', line)
-        if marker and marker[1] in phases:
-            phase = marker[1]
-        marker = re.fullmatch(r'US6_PHASE ([a-z0-9-]+)', line)
-        if marker:
-            phase = marker[1]
-        marker = re.fullmatch(r'US4_AWAIT (begin|end|reject) ([a-z-]+)(?: ms=[0-9]+)?', line)
-        if marker and marker[2] in awaits:
-            state, stage = marker[1], marker[2]
-        if re.match(r'(?:TimeoutError:|Test timeout [0-9]+ms exceeded)', line):
-            category = 'timeout'
-        elif category == 'runner-or-unclassified' and re.match(r'Error: expect\(', line):
-            category = 'assertion'
-        elif category == 'runner-or-unclassified' and re.match(r'Error:', line):
-            category = 'test-error'
-        match = re.fullmatch(r'at .*[/\\]' + re.escape(filename) + r':([1-9][0-9]{0,3}):([1-9][0-9]{0,2})\)?', line)
-        if match and len(locations) < 2:
-            locations.append(f'{filename}:{match[1]}:{match[2]}')
-if locations:
-    location = locations[0]
-if story == 'us4':
-    print(f'US4 failure: phase={phase} await={stage} await_state={state} category={category} location={location}')
-    from ops.foundation_acceptance import us4_capture_failure_marker
-    with Path(sys.argv[1]).open(encoding='utf-8', errors='replace') as log:
-        print(us4_capture_failure_marker(log) or 'US4 capture failure detail unavailable')
-elif story == 'us6':
-    print(f'US6 failure: phase={phase} category={category} location={locations[0] if locations else location} caller={locations[1] if len(locations) > 1 else "unavailable"}')
-else:
-    print(f'US2 failure: category={category} location={location}')
-PY
+  # Structured projection only: allowlisted phase/await values, fixed
+  # categories and numeric locations; arbitrary log text never prints.
+  python3 -m ops.foundation_acceptance browser-failure-projection \
+    "$browser_story" "$private/$browser_story-playwright.log"
 }
 browser_setup_phase=mail-readiness
 export CP_MAIL_ENABLED=true CP_SMTP_HOST=mail CP_SMTP_PORT=1025
@@ -1844,12 +1799,6 @@ if [ "$foundation_browser" = true ]; then
   run_wave5_browser
   restore_browser_setup_output
   echo "PASS $browser_label synthetic setup and provisioning completed"
-  if [ -f "$private/$browser_story-bfcache-outcome.log" ]; then
-    python3 -m ops.foundation_acceptance publish-browser-markers \
-      "$private/$browser_story-playwright.log" "$private/$browser_story-bfcache-outcome.log" || true
-  else
-    echo "BFCACHE_NATIVE_FILE_ABSENT"
-  fi
   scan_failed=0
   if ! scan_runtime_logs; then scan_failed=1; fi
   if ! scan_browser_diagnostic_files; then scan_failed=1; fi
@@ -1867,6 +1816,14 @@ except OSError:
     raise SystemExit('FAIL US2 pagination projection unavailable') from None
 PY
     then scan_failed=1; fi
+  fi
+  # Privacy scans above run before any marker publication; the projector
+  # itself validates each line against the explicit allowlist first.
+  if [ -f "$private/$browser_story-bfcache-outcome.log" ]; then
+    python3 -m ops.foundation_acceptance publish-browser-markers \
+      "$private/$browser_story-playwright.log" "$private/$browser_story-bfcache-outcome.log" || true
+  else
+    echo "BFCACHE_NATIVE_FILE_ABSENT"
   fi
   if [ "$browser_status" -ne 0 ]; then
     printf 'FAIL %s Playwright (exit %s)\n' "$browser_label" "$browser_status"

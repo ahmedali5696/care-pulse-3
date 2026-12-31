@@ -5,9 +5,10 @@ import { useTranslations } from "next-intl";
 import { ApiError } from "../../lib/api";
 import { useProtectedSession } from "../clinic-shell";
 import {
-  CLINICAL_FIELDS, authoredClinicalValue, clinicalEditPatch, readClinicalReceipt,
-  reconcileClinicalEdits, type ClinicalDraft, type ClinicalEdits,
-  type ClinicalField, type MutationReceipt, type VisitDetail,
+  CLINICAL_FIELDS, authoredClinicalValue, clinicalEditPatch, guardMatchesVisit,
+  readClinicalReceipt, reconcileClinicalEdits, visitRevisionKey,
+  type ClinicalDraft, type ClinicalEdits,
+  type ClinicalField, type MutationReceipt, type VisitDetail, type VisitSnapshotGuard,
 } from "./visit-model";
 import { useVisitCommand } from "./visit-command";
 import styles from "./visits.module.css";
@@ -36,21 +37,23 @@ function displayedDraft(
  * mixes stale intent with a new revision. Only resolved changed fields are
  * submitted; post-terminal corrections keep the terminal state.
  */
-export function ClinicalForm({ visit, stale, onSaved, registerHandle }: {
+export function ClinicalForm({ visit, stale, onSaved, registerHandle, guard, onDefinitiveDenial }: {
   visit: VisitDetail;
   stale: boolean;
   onSaved: () => void;
   registerHandle: (handle: ClinicalFormHandle | null) => void;
+  guard: VisitSnapshotGuard;
+  onDefinitiveDenial: () => void;
 }) {
   const t = useTranslations("visit");
   const { recovery } = useProtectedSession();
-  const command = useVisitCommand<MutationReceipt>(visit);
+  const command = useVisitCommand<MutationReceipt>(visit, guard, onDefinitiveDenial);
   const [edits, setEdits] = useState<ClinicalEdits>({});
   const [conflicts, setConflicts] = useState<ClinicalField[]>([]);
   const [notice, setNotice] = useState<{ role: "status" | "alert"; key: string } | null>(null);
   const firstField = useRef<HTMLTextAreaElement>(null);
   const settled = useRef<((saved: boolean, unknown?: boolean) => void) | null>(null);
-  const conflictRevisions = useRef<Partial<Record<ClinicalField, number>>>({});
+  const conflictKeys = useRef<Partial<Record<ClinicalField, string>>>({});
   const unknownNotified = useRef(false);
   const formId = useId();
   const terminal = visit.status !== "In Examination";
@@ -68,8 +71,8 @@ export function ClinicalForm({ visit, stale, onSaved, registerHandle }: {
     const next = reconcileClinicalEdits(visit, edits);
     setEdits(next.edits);
     setConflicts(next.conflicts);
-    conflictRevisions.current = Object.fromEntries(
-      next.conflicts.map(field => [field, visit.visit_revision]));
+    conflictKeys.current = Object.fromEntries(
+      next.conflicts.map(field => [field, visitRevisionKey(visit)]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visit]);
 
@@ -83,7 +86,7 @@ export function ClinicalForm({ visit, stale, onSaved, registerHandle }: {
   }, [command.unknown]);
 
   function changeField(field: ClinicalField, value: string) {
-    if (recovery.isLocked()) return;
+    if (recovery.isLocked() || !guardMatchesVisit(guard, visit)) return;
     const intent = value === "" ? null : value;
     const baseline = authoredClinicalValue(visit, field);
     setEdits(previous => {
@@ -97,12 +100,13 @@ export function ClinicalForm({ visit, stale, onSaved, registerHandle }: {
   }
 
   function resolveConflict(field: ClinicalField, keepEdit: boolean) {
-    // Fence: a newer snapshot may already have converged this field; an
-    // obsolete choice must not clear a fresh conflict or resurrect an edit.
+    // Synchronous snapshot fence: the guard already reflects any refresh
+    // published before this render/effect cycle, so an obsolete choice
+    // captured against older verified facts cannot clear a fresh
+    // conflict or resurrect an edit against newer revisions.
     if (!conflicts.includes(field)) return;
-    // Generation fence: a choice captured against an older verified
-    // revision must not clear a conflict re-created at a newer revision.
-    if (conflictRevisions.current[field] !== visit.visit_revision) return;
+    if (!guardMatchesVisit(guard, visit) ||
+        conflictKeys.current[field] !== guard.visitRevisionKey) return;
     setConflicts(previous => previous.filter(item => item !== field));
     if (keepEdit) {
       setEdits(previous => previous[field] ? {
@@ -121,7 +125,8 @@ export function ClinicalForm({ visit, stale, onSaved, registerHandle }: {
   function save(onSettled?: (saved: boolean, unknown?: boolean) => void) {
     // Blocking state wins over the empty-patch no-op: an unresolved conflict
     // or stale lock must never be reported as a successful save.
-    if (recovery.isLocked() || command.pending || stale || conflicts.length > 0) {
+    if (recovery.isLocked() || command.pending || stale || conflicts.length > 0 ||
+        !guardMatchesVisit(guard, visit)) {
       onSettled?.(false);
       return;
     }
@@ -130,6 +135,10 @@ export function ClinicalForm({ visit, stale, onSaved, registerHandle }: {
     settled.current = onSettled ?? null;
     unknownNotified.current = false;
     setNotice(null);
+    // Callbacks must not mutate edits/notices for a snapshot superseded
+    // during the await; settlement callbacks still fire so a gate holding
+    // its continuation is never left hanging.
+    const capturedGeneration = guard.generation;
     command.send("PATCH", `/api/visits/${visit.visit_id}`, {
       ...patch, expected_visit_revision: visit.visit_revision,
     }, {
@@ -140,22 +149,30 @@ export function ClinicalForm({ visit, stale, onSaved, registerHandle }: {
         CLINICAL_FIELDS.every(field =>
           !(field in patch) || (current.clinical?.[field] ?? null) === patch[field]),
       onConfirmed: () => {
-        setEdits(previous => {
-          const next = { ...previous };
-          for (const field of Object.keys(patch) as ClinicalField[]) delete next[field];
-          return next;
-        });
-        setNotice({ role: "status", key: "clinicalSaved" });
         const callback = settled.current; settled.current = null;
+        if (guard.generation === capturedGeneration) {
+          setEdits(previous => {
+            const next = { ...previous };
+            for (const field of Object.keys(patch) as ClinicalField[]) delete next[field];
+            return next;
+          });
+          setNotice({ role: "status", key: "clinicalSaved" });
+        }
         // A gate continuation owns its single composed revalidation; only a
         // standalone save triggers the general refresh.
         if (callback) callback(true);
         else onSaved();
       },
-      onConflict: () => setNotice({ role: "alert", key: "conflict" }),
+      onConflict: () => {
+        if (guard.generation === capturedGeneration) {
+          setNotice({ role: "alert", key: "conflict" });
+        }
+      },
       onDefinitiveError: error => {
-        setNotice({ role: "alert",
-          key: error instanceof ApiError && error.status === 409 ? "conflict" : "actionFailed" });
+        if (guard.generation === capturedGeneration) {
+          setNotice({ role: "alert",
+            key: error instanceof ApiError && error.status === 409 ? "conflict" : "actionFailed" });
+        }
         const callback = settled.current; settled.current = null;
         callback?.(false);
       },

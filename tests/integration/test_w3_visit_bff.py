@@ -100,6 +100,7 @@ def _effects(tenant):
                 "appointment_history",
                 "followup_source_decision_events",
                 "followup_claims",
+                "followup_authorization_events",
                 "idempotency_receipts",
                 "sensitive_audit",
                 "outbox_events",

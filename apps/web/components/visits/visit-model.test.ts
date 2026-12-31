@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  changedClinicalFields, clinicalEditPatch, draftFromVisit, extensionReadbackMatches,
-  extensionSettlement, isPriorDayOpen, readAppointmentContext, readExtensionEvidence,
+  beginGuardLoad, changedClinicalFields, clinicalEditPatch, createVisitSnapshotGuard,
+  decisionControlKey, draftFromVisit, extensionReadbackMatches, extensionSettlement,
+  guardAllowsDispatch, guardMatchesVisit, invalidateGuard, isPriorDayOpen,
+  publishGuardSnapshot, readAppointmentContext, readExtensionEvidence,
   readExtensionReceipt, readVisitDetail, reconcileClinicalEdits, terminalRevisions,
-  type AppointmentContext, type ClinicalField, type ExtensionEvidence,
+  type AppointmentContext, type ClinicalField, type DecisionControl, type ExtensionEvidence,
   type ExtensionReceipt, type VisitDetail,
 } from "./visit-model.ts";
 
@@ -358,4 +360,46 @@ test("extension settlement distinguishes current, historical and unresolved read
   assert.equal(extensionSettlement({
     ...input, target: contextWith(extensionEvidence(), { approved_deadline: "2027-01-06" }),
   }), "unresolved");
+});
+
+test("snapshot guard blocks dispatch in both refresh response orderings", () => {
+  const visit = readVisitDetail({ ...operational, ...clinical }, VISIT_ID, true);
+  const refreshed = readVisitDetail(
+    { ...operational, ...clinical, visit_revision: 4, appointment_revision: 6 }, VISIT_ID, true);
+  // Ordering A: refresh begins during a running preflight, preflight
+  // response lands first. Generation already stepped at load begin.
+  const guardA = createVisitSnapshotGuard();
+  publishGuardSnapshot(guardA, visit, null, true);
+  const capturedA = guardA.generation;
+  beginGuardLoad(guardA);
+  assert.equal(guardAllowsDispatch(guardA, capturedA), false);
+  // Ordering B: refresh publication lands first, preflight response last.
+  publishGuardSnapshot(guardA, refreshed, null, true);
+  assert.equal(guardAllowsDispatch(guardA, capturedA), false);
+  assert.equal(guardAllowsDispatch(guardA, guardA.generation), true);
+  assert.equal(guardMatchesVisit(guardA, refreshed), true);
+  assert.equal(guardMatchesVisit(guardA, visit), false);
+  // A partially enriched publication never allows dispatch, and a later
+  // same-revision complete publication captured at its generation does.
+  const guardB = createVisitSnapshotGuard();
+  beginGuardLoad(guardB);
+  publishGuardSnapshot(guardB, visit, null, false);
+  assert.equal(guardAllowsDispatch(guardB, guardB.generation), false);
+  beginGuardLoad(guardB);
+  publishGuardSnapshot(guardB, visit, null, true);
+  assert.equal(guardAllowsDispatch(guardB, guardB.generation), true);
+  // Definitive invalidation blocks until a fresh load completes.
+  invalidateGuard(guardB);
+  assert.equal(guardAllowsDispatch(guardB, guardB.generation), false);
+  // Decision identity changes with every frozen revision domain.
+  const control = {
+    source_visit_id: VISIT_ID, kind: "DEFAULT", deadline_date: null, actor_role: null,
+    can_revise: true, completion_local_date: "2026-12-28", source_decision_revision: 1,
+    visit_revision: 3, followup_revision: 2,
+  } satisfies DecisionControl;
+  assert.equal(decisionControlKey(control),
+    `${VISIT_ID}:1:3:2`);
+  assert.equal(decisionControlKey({ ...control, followup_revision: 3 }),
+    `${VISIT_ID}:1:3:3`);
+  assert.equal(decisionControlKey(null), "");
 });

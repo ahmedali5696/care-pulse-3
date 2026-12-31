@@ -586,13 +586,18 @@ def test_us2_pagination_projection_only_emits_fixed_markers():
 
 def test_browser_marker_projection_only_emits_canonical_allowlisted_lines():
     canary = "synthetic-canary-secret-value"
+    hex_canary = "a" * 64
     lines = [
         "US6_PHASE extension-preflight",
         "\x1b[32mUS6_PHASE zulu-released\x1b[0m",
-        "US2_AWAIT begin document-exit-native-history ms=42",
-        "US6_BFCACHE NOT_RESTORED",
+        "US2_AWAIT begin document-exit-native-history",
+        "US2_AWAIT end document-exit-native-history ms=42",
+        "US3_AWAIT reject r16-status-apply-response ms=7",
+        "US3_PHASE r16-lane-clear-verified",
+        "US5_BFCACHE not-restored",
         "BFCACHE_NATIVE_NOT_RESTORED_UNVERIFIED",
         "BFCACHE_NATIVE_REASON response-cache-control-no-store",
+        "BFCACHE_NATIVE_REASON masked",
         "BFCACHE_NATIVE_FILE_LINES 4",
         # Embedded or prefixed canary text must never publish.
         f"Error: US6_PHASE extension-preflight cookie={canary}",
@@ -604,22 +609,102 @@ def test_browser_marker_projection_only_emits_canonical_allowlisted_lines():
         "BFCACHE_NATIVE_REASON has space",
         "prefix BFCACHE_NATIVE_RESTORED",
         "US999_PHASE x",
+        # Grammar-shaped but unapproved values are dropped, including
+        # credential-shaped hex, unknown stages and unknown reasons.
+        f"US6_PHASE {hex_canary}",
+        "US6_PHASE invented-phase",
+        "US2_AWAIT begin invented-stage",
+        "US2_AWAIT begin document-exit-native-history ms=42",
+        "US2_AWAIT end document-exit-native-history",
+        "US3_AWAIT reject r16-invented-response ms=7",
+        "BFCACHE_NATIVE_REASON invented-reason-value",
+        f"BFCACHE_NATIVE_REASON {hex_canary}",
+        "US6_BFCACHE NOT_RESTORED",
     ]
     assert list(acceptance.browser_marker_lines(lines)) == [
         "US6_PHASE extension-preflight",
         "US6_PHASE zulu-released",
-        "US2_AWAIT begin document-exit-native-history ms=42",
-        "US6_BFCACHE NOT_RESTORED",
+        "US2_AWAIT begin document-exit-native-history",
+        "US2_AWAIT end document-exit-native-history ms=42",
+        "US3_AWAIT reject r16-status-apply-response ms=7",
+        "US3_PHASE r16-lane-clear-verified",
+        "US5_BFCACHE not-restored",
         "BFCACHE_NATIVE_NOT_RESTORED_UNVERIFIED",
         "BFCACHE_NATIVE_REASON response-cache-control-no-store",
+        "BFCACHE_NATIVE_REASON masked",
         "BFCACHE_NATIVE_FILE_LINES 4",
     ]
+
+
+def test_browser_failure_projection_is_structured_and_allowlisted():
+    canary = "synthetic-canary-secret-value"
+    lines = [
+        "US6_PHASE extension-preflight",
+        f"US6_PHASE {canary}",
+        "US6_PHASE invented-phase",
+        f"Error: expect(locator).toBeVisible() cookie={canary}",
+        "  at Object.<anonymous> (/home/runner/tests/e2e/wave5-us6.spec.ts:1479:12)",
+        "  at run (/home/runner/tests/e2e/wave5-us6.spec.ts:1501:3)",
+    ]
+    assert list(acceptance.browser_failure_projection(lines, "us6")) == [
+        (
+            "US6 failure: phase=extension-preflight category=assertion "
+            "location=wave5-us6.spec.ts:1479:12 caller=wave5-us6.spec.ts:1501:3"
+        )
+    ]
+    timeout = list(
+        acceptance.browser_failure_projection(
+            [f"US6_PHASE {canary}", "Test timeout 420000ms exceeded"], "us6"
+        )
+    )
+    assert timeout == [
+        (
+            "US6 failure: phase=unavailable category=timeout "
+            "location=unavailable caller=unavailable"
+        )
+    ]
+    us4 = list(
+        acceptance.browser_failure_projection(
+            [
+                "US4_PHASE urgent-intake",
+                "US4_AWAIT begin owner-context",
+                f"US4_PHASE {canary}",
+                "Error: synthetic failure",
+            ],
+            "us4",
+        )
+    )
+    assert us4[0] == (
+        "US4 failure: phase=urgent-intake await=owner-context "
+        "await_state=begin category=test-error location=unavailable"
+    )
+    assert canary not in "\n".join(timeout + us4)
 
 
 def test_publish_browser_markers_cli_tolerates_missing_files(tmp_path, capsys):
     missing = tmp_path / "absent.log"
     acceptance.main(["publish-browser-markers", str(missing), str(missing)], {})
     assert capsys.readouterr().out == ""
+
+
+def test_browser_failure_projection_cli_sanitizes_and_tolerates_missing(
+    tmp_path, capsys
+):
+    canary = "synthetic-canary-secret-value"
+    log = tmp_path / "us6-playwright.log"
+    log.write_text(
+        f"US6_PHASE extension-preflight\nError: expect(x) {canary}\n"
+        "  at t (/x/wave5-us6.spec.ts:10:2)\n",
+        encoding="utf-8",
+    )
+    acceptance.main(["browser-failure-projection", "us6", str(log)], {})
+    out = capsys.readouterr().out
+    assert "phase=extension-preflight category=assertion" in out
+    assert canary not in out
+    acceptance.main(
+        ["browser-failure-projection", "us6", str(tmp_path / "absent.log")], {}
+    )
+    assert "category=runner-or-unclassified" in capsys.readouterr().out
 
 
 def test_us4_capture_failure_projection_requires_one_contextual_marker():

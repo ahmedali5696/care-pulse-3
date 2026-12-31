@@ -11,6 +11,8 @@ export type GuardedOptions<T> = GuardedReadback<T> & {
   onConfirmed: (receipt: T, evidence: GuardedEvidence) => void;
   onConflict?: () => void;
   onDefinitiveError: (error: unknown) => void;
+  /** Errors that finish the command instead of retaining unknown recovery. */
+  classifyDefinitive?: (error: unknown) => boolean;
 };
 type Unknown<T> = { command: GuardedCommand; receipt?: T };
 
@@ -69,7 +71,9 @@ export function useGuardedCommand<T>() {
       // A definitive identity denial discovered during readback must clear
       // the command instead of being retained as an unknown outcome, even
       // though a receipt was received.
-      const definitiveIdentity = isDeniedTargetError(error);
+      const definitiveIdentity = options.classifyDefinitive
+        ? options.classifyDefinitive(error)
+        : isDeniedTargetError(error);
       if (!definitiveIdentity && (retainLock || timeout.aborted || isUnknownOutcome(error) ||
           (error instanceof ApiError && error.code === "IDEMPOTENCY_CONFLICT"))) {
         retainLock = true;

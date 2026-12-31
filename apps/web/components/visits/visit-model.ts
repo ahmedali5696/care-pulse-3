@@ -588,6 +588,77 @@ export function extensionSettlement(input: ExtensionSettlementInput):
     latest.extended_deadline >= receipt.extended_deadline ? "current" : "unresolved";
 }
 
+/**
+ * Synchronous dispatch snapshot owned by the Visit page. Generation steps
+ * when a load begins (before any await) and facts are published into the
+ * guard before React state, so a submit racing a refresh cannot consult
+ * stale rendered props: the captured generation no longer matches.
+ */
+export type VisitSnapshotGuard = {
+  generation: number;
+  revalidating: boolean;
+  invalidated: boolean;
+  /** True only when the last publication was a complete composed read. */
+  complete: boolean;
+  visitRevisionKey: string;
+  sourceDecisionKey: string;
+};
+
+export function createVisitSnapshotGuard(): VisitSnapshotGuard {
+  return {
+    generation: 0, revalidating: false, invalidated: false,
+    complete: false, visitRevisionKey: "", sourceDecisionKey: "",
+  };
+}
+
+export function visitRevisionKey(
+  visit: Pick<VisitDetail, "visit_revision" | "appointment_revision" | "claim_revision" |
+    "source_decision_revision" | "followup_revision" | "authorization_revision">,
+): string {
+  return `${visit.visit_revision}:${visit.appointment_revision}:` +
+    `${visit.claim_revision ?? "-"}:${visit.source_decision_revision ?? "-"}:` +
+    `${visit.followup_revision ?? "-"}:${visit.authorization_revision ?? "-"}`;
+}
+
+export function decisionControlKey(control: DecisionControl | null): string {
+  return control === null ? "" :
+    `${control.source_visit_id}:${control.source_decision_revision}:` +
+    `${control.visit_revision}:${control.followup_revision}`;
+}
+
+export function beginGuardLoad(guard: VisitSnapshotGuard): void {
+  guard.generation += 1;
+  guard.revalidating = true;
+  guard.invalidated = false;
+}
+
+export function publishGuardSnapshot(
+  guard: VisitSnapshotGuard, visit: VisitDetail,
+  source: DecisionControl | null, complete: boolean,
+): void {
+  guard.visitRevisionKey = visitRevisionKey(visit);
+  guard.sourceDecisionKey = decisionControlKey(source);
+  guard.complete = complete;
+  guard.revalidating = false;
+}
+
+export function invalidateGuard(guard: VisitSnapshotGuard): void {
+  guard.invalidated = true;
+  guard.revalidating = false;
+  guard.complete = false;
+}
+
+export function guardAllowsDispatch(
+  guard: VisitSnapshotGuard, capturedGeneration: number,
+): boolean {
+  return !guard.invalidated && !guard.revalidating && guard.complete &&
+    guard.generation === capturedGeneration;
+}
+
+export function guardMatchesVisit(guard: VisitSnapshotGuard, visit: VisitDetail): boolean {
+  return guard.visitRevisionKey === visitRevisionKey(visit);
+}
+
 /** Reason rules mirror the server validator: nonblank, no control chars. */
 export function validReason(value: string): boolean {
   return value.trim().length > 0 && !/[\x00-\x1f\x7f]/.test(value);

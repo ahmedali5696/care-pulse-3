@@ -6,7 +6,10 @@ import {
 import { useGuardedCommand } from "../appointments/guarded-command";
 import type { GuardedEvidence } from "../appointments/guarded-recovery";
 import { useProtectedSession } from "../clinic-shell";
-import { DeniedTargetError, readVisitDetail, type VisitDetail } from "./visit-model";
+import {
+  DeniedTargetError, guardAllowsDispatch, readVisitDetail,
+  type VisitDetail, type VisitSnapshotGuard,
+} from "./visit-model";
 
 type ProtectedRequest = ReturnType<typeof bindProtectedRequest>;
 export type VisitCommandOptions<T> = {
@@ -33,7 +36,15 @@ export type VisitCommandOptions<T> = {
  * settled state by readback. Authority loss is handled by the shell scope
  * and the BFF session-marker precondition on every Visit pair.
  */
-export function useVisitCommand<T>(visit: VisitDetail) {
+/** Definitive identity/authorization denial: never unknown-outcome recovery. */
+export function isDefinitiveVisitError(error: unknown): boolean {
+  return error instanceof DeniedTargetError ||
+    (error instanceof ApiError && [401, 403, 404].includes(error.status));
+}
+
+export function useVisitCommand<T>(
+  visit: VisitDetail, guard?: VisitSnapshotGuard, onDefinitiveDenial?: () => void,
+) {
   const { session } = useProtectedSession();
   const guarded = useGuardedCommand<T>();
   const doctor = session.role === "DOCTOR_OWNER";
@@ -41,10 +52,22 @@ export function useVisitCommand<T>(visit: VisitDetail) {
   function send(
     method: "POST" | "PATCH", path: string, body: object, options: VisitCommandOptions<T>,
   ) {
+    // Synchronous dispatch fence: a refresh that began (generation step)
+    // or a definitive clear since render blocks the obsolete command
+    // before any recovery entry or network dispatch exists.
+    if (guard && !guardAllowsDispatch(guard, guard.generation)) return;
+    const capturedGeneration = guard?.generation;
     const command = { ...createCommand(path, body), method };
     guarded.send(command, {
       validate: options.validate,
+      classifyDefinitive: isDefinitiveVisitError,
       reconcile: async (signal, request) => {
+        // Pre-replay fence: facts changed since this command was frozen,
+        // so an exact replay against fresh tokens is never dispatched.
+        if (guard && capturedGeneration !== undefined &&
+            guard.generation !== capturedGeneration) {
+          throw new ApiError(409, "STALE_REVISION");
+        }
         if (options.reconcileSelection) {
           await options.reconcileSelection(signal, request);
           return;
@@ -56,7 +79,7 @@ export function useVisitCommand<T>(visit: VisitDetail) {
             current.patient_id !== visit.patient_id ||
             current.doctor_staff_id !== visit.doctor_staff_id ||
             current.service_date !== visit.service_date) {
-          throw new ApiError(409, "STALE_REVISION");
+          throw new DeniedTargetError();
         }
       },
       verify: async (receipt, signal, request) => {
@@ -96,10 +119,14 @@ export function useVisitCommand<T>(visit: VisitDetail) {
       onConfirmed: options.onConfirmed,
       onConflict: options.onConflict,
       onDefinitiveError: error => {
-        // Definitive identity denial refreshes through the page loader,
-        // which clears protected state when the mismatch persists.
-        if (error instanceof DeniedTargetError) options.onConflict?.();
-        else options.onDefinitiveError(error);
+        // Definitive linkage/authorization denial (primary dispatch,
+        // receipt readback, reconcile or pre-replay) clears protected
+        // state synchronously at the page, on every path.
+        if (isDefinitiveVisitError(error)) {
+          options.onConflict?.();
+          if (onDefinitiveDenial) onDefinitiveDenial();
+          else options.onDefinitiveError(error);
+        } else options.onDefinitiveError(error);
       },
     });
   }

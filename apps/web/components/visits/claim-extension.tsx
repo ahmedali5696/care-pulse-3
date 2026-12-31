@@ -6,9 +6,9 @@ import { ApiError, bindProtectedRequest, type ApiEnvelope } from "../../lib/api"
 import { formatCairoDate } from "../../lib/format";
 import { useProtectedSession } from "../clinic-shell";
 import {
-  DeniedTargetError, canonicalDate, extensionSettlement, readAppointmentContext,
-  readExtensionReceipt, readVisitDetail, validReason,
-  type AppointmentContext, type ExtensionReceipt, type VisitDetail,
+  DeniedTargetError, canonicalDate, extensionSettlement, guardAllowsDispatch,
+  readAppointmentContext, readExtensionReceipt, readVisitDetail, validReason,
+  type AppointmentContext, type ExtensionReceipt, type VisitDetail, type VisitSnapshotGuard,
 } from "./visit-model";
 import { useVisitCommand } from "./visit-command";
 import styles from "./visits.module.css";
@@ -137,26 +137,27 @@ function frozenExtensionCommand(input: ExtensionInput) {
  * current Visit/claim/source/policy/authorization/Appointment revisions;
  * frozen terms and price are server-owned and unchanged.
  */
-export function ClaimExtension({ visit, confirmed, generation, claimId, frozenApprovedDeadline, stale, onSettled }: {
+export function ClaimExtension({
+  visit, confirmed, claimId, frozenApprovedDeadline, stale, onSettled, guard, onDefinitiveDenial,
+}: {
   visit: VisitDetail;
   confirmed: AppointmentContext | null;
-  generation: number;
   claimId?: string;
   frozenApprovedDeadline?: string | null;
   stale: boolean;
   onSettled: () => void;
+  guard: VisitSnapshotGuard;
+  onDefinitiveDenial: () => void;
 }) {
   const t = useTranslations("visit");
   const locale = useLocale();
   const { session, signal: sessionSignal, request, recovery } = useProtectedSession();
-  const command = useVisitCommand<ExtensionReceipt>(visit);
+  const command = useVisitCommand<ExtensionReceipt>(visit, guard, onDefinitiveDenial);
   const [reason, setReason] = useState("");
   const [deadline, setDeadline] = useState("");
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ role: "status" | "alert"; key: string } | null>(null);
   const [preflighting, setPreflighting] = useState(false);
-  const generationRef = useRef(generation);
-  useEffect(() => { generationRef.current = generation; }, [generation]);
   const preflightLock = useRef(false);
   const preflightController = useRef<AbortController | null>(null);
   // Abandoning the form (navigation/unmount) fences any in-flight preflight:
@@ -179,10 +180,19 @@ export function ClaimExtension({ visit, confirmed, generation, claimId, frozenAp
     (frozenApprovedDeadline === undefined ||
      evidence.approved_deadline === frozenApprovedDeadline);
 
+  // Legitimate recovery stays reachable even when the current extension
+  // form is unavailable (selection or evidence lost on a later refresh).
+  const unknownRecovery = command.unknown ? <div>
+    <p role="alert" className={styles.error}>{t("unknownOutcome")}</p>
+    <button type="button" className="button-secondary" disabled={command.pending}
+      onClick={() => command.reconcile(command.unknown!)}>{t("checkOriginal")}</button>
+  </div> : null;
+
   if (!confirmed) {
     return <section className={styles.panel} aria-labelledby={`${formId}-title`}>
       <h2 id={`${formId}-title`} tabIndex={-1}>{t("extensionTitle")}</h2>
       <p className={styles.muted}>{t("extensionSelectViaHistory")}</p>
+      {unknownRecovery}
     </section>;
   }
   if (!selected || control === null || evidence === null || claimId === undefined) {
@@ -202,6 +212,7 @@ export function ClaimExtension({ visit, confirmed, generation, claimId, frozenAp
           ? "extensionHistoricalSettled"
           : control && !evidence ? "extensionUnavailableEvidence" : "extensionUnavailable")}
       </p>
+      {unknownRecovery}
     </section>;
   }
 
@@ -213,7 +224,8 @@ export function ClaimExtension({ visit, confirmed, generation, claimId, frozenAp
     control.decision_actor_role === "DOCTOR_OWNER" ? control.decision_deadline_date : null;
 
   async function submit() {
-    if (locked || preflightLock.current || !control!.can_extend) return;
+    if (locked || preflightLock.current || !control!.can_extend ||
+        !guardAllowsDispatch(guard, guard.generation)) return;
     if (!validReason(reason)) {
       setFieldError("extensionReasonRequired");
       reasonRef.current?.focus();
@@ -233,7 +245,7 @@ export function ClaimExtension({ visit, confirmed, generation, claimId, frozenAp
     // dispatches no POST and creates no recoverable write entry.
     preflightLock.current = true;
     setPreflighting(true);
-    const capturedGeneration = generationRef.current;
+    const capturedGeneration = guard.generation;
     const submittedDeadline = deadline;
     const submittedReason = reason;
     const rendered = frozenExtensionCommand({
@@ -247,12 +259,17 @@ export function ClaimExtension({ visit, confirmed, generation, claimId, frozenAp
       const signal = AbortSignal.any([sessionSignal, controller.signal, AbortSignal.timeout(15_000)]);
       const fresh = await readPreflightPair(renderedExpected, signal, request);
       if (sessionSignal.aborted || controller.signal.aborted) return;
-      // A newer page generation published during preflight invalidates the
-      // captured facts even if revision tokens still coincide: require a
-      // fresh explicit submit against the newly published generation.
-      if (generationRef.current !== capturedGeneration) {
-        setNotice({ role: "alert", key: "conflict" });
-        onSettled();
+      // Synchronous generation fence, checked in both response orderings:
+      // a refresh beginning during this preflight steps the guard
+      // generation before its first await, so whether the preflight
+      // response or the refresh publication lands first, dispatch is
+      // refused here and no recovery entry is created. A fresh explicit
+      // submit against the newly published generation is required.
+      if (!guardAllowsDispatch(guard, capturedGeneration)) {
+        if (!guard.revalidating) {
+          setNotice({ role: "alert", key: "conflict" });
+          onSettled();
+        }
         return;
       }
       const freshControl = fresh.target.followup_control;
@@ -398,10 +415,6 @@ export function ClaimExtension({ visit, confirmed, generation, claimId, frozenAp
             </button>
           </div>
         </form>}
-    {command.unknown && <div>
-      <p role="alert" className={styles.error}>{t("unknownOutcome")}</p>
-      <button type="button" className="button-secondary" disabled={command.pending}
-        onClick={() => command.reconcile(command.unknown!)}>{t("checkOriginal")}</button>
-    </div>}
+    {unknownRecovery}
   </section>;
 }

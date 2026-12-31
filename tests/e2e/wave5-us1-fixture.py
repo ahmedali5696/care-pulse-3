@@ -193,6 +193,45 @@ def observe_us3_patient_state(connection, args):
     )
 
 
+def observe_us6_clinical_audit(args):
+    # Read-only durable-audit witness for U-06: clinical revision rows for
+    # one synthetic visit (actor, role, exact revision and old/new values).
+    with psycopg.connect(
+        host="db",
+        dbname="carepulse",
+        user="carepulse_bootstrap",
+        password=Path("/run/secrets/postgres_password").read_text().strip(),
+    ) as connection:
+        connection.execute("SET TRANSACTION READ ONLY")
+        authority = connection.execute(
+            """SELECT count(*) FROM public.staff_accounts s
+               WHERE s.organization_id = %s AND s.verified_email =
+                 'wave5-us6-owner@example.invalid'
+                 AND s.role = 'DOCTOR_OWNER' AND s.enabled AND s.verified""",
+            (args.organization,),
+        ).fetchone()
+        if authority != (1,):
+            raise ValueError("Unverified synthetic U-06 fixture")
+        rows = connection.execute(
+            """SELECT revision, actor_staff_id, actor_role, old_values, new_values
+               FROM public.clinical_revisions
+               WHERE organization_id = %s AND visit_id = %s ORDER BY revision""",
+            (args.organization, args.visit),
+        ).fetchall()
+    return json.dumps(
+        [
+            {
+                "revision": revision,
+                "actor_staff_id": str(actor),
+                "actor_role": role,
+                "old_values": old_values,
+                "new_values": new_values,
+            }
+            for revision, actor, role, old_values, new_values in rows
+        ]
+    )
+
+
 def marker_state(args):
     # Read-only watermark at the BFF boundary: denied marker requests must add no
     # private request row and no domain, receipt, audit or outbox effect.
@@ -251,10 +290,16 @@ def main():
     walk_in.add_argument("organization", type=UUID)
     marker = commands.add_parser("marker-state")
     marker.add_argument("organization", type=UUID)
+    audit = commands.add_parser("observe-us6-clinical-audit")
+    audit.add_argument("organization", type=UUID)
+    audit.add_argument("visit", type=UUID)
     args = parser.parse_args()
     verify_disposable_project()
     if args.command == "marker-state":
         print(marker_state(args))
+        return
+    if args.command == "observe-us6-clinical-audit":
+        print(observe_us6_clinical_audit(args))
         return
     with psycopg.connect(
         host="db",
