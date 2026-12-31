@@ -2576,6 +2576,17 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
         "The original request has a verified result.", { exact: true })).toBeVisible();
       const sableContinue = reception.getByRole("button", { name: "Review complete - continue" });
       await expect(reception.getByRole("heading", { name: "Unresolved clinic request", exact: true })).toBeVisible();
+      const sableNoticeButtons = await reception.evaluate(() => {
+        const heading = [...document.querySelectorAll("h2")]
+          .find(item => item.textContent?.includes("Unresolved clinic request"));
+        const section = heading?.closest("section");
+        return section
+          ? [...section.querySelectorAll("button")].map(button => (button.textContent ?? "").trim())
+          : [];
+      });
+      expect(sableNoticeButtons.length > 0, "shell notice actions present").toBe(true);
+      expect(sableNoticeButtons.includes("Review complete - continue"), "continue action labelled").toBe(true);
+      expect(sableNoticeButtons.includes("Check original request"), "retry action labelled").toBe(true);
       await expect(sableContinue).toHaveCount(1);
       await expect(sableContinue).toBeVisible();
       await sableContinue.click();
