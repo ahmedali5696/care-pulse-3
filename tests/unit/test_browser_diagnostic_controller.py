@@ -76,7 +76,7 @@ def _shim_bin(tmp_path: Path) -> Path:
     python = _posix(Path(sys.executable))
     target = shim / "python3"
     target.write_text(
-        f'#!/bin/sh\nexec "{python}" -m ops.foundation_acceptance "$@"\n',
+        f'#!/bin/sh\nexec "{python}" "$@"\n',
         encoding="utf-8",
     )
     target.chmod(0o755)
