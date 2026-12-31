@@ -2668,10 +2668,12 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
     }
 
     {
-      // Recovery ordering (detached refusal): a concurrent authorized
-      // decision change lands while the detached reconciliation response
-      // is held and the visit remounts. The frozen replay is obsolete:
-      // the server fences it (409) and no extension effect is added.
+      // Recovery ordering (detached refusal): the extension POST never
+      // reaches the server (aborted at the route), so no receipt exists.
+      // A concurrent authorized decision change lands while the detached
+      // reconciliation response is held and the visit remounts; the
+      // frozen replay is obsolete and the server fences it (409) with
+      // zero extension effect.
       const { admitted, confirmedAppt, before, ext } = await buildHistorical("Vesper");
       const chosen = dayAfter(before.followup_control!.extension_evidence!.effective_deadline, 2);
       let vesperPosts = 0;
@@ -2685,8 +2687,6 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
         if (route.request().method() !== "POST") { await route.continue(); return; }
         if (!vesperSuppressed) {
           vesperSuppressed = true;
-          const upstream = await route.fetch();
-          expect(upstream.status()).toBe(201);
           await route.abort("failed");
         } else {
           const upstream = await route.fetch();
@@ -2717,7 +2717,9 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
         "The outcome is not yet confirmed. Check the original request before making another change.",
         { exact: true })).toBeVisible();
       const vesperCommitted = (await request<Appointment>(owner, "/api/appointments/" + confirmedAppt.id)).data;
-      expect(vesperCommitted.followup_control?.current_extension?.extended_deadline).toBe(chosen);
+      expect(vesperCommitted.followup_control?.current_extension ?? null).toBeNull();
+      expect(vesperCommitted.followup_control?.authorization_revision)
+        .toBe(before.followup_control!.authorization_revision);
       await reception.goBack();
       await expect(reception.getByText(
         "The previous request may have completed. Check its outcome before making another change.",
@@ -2740,9 +2742,9 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       expect(vesperPosts, "original and fenced replay attempts").toBe(2);
       expect(vesperReplayStatus, "obsolete replay fenced by server revisions").toBe(409);
       const vesperAfter = (await request<Appointment>(owner, "/api/appointments/" + confirmedAppt.id)).data;
-      expect(vesperAfter.followup_control?.current_extension?.extended_deadline).toBe(chosen);
+      expect(vesperAfter.followup_control?.current_extension ?? null).toBeNull();
       expect(vesperAfter.followup_control?.authorization_revision)
-        .toBe(vesperCommitted.followup_control!.authorization_revision);
+        .toBe(before.followup_control!.authorization_revision);
       await reception.unroute("**/api/visits/" + admitted.visitId + "/extend-followup");
       await reception.unroute("**/api/visits/" + admitted.visitId);
       // Authority loss clears the retained unresolved entry; a fresh
