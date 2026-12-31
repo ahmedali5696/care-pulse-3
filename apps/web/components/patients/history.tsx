@@ -206,8 +206,8 @@ function AppointmentDetails({ appointmentId, patientId, patientName, onClose }: 
             patientId: detail.patient_id, doctorStaffId: detail.doctor_staff_id,
             patientName, confirmedAppointmentId: detail.id,
             confirmedClaimId: detail.followup_control?.claim_id,
-            confirmedApprovedDeadline: detail.followup_control?.extension_evidence?.approved_deadline ??
-              detail.followup_control?.approved_deadline ?? undefined,
+            confirmedApprovedDeadline:
+              detail.followup_control?.extension_evidence?.approved_deadline ?? undefined,
             authoritativeCairoDate: authoritativeCairoDate ?? undefined,
           });
         }}>{t("openConfirmedSource")}</Link>

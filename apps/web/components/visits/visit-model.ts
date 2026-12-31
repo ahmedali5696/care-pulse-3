@@ -1,5 +1,3 @@
-import { ApiError } from "../../lib/api.ts";
-
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const CLINICAL_FIELDS = [
   "examination", "findings", "diagnosis", "medical_notes", "treatment", "tests", "recommendation",
@@ -58,7 +56,7 @@ export type FollowupControl = {
   extension_evidence: ExtensionEvidence | null;
 };
 export type AppointmentHistoryEntry = {
-  action: string; new_status: string; new_service_date: string | null;
+  action: string; old_status: string | null; new_status: string; new_service_date: string | null;
   appointment_revision: number;
 };
 export type AppointmentContext = {
@@ -409,11 +407,13 @@ export function readAppointmentContext(value: unknown, expectedId: string): Appo
     if (!Array.isArray(value.history)) throw denied();
     for (const entry of value.history) {
       if (!record(entry) || typeof entry.action !== "string" ||
+          !(entry.old_status === null || typeof entry.old_status === "string") ||
           typeof entry.new_status !== "string" ||
           !(entry.new_service_date === null || canonicalDate(entry.new_service_date)) ||
           !revision(entry.appointment_revision)) throw denied();
       history.push({
-        action: entry.action, new_status: entry.new_status,
+        action: entry.action, old_status: entry.old_status as string | null,
+        new_status: entry.new_status,
         new_service_date: entry.new_service_date as string | null,
         appointment_revision: entry.appointment_revision,
       });
@@ -536,6 +536,49 @@ export type ExtensionSettlementInput = {
 };
 
 /**
+ * Minimum legal terminal transition at the target's current revision.
+ * Appointment writers record Completed from In Examination and Cancelled from
+ * Booked/Waiting (STATUS) or In Examination (DOCTOR_EXCEPTION); No-show comes
+ * from Booked only. A status/date/revision match without a legal action and
+ * prior status is insufficient terminal evidence.
+ */
+function legalTerminalHistory(target: AppointmentContext): boolean {
+  const rows = target.history.filter(
+    entry => entry.appointment_revision === target.revision,
+  );
+  if (rows.length !== 1 ||
+      target.history.some(entry => entry.appointment_revision > target.revision)) {
+    return false;
+  }
+  const entry = rows[0];
+  if (entry.new_status !== target.status ||
+      entry.new_service_date !== target.service_date) return false;
+  if (target.status === "Completed") {
+    return entry.action === "STATUS" && entry.old_status === "In Examination";
+  }
+  if (target.status === "Cancelled") {
+    return (entry.action === "DOCTOR_EXCEPTION" &&
+            entry.old_status === "In Examination") ||
+      (entry.action === "STATUS" &&
+       (entry.old_status === "Booked" || entry.old_status === "Waiting"));
+  }
+  if (target.status === "No-show") {
+    return entry.action === "STATUS" && entry.old_status === "Booked";
+  }
+  return false;
+}
+
+/** Owning-Appoint­ment coherence: the exact Visit revision on a lawful Completed source. */
+export function sourceAppointmentCoherent(
+  source: AppointmentContext, visit: VisitDetail,
+): boolean {
+  return source.revision === visit.appointment_revision &&
+    source.status === "Completed" &&
+    source.service_type === "NEW_EXAMINATION" &&
+    ["ROUTINE", "URGENT", "EMERGENCY"].includes(source.classification);
+}
+
+/**
  * One settlement decision shared by attached and detached extension recovery.
  * Verifies the exact claim and event at equal authorization revision, or a
  * verified later covering extension, or a corroborated lawful terminal
@@ -564,14 +607,10 @@ export function extensionSettlement(input: ExtensionSettlementInput):
       visit.visit_revision < receipt.visit_revision ||
       target.revision < receipt.appointment_revision) return "unresolved";
   if (control.claim_revision !== receipt.claim_revision) {
-    const terminalHistory = target.history.some(entry =>
-      entry.appointment_revision === target.revision &&
-      entry.new_status === target.status &&
-      entry.new_service_date === target.service_date);
     return ["Completed", "Cancelled", "No-show"].includes(target.status) &&
       target.revision > receipt.appointment_revision &&
       control.claim_revision === receipt.claim_revision + 1 &&
-      terminalHistory ? "historical" : "unresolved";
+      legalTerminalHistory(target) ? "historical" : "unresolved";
   }
   if (evidence === null || evidence.approved_deadline !== frozenApprovedDeadline) {
     return "unresolved";
@@ -602,13 +641,23 @@ export type VisitSnapshotGuard = {
   complete: boolean;
   visitRevisionKey: string;
   sourceDecisionKey: string;
+  /** Exact composed Visit target identity of the last publication. */
+  targetKey: string;
 };
 
 export function createVisitSnapshotGuard(): VisitSnapshotGuard {
   return {
     generation: 0, revalidating: false, invalidated: false,
-    complete: false, visitRevisionKey: "", sourceDecisionKey: "",
+    complete: false, visitRevisionKey: "", sourceDecisionKey: "", targetKey: "",
   };
+}
+
+export function visitTargetKey(
+  visit: Pick<VisitDetail, "visit_id" | "appointment_id" | "patient_id" |
+    "doctor_staff_id" | "service_date">,
+): string {
+  return `${visit.visit_id}:${visit.appointment_id}:${visit.patient_id}:` +
+    `${visit.doctor_staff_id}:${visit.service_date}`;
 }
 
 export function visitRevisionKey(
@@ -638,6 +687,7 @@ export function publishGuardSnapshot(
 ): void {
   guard.visitRevisionKey = visitRevisionKey(visit);
   guard.sourceDecisionKey = decisionControlKey(source);
+  guard.targetKey = visitTargetKey(visit);
   guard.complete = complete;
   guard.revalidating = false;
 }
@@ -657,6 +707,26 @@ export function guardAllowsDispatch(
 
 export function guardMatchesVisit(guard: VisitSnapshotGuard, visit: VisitDetail): boolean {
   return guard.visitRevisionKey === visitRevisionKey(visit);
+}
+
+/**
+ * Replay fence for an unresolved original command: evaluate the CURRENT
+ * generation synchronously after reconciliation and immediately before the
+ * write. A coherent refresh of the same target may lawfully allow the exact
+ * replay; revalidating, incomplete, invalidated or retargeted states suppress it.
+ */
+export function guardAllowsReplay(guard: VisitSnapshotGuard, expectedTargetKey: string): boolean {
+  return guardAllowsDispatch(guard, guard.generation) &&
+    guard.targetKey === expectedTargetKey;
+}
+
+/** A conflict choice is valid only against its recorded snapshot and generation. */
+export function conflictActionAllowed(
+  guard: VisitSnapshotGuard, visit: VisitDetail, recordedKey: string,
+): boolean {
+  return guardAllowsDispatch(guard, guard.generation) &&
+    guardMatchesVisit(guard, visit) &&
+    recordedKey === guard.visitRevisionKey;
 }
 
 /** Reason rules mirror the server validator: nonblank, no control chars. */

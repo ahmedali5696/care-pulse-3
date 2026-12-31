@@ -43,9 +43,9 @@ function readConfirmed(
   const control = confirmed.followup_control;
   const evidence = control?.extension_evidence ?? null;
   // Dedicated evidence is the frozen-deadline authority across Booked,
-  // Waiting and In Examination; the legacy outer deadline may be null
-  // once the target is admitted and only mirrors it while present.
-  const frozen = evidence?.approved_deadline ?? control?.approved_deadline ?? null;
+  // Waiting and In Examination; the legacy outer field may be null once the
+  // target is admitted and is never a fallback source.
+  const frozen = evidence?.approved_deadline ?? null;
   const terminal = ["Completed", "Cancelled", "No-show"].includes(confirmed.status);
   const identityMatches = confirmed.id === handoff.confirmedAppointmentId &&
     confirmed.service_type === "FOLLOW_UP" &&
@@ -82,7 +82,7 @@ type ProtectedRequest = typeof import("../../../../lib/api").apiRequest;
 
 async function readSourceContext(
   request: ProtectedRequest, visit: VisitDetail, signal: AbortSignal,
-): Promise<AppointmentContext | null> {
+): Promise<AppointmentContext> {
   const reply = await request<ApiEnvelope<unknown>>(
     `/api/appointments/${visit.appointment_id}`, { signal });
   const context = readAppointmentContext(reply.data, visit.appointment_id);
@@ -192,8 +192,13 @@ export default function VisitPage() {
       // Definitive denial still clears protected state below.
       let stale = false;
       let source: AppointmentContext | null = null;
-      try { source = await readSourceContext(request, visit, signal); }
-      catch (error) {
+      try {
+        source = await readSourceContext(request, visit, signal);
+        // Composed reads are coherent only when the owning Appointment is at
+        // the Visit's exact appointment revision; disagreement stays stale
+        // locked and never arms terminal continuation.
+        if (source.revision !== visit.appointment_revision) stale = true;
+      } catch (error) {
         if (isDefinitive(error)) throw error;
         stale = true;
       }

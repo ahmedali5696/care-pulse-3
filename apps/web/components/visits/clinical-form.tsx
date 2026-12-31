@@ -5,8 +5,9 @@ import { useTranslations } from "next-intl";
 import { ApiError } from "../../lib/api";
 import { useProtectedSession } from "../clinic-shell";
 import {
-  CLINICAL_FIELDS, authoredClinicalValue, clinicalEditPatch, guardMatchesVisit,
-  readClinicalReceipt, reconcileClinicalEdits, visitRevisionKey,
+  CLINICAL_FIELDS, authoredClinicalValue, clinicalEditPatch, conflictActionAllowed,
+  guardAllowsDispatch, guardMatchesVisit, readClinicalReceipt, reconcileClinicalEdits,
+  visitRevisionKey,
   type ClinicalDraft, type ClinicalEdits,
   type ClinicalField, type MutationReceipt, type VisitDetail, type VisitSnapshotGuard,
 } from "./visit-model";
@@ -63,6 +64,10 @@ export function ClinicalForm({ visit, stale, onSaved, registerHandle, guard, onD
   const dirty = Object.keys(clinicalEditPatch(edits, conflicts)).length > 0 || conflicts.length > 0;
   // Stale (unrevalidated) facts keep the draft mounted but block saving.
   const locked = recovery.locked || command.pending || stale || conflicts.length > 0;
+  // Conflict choices stay available under an unresolved conflict but not
+  // while a refresh is revalidating or the guard is invalidated.
+  const conflictLocked = recovery.locked || command.pending || stale ||
+    !guardAllowsDispatch(guard, guard.generation);
 
   useEffect(() => {
     if (Object.keys(edits).length === 0) return;
@@ -86,7 +91,8 @@ export function ClinicalForm({ visit, stale, onSaved, registerHandle, guard, onD
   }, [command.unknown]);
 
   function changeField(field: ClinicalField, value: string) {
-    if (recovery.isLocked() || !guardMatchesVisit(guard, visit)) return;
+    if (recovery.isLocked() || !guardMatchesVisit(guard, visit) ||
+        !guardAllowsDispatch(guard, guard.generation)) return;
     const intent = value === "" ? null : value;
     const baseline = authoredClinicalValue(visit, field);
     setEdits(previous => {
@@ -100,13 +106,13 @@ export function ClinicalForm({ visit, stale, onSaved, registerHandle, guard, onD
   }
 
   function resolveConflict(field: ClinicalField, keepEdit: boolean) {
-    // Synchronous snapshot fence: the guard already reflects any refresh
-    // published before this render/effect cycle, so an obsolete choice
-    // captured against older verified facts cannot clear a fresh
-    // conflict or resurrect an edit against newer revisions.
+    // Synchronous snapshot fence: a refresh that has begun (revalidating),
+    // an invalidated guard, or a newer published snapshot blocks this
+    // obsolete choice before it can clear a fresh conflict or discarded
+    // intent.
     if (!conflicts.includes(field)) return;
-    if (!guardMatchesVisit(guard, visit) ||
-        conflictKeys.current[field] !== guard.visitRevisionKey) return;
+    const recorded = conflictKeys.current[field];
+    if (recorded === undefined || !conflictActionAllowed(guard, visit, recorded)) return;
     setConflicts(previous => previous.filter(item => item !== field));
     if (keepEdit) {
       setEdits(previous => previous[field] ? {
@@ -123,10 +129,12 @@ export function ClinicalForm({ visit, stale, onSaved, registerHandle, guard, onD
   }
 
   function save(onSettled?: (saved: boolean, unknown?: boolean) => void) {
-    // Blocking state wins over the empty-patch no-op: an unresolved conflict
-    // or stale lock must never be reported as a successful save.
+    // Blocking state wins over the empty-patch no-op: an unresolved conflict,
+    // stale lock, active revalidation or invalidated guard must never be
+    // reported as a successful save.
     if (recovery.isLocked() || command.pending || stale || conflicts.length > 0 ||
-        !guardMatchesVisit(guard, visit)) {
+        !guardMatchesVisit(guard, visit) ||
+        !guardAllowsDispatch(guard, guard.generation)) {
       onSettled?.(false);
       return;
     }
@@ -207,8 +215,10 @@ export function ClinicalForm({ visit, stale, onSaved, registerHandle, guard, onD
       {conflicts.map(field => <div key={field} className={styles.actions}>
         <span>{t(`fields.${field}`)}</span>
         <button type="button" className="button-secondary"
+          disabled={conflictLocked}
           onClick={() => resolveConflict(field, false)}>{t("useCurrentValue")}</button>
         <button type="button" className="button-secondary"
+          disabled={conflictLocked}
           onClick={() => resolveConflict(field, true)}>{t("keepMyEdit")}</button>
       </div>)}
     </div>}

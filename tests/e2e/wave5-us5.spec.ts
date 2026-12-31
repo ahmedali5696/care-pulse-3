@@ -403,7 +403,7 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     console.log("US5_PHASE marker-matrix");
     const marker = (await request<Session>(reception, "/api/session")).data.session_marker;
     const otherMarker = (await request<Session>(owner, "/api/session")).data.session_marker;
-    expect(otherMarker).not.toBe(marker);
+    expect(otherMarker !== marker, "distinct session markers").toBe(true);
     const mainQueue = await queueOf(reception, today, "MAIN");
     const markerHead = mainQueue.entries[0];
     const routineEntries = mainQueue.entries.filter(entry => entry.classification === "ROUTINE");
@@ -463,7 +463,9 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
         expect(reply.status, label).toBe(401);
         expect(reply.cache, label).toBe("no-store");
         expect(reply.echoed, label).toBeNull();
-        for (const value of variant.values ?? []) expect(reply.text, label).not.toContain(value);
+        for (const value of variant.values ?? []) {
+          expect(reply.text.includes(value), label + " response omits marker").toBe(false);
+        }
         expect(JSON.parse(reply.text).error.code, label).toBe("UNAUTHENTICATED");
       }
     }
@@ -518,7 +520,7 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
       const label = `positive pair ${index} ${probe.method} ${probe.path}`;
       expect(reply.status, label).toBe(probe.status);
       expect(reply.echoed, label).toBeNull();
-      expect(reply.text, label).not.toContain(probe.marker);
+      expect(reply.text.includes(probe.marker), label + " response omits marker").toBe(false);
       if (probe.codes.length) expect(probe.codes, label).toContain(JSON.parse(reply.text).error.code);
       const nextState = markerState();
       expect(nextState.watermark, label).toBeGreaterThan(probeState.watermark);
@@ -1316,8 +1318,10 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     // placement POST above produced exactly one receipt and one audit row.
     expect(markerState().effects).toEqual(detachedAfterCommit.effects);
     expect(detachedRequests).toHaveLength(1);
-    expect(detachedRequests[0].key).toBeTruthy();
-    expect(detachedRequests[0].marker).toBeTruthy();
+    expect(typeof detachedRequests[0].key === "string" && detachedRequests[0].key.length > 0,
+      "detached request key captured").toBe(true);
+    expect(typeof detachedRequests[0].marker === "string" && detachedRequests[0].marker.length > 0,
+      "detached request marker captured").toBe(true);
     const detachedRoutine = (await queueOf(owner, today, "MAIN")).entries
       .filter(entry => entry.classification === "ROUTINE");
     expect(detachedRoutine.slice(0, 2).map(entry => entry.appointment_id)).toEqual([alphaBooked.id, foxtrotBooked.id]);
@@ -1357,7 +1361,8 @@ test("reception lanes, placement, admission and Doctor controls stay server auth
     await reception.getByRole("button", { name: "العربية", exact: true }).click();
     await expect(reception.locator("html")).toHaveAttribute("lang", "en");
     await expect(reception.locator(".locale-switcher")).toHaveAttribute("aria-busy", "false");
-    expect(await reception.evaluate(() => document.cookie)).not.toContain("NEXT_LOCALE=ar");
+    expect((await reception.evaluate(() => document.cookie)).includes("NEXT_LOCALE=ar"),
+      "deferred locale response does not switch the locale").toBe(false);
     await expect(recoveryRegion).toBeFocused();
     // Programmatic activation of an owned shell link is the same exit as a pointer.
     await reception.getByRole("link", { name: "Patients", exact: true }).evaluate(link => (link as HTMLElement).click());

@@ -7,7 +7,7 @@ import { useGuardedCommand } from "../appointments/guarded-command";
 import type { GuardedEvidence } from "../appointments/guarded-recovery";
 import { useProtectedSession } from "../clinic-shell";
 import {
-  DeniedTargetError, guardAllowsDispatch, readVisitDetail,
+  DeniedTargetError, guardAllowsDispatch, guardAllowsReplay, readVisitDetail, visitTargetKey,
   type VisitDetail, type VisitSnapshotGuard,
 } from "./visit-model";
 
@@ -56,20 +56,25 @@ export function useVisitCommand<T>(
     // or a definitive clear since render blocks the obsolete command
     // before any recovery entry or network dispatch exists.
     if (guard && !guardAllowsDispatch(guard, guard.generation)) return;
-    const capturedGeneration = guard?.generation;
+    const targetKey = visitTargetKey(visit);
+    // Replay fence: checked synchronously after reconciliation and again
+    // immediately before the exact write. It evaluates the CURRENT recovery
+    // generation, authority and target, so a coherent refresh of the same
+    // target may replay while an obsolete or retargeted one is suppressed.
+    const assertReplayAllowed = () => {
+      if (guard && !guardAllowsReplay(guard, targetKey)) {
+        throw new ApiError(409, "STALE_REVISION");
+      }
+    };
     const command = { ...createCommand(path, body), method };
     guarded.send(command, {
       validate: options.validate,
       classifyDefinitive: isDefinitiveVisitError,
+      beforeReplay: assertReplayAllowed,
       reconcile: async (signal, request) => {
-        // Pre-replay fence: facts changed since this command was frozen,
-        // so an exact replay against fresh tokens is never dispatched.
-        if (guard && capturedGeneration !== undefined &&
-            guard.generation !== capturedGeneration) {
-          throw new ApiError(409, "STALE_REVISION");
-        }
         if (options.reconcileSelection) {
           await options.reconcileSelection(signal, request);
+          assertReplayAllowed();
           return;
         }
         const { data } = await request<ApiEnvelope<unknown>>(
@@ -81,6 +86,7 @@ export function useVisitCommand<T>(
             current.service_date !== visit.service_date) {
           throw new DeniedTargetError();
         }
+        assertReplayAllowed();
       },
       verify: async (receipt, signal, request) => {
         if (options.verifyEvidence) return await options.verifyEvidence(receipt, signal, request);

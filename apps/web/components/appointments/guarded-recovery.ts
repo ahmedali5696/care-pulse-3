@@ -17,10 +17,12 @@ export type GuardedReadback<T> = {
   validate: (data: T) => T;
   verify: (receipt: T, signal: AbortSignal, request: ProtectedRequest) => Promise<GuardedEvidence>;
   reconcile: (signal: AbortSignal, request: ProtectedRequest) => Promise<void>;
+  /** Synchronous fence evaluated after reconciliation and immediately before replay. */
+  beforeReplay?: () => void;
 };
 export type DetachedGuardedRecovery = (request: ProtectedRequest, signal: AbortSignal) => Promise<GuardedEvidence>;
 
-export function createGuardedRecovery<T>(command: Command & { method: "POST" | "PATCH" }, { validate, verify, reconcile }: GuardedReadback<T>) {
+export function createGuardedRecovery<T>(command: Command & { method: "POST" | "PATCH" }, { validate, verify, reconcile, beforeReplay }: GuardedReadback<T>) {
   let receipt: T | undefined;
   return {
     remember(confirmed: T) { receipt = confirmed; },
@@ -28,6 +30,8 @@ export function createGuardedRecovery<T>(command: Command & { method: "POST" | "
       signal.throwIfAborted();
       if (receipt === undefined) {
         await reconcile(signal, request);
+        signal.throwIfAborted();
+        beforeReplay?.();
         signal.throwIfAborted();
         const { data } = await request<ApiEnvelope<T>>(command.path, {
           method: command.method, body: command.body, idempotencyKey: command.key, signal,

@@ -72,6 +72,42 @@ test("detached recovery preserves exact command, rejects mismatched readback and
   assert.equal(reads, 5);
 });
 
+test("detached recovery fences replay after reconciliation and before the exact write", async () => {
+  const command = {
+    path: "/api/visits/00000000-0000-4000-8000-000000000001/complete",
+    key: "synthetic-original-key", method: "POST" as const, body: { examination_occurred: true },
+  };
+  type Receipt = { ok: boolean; event_id: string };
+  type Request = ReturnType<typeof bindProtectedRequest>;
+  const calls: string[] = [];
+  const request: Request = async <T>(path: string, options?: Parameters<Request>[1]) => {
+    calls.push(`${options?.method ?? "GET"} ${path}`);
+    return { data: { ok: true, event_id: "event" } } as T;
+  };
+  const readback: GuardedReadback<Receipt> = {
+    validate: candidate => candidate,
+    reconcile: async (signal, request) => {
+      await request("/api/visits/00000000-0000-4000-8000-000000000001", { signal });
+    },
+    beforeReplay: () => {
+      calls.push("fence");
+      throw new Error("stale generation");
+    },
+    verify: async () => {
+      throw new Error("verification must not run after a blocked replay");
+    },
+  };
+  const detached = createGuardedRecovery(command, readback);
+  await assert.rejects(
+    detached.recover(request, new AbortController().signal),
+    /stale generation/,
+  );
+  assert.deepEqual(calls, [
+    "GET /api/visits/00000000-0000-4000-8000-000000000001",
+    "fence",
+  ]);
+});
+
 test("control recovery keeps the committed transition and reports a newer authorized state", () => {
   const paused = { paused: true, control_revision: 5 };
   const resumed = { paused: false, control_revision: 6 };

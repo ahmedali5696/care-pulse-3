@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  beginGuardLoad, changedClinicalFields, clinicalEditPatch, createVisitSnapshotGuard,
-  decisionControlKey, draftFromVisit, extensionReadbackMatches, extensionSettlement,
-  guardAllowsDispatch, guardMatchesVisit, invalidateGuard, isPriorDayOpen,
+  beginGuardLoad, changedClinicalFields, clinicalEditPatch, conflictActionAllowed,
+  createVisitSnapshotGuard, decisionControlKey, draftFromVisit,
+  extensionReadbackMatches, extensionSettlement, guardAllowsDispatch,
+  guardAllowsReplay, guardMatchesVisit, invalidateGuard, isPriorDayOpen,
   publishGuardSnapshot, readAppointmentContext, readExtensionEvidence,
-  readExtensionReceipt, readVisitDetail, reconcileClinicalEdits, terminalRevisions,
+  readExtensionReceipt, readVisitDetail, reconcileClinicalEdits, sourceAppointmentCoherent,
+  terminalRevisions,
+  visitRevisionKey, visitTargetKey,
   type AppointmentContext, type ClinicalField, type DecisionControl, type ExtensionEvidence,
   type ExtensionReceipt, type VisitDetail,
 } from "./visit-model.ts";
@@ -233,14 +236,21 @@ test("extension evidence enforces nested allowlists, canonical dates and enclosi
   // malformed history denies the whole context.
   const withHistory = readAppointmentContext({
     ...older,
-    history: [{ action: "COMPLETE_VISIT", new_status: "Completed",
-      new_service_date: "2026-12-29", appointment_revision: 6 }],
+    history: [{ action: "STATUS", old_status: "In Examination",
+      new_status: "Completed", new_service_date: "2026-12-29",
+      appointment_revision: 6 }],
   }, TARGET_ID);
-  assert.deepEqual(withHistory.history, [{ action: "COMPLETE_VISIT",
-    new_status: "Completed", new_service_date: "2026-12-29", appointment_revision: 6 }]);
+  assert.deepEqual(withHistory.history, [{ action: "STATUS",
+    old_status: "In Examination", new_status: "Completed",
+    new_service_date: "2026-12-29", appointment_revision: 6 }]);
   assert.throws(() => readAppointmentContext({
-    ...older, history: [{ action: "COMPLETE_VISIT", new_status: "Completed",
-      new_service_date: "2026-02-30", appointment_revision: 6 }],
+    ...older, history: [{ action: "STATUS", old_status: "In Examination",
+      new_status: "Completed", new_service_date: "2026-02-30",
+      appointment_revision: 6 }],
+  }, TARGET_ID));
+  assert.throws(() => readAppointmentContext({
+    ...older, history: [{ action: "STATUS", new_status: "Completed",
+      new_service_date: "2026-12-29", appointment_revision: 6 }],
   }, TARGET_ID));
 });
 
@@ -305,7 +315,7 @@ test("extension settlement distinguishes current, historical and unresolved read
   // the exact retained claim, one-step claim advance, newer revision and
   // the corroborating terminal-history row at that revision.
   const terminalHistory = [{
-    action: "COMPLETE_VISIT", new_status: "Completed",
+    action: "STATUS", old_status: "In Examination", new_status: "Completed",
     new_service_date: "2026-12-29", appointment_revision: 6,
   }];
   assert.equal(extensionSettlement({
@@ -325,7 +335,17 @@ test("extension settlement distinguishes current, historical and unresolved read
     target: contextWith(null,
       { claim_revision: 3, approved_deadline: null, current_extension: null },
       { status: "Cancelled", revision: 6, history: [{
-        ...terminalHistory[0], new_status: "Cancelled", action: "CANCEL_VISIT",
+        ...terminalHistory[0], new_status: "Cancelled",
+        action: "DOCTOR_EXCEPTION", old_status: "In Examination",
+      }] }),
+  }), "historical");
+  assert.equal(extensionSettlement({
+    ...input,
+    target: contextWith(null,
+      { claim_revision: 3, approved_deadline: null, current_extension: null },
+      { status: "Cancelled", revision: 6, history: [{
+        ...terminalHistory[0], new_status: "Cancelled", action: "STATUS",
+        old_status: "Booked",
       }] }),
   }), "historical");
   assert.equal(extensionSettlement({
@@ -336,6 +356,24 @@ test("extension settlement distinguishes current, historical and unresolved read
         ...terminalHistory[0], new_service_date: "2026-12-28",
       }] }),
   }), "unresolved");
+  // Lawful terminal history requires the exact action, prior status and
+  // target revision; fabricated or impossible transitions stay unresolved.
+  assert.equal(extensionSettlement({
+    ...input,
+    target: contextWith(null,
+      { claim_revision: 3, approved_deadline: null, current_extension: null },
+      { status: "Completed", revision: 6, history: [{
+        ...terminalHistory[0], action: "COMPLETE_VISIT",
+      }] }),
+  }), "unresolved");
+  assert.equal(extensionSettlement({
+    ...input,
+    target: contextWith(null,
+      { claim_revision: 3, approved_deadline: null, current_extension: null },
+      { status: "Completed", revision: 6, history: [{
+        ...terminalHistory[0], old_status: "Booked",
+      }] }),
+  }), "unresolved");
   // No-show history corroborates a terminal release exactly like Completed
   // and Cancelled; a contradicted history row stays unresolved.
   assert.equal(extensionSettlement({
@@ -343,7 +381,8 @@ test("extension settlement distinguishes current, historical and unresolved read
     target: contextWith(null,
       { claim_revision: 3, approved_deadline: null, current_extension: null },
       { status: "No-show", revision: 6, history: [{
-        ...terminalHistory[0], new_status: "No-show", action: "MARK_NO_SHOW",
+        ...terminalHistory[0], new_status: "No-show", action: "STATUS",
+        old_status: "Booked",
       }] }),
   }), "historical");
   assert.equal(extensionSettlement({
@@ -351,7 +390,8 @@ test("extension settlement distinguishes current, historical and unresolved read
     target: contextWith(null,
       { claim_revision: 3, approved_deadline: null, current_extension: null },
       { status: "No-show", revision: 6, history: [{
-        ...terminalHistory[0], new_status: "Cancelled", action: "CANCEL_VISIT",
+        ...terminalHistory[0], new_status: "Cancelled", action: "STATUS",
+        old_status: "Booked",
       }] }),
   }), "unresolved");
   assert.equal(extensionSettlement({
@@ -360,6 +400,49 @@ test("extension settlement distinguishes current, historical and unresolved read
   assert.equal(extensionSettlement({
     ...input, target: contextWith(extensionEvidence(), { approved_deadline: "2027-01-06" }),
   }), "unresolved");
+  // A later covering EXTENSION event settles current only when distinct and
+  // covering; the same event, a lower deadline or a changed claim never do.
+  const later = contextWith(extensionEvidence({
+    effective_deadline: "2027-01-10",
+    latest_extension: {
+      event_id: "00000000-0000-4000-8000-000000000099",
+      authorization_revision: 3, extended_deadline: "2027-01-10",
+    },
+  }), { authorization_revision: 3 });
+  assert.equal(extensionSettlement({ ...input, target: later }), "current");
+  assert.equal(extensionSettlement({
+    ...input,
+    target: contextWith(extensionEvidence({
+      effective_deadline: "2027-01-10",
+      latest_extension: {
+        event_id: "00000000-0000-4000-8000-000000000099",
+        authorization_revision: 3, extended_deadline: "2027-01-07",
+      },
+    }), { authorization_revision: 3 }),
+  }), "unresolved");
+  assert.equal(extensionSettlement({
+    ...input,
+    target: contextWith(extensionEvidence({
+      latest_extension: {
+        event_id: EVENT_ID, authorization_revision: 3, extended_deadline: "2027-01-10",
+      },
+    }), { authorization_revision: 3 }),
+  }), "unresolved");
+  assert.equal(extensionSettlement({
+    ...input,
+    target: contextWith(extensionEvidence(), { claim_id: "00000000-0000-4000-8000-000000000099" }),
+  }), "unresolved");
+  // A historical terminal target requires exactly the one-step claim advance
+  // and no fabricated history at or beyond the target revision.
+  const release = contextWith(null, {
+    claim_revision: 3, approved_deadline: null, current_extension: null,
+  }, {
+    status: "Completed", revision: 6, history: [{
+      ...terminalHistory[0],
+      appointment_revision: 6,
+    }, { ...terminalHistory[0], appointment_revision: 7 }],
+  });
+  assert.equal(extensionSettlement({ ...input, target: release }), "unresolved");
 });
 
 test("snapshot guard blocks dispatch in both refresh response orderings", () => {
@@ -402,4 +485,74 @@ test("snapshot guard blocks dispatch in both refresh response orderings", () => 
   assert.equal(decisionControlKey({ ...control, followup_revision: 3 }),
     `${VISIT_ID}:1:3:3`);
   assert.equal(decisionControlKey(null), "");
+});
+
+test("replay and conflict fences require the current coherent generation and target", () => {
+  const visit = readVisitDetail({ ...operational, ...clinical }, VISIT_ID, true);
+  const guard = createVisitSnapshotGuard();
+  beginGuardLoad(guard);
+  publishGuardSnapshot(guard, visit, null, true);
+  const targetKey = visitTargetKey(visit);
+  const revisionKey = visitRevisionKey(visit);
+  assert.equal(guardAllowsReplay(guard, targetKey), true);
+  // A revalidating generation suppresses replay until it publishes coherently.
+  beginGuardLoad(guard);
+  assert.equal(guardAllowsReplay(guard, targetKey), false);
+  const refreshed = readVisitDetail({
+    ...operational, ...clinical, visit_revision: 4, appointment_revision: 6,
+  }, VISIT_ID, true);
+  publishGuardSnapshot(guard, refreshed, null, true);
+  // A coherent refresh of the same target may replay the exact frozen command.
+  assert.equal(guardAllowsReplay(guard, targetKey), true);
+  // A retargeted publication, partial read or invalidation never does.
+  const retargeted = readVisitDetail({
+    ...operational, ...clinical, visit_id: "00000000-0000-4000-8000-000000000099",
+  }, "00000000-0000-4000-8000-000000000099", true);
+  publishGuardSnapshot(guard, retargeted, null, true);
+  assert.equal(guardAllowsReplay(guard, targetKey), false);
+  publishGuardSnapshot(guard, visit, null, false);
+  assert.equal(guardAllowsReplay(guard, targetKey), false);
+  publishGuardSnapshot(guard, visit, null, true);
+  invalidateGuard(guard);
+  assert.equal(guardAllowsReplay(guard, targetKey), false);
+  // Conflict choices bind the recorded revision key and block during refresh.
+  const conflictGuard = createVisitSnapshotGuard();
+  beginGuardLoad(conflictGuard);
+  publishGuardSnapshot(conflictGuard, visit, null, true);
+  assert.equal(conflictActionAllowed(conflictGuard, visit, revisionKey), true);
+  assert.equal(conflictActionAllowed(conflictGuard, visit, "older-key"), false);
+  beginGuardLoad(conflictGuard);
+  assert.equal(conflictActionAllowed(conflictGuard, visit, revisionKey), false);
+  publishGuardSnapshot(conflictGuard, refreshed, null, true);
+  assert.equal(conflictActionAllowed(conflictGuard, visit, revisionKey), false);
+  assert.equal(conflictActionAllowed(conflictGuard, refreshed, revisionKey), false);
+  assert.equal(
+    conflictActionAllowed(conflictGuard, refreshed, visitRevisionKey(refreshed)),
+    true);
+});
+
+test("owning appointment coherence requires the exact revision on a Completed source", () => {
+  const visit = readVisitDetail({
+    ...operational, ...clinical, status: "Completed",
+    completion_attestation: {
+      actor_staff_id: operational.doctor_staff_id, actor_role: "DOCTOR_OWNER",
+      completed_at: "2026-12-28T09:00:00Z", examination_occurred: true,
+    },
+  }, VISIT_ID, true);
+  const source = (overrides: Partial<AppointmentContext> = {}): AppointmentContext => ({
+    ...contextWith(null),
+    id: "00000000-0000-4000-8000-000000000002",
+    status: "Completed", service_type: "NEW_EXAMINATION",
+    classification: "URGENT", revision: visit.appointment_revision,
+    ...overrides,
+  });
+  assert.equal(sourceAppointmentCoherent(source(), visit), true);
+  // Each incoherence dimension alone breaks the composed snapshot.
+  assert.equal(sourceAppointmentCoherent(
+    source({ revision: visit.appointment_revision + 1 }), visit), false);
+  assert.equal(sourceAppointmentCoherent(source({ status: "In Examination" }), visit), false);
+  assert.equal(sourceAppointmentCoherent(
+    source({ service_type: "FOLLOW_UP" }), visit), false);
+  assert.equal(sourceAppointmentCoherent(
+    source({ classification: "WALK_IN" }), visit), false);
 });

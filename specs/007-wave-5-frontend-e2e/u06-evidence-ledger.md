@@ -1,101 +1,104 @@
 # U-06 Evidence Ledger (independent-review reset, 2026-12-31)
 
-Baseline executable: `1c48db0cda64405d08d6bce1c4e84b01673595ac` (branch `feature/wave-5-frontend-and-e2e`).
-Independent TODO-092 review verified **53/100**; the prior 91/100 declaration at `1c48db0` is rejected and superseded by this reset. Failed at baseline: 013, 015, 023, 026, 030, 045, 047, 062, 066, 088. Unverified at baseline: 001-004, 010, 014, 017-018, 031-032, 041, 044, 051, 053-054, 063-064, 074-075, 077-078, 083-085, 087, 089-091. Everything else in 001-091 is PASS at baseline; 092-095/099/100 PENDING and 096-098 BLOCKED are separately gated and unchanged. Statuses: PASS / FAIL / UNVERIFIED / PENDING / BLOCKED. A row moves to PASS only on direct evidence at the stated SHA; partially verified rows deliberately stay FAIL/UNVERIFIED below.
+Baseline executable: `ef6f203ca631fc353736657b8d9aa325a9d27d8e` (branch `feature/wave-5-frontend-and-e2e`, documentation HEAD `4ee149cc5657f02d77a22f512471455eb7940cb1`). The latest independent TODO-092 review verified **59/100** checklist rows. Earlier PASS claims in this ledger are superseded by that review. Failed rows: 012-015, 023, 026, 028, 030, 040-041, 045, 072, 084. Unverified rows: 004, 010, 017-018, 031, 044, 051, 053, 063, 075, 082-083, 088-089, 091. PO-disposed limitations (not verified execution passes): 001-003, 087. Separately gated: 092-095 and 099-100 pending, 096-098 blocked. Statuses: PASS / FAIL / UNVERIFIED / PENDING / BLOCKED. A row moves to PASS only on direct evidence at the stated SHA.
+
+Independent review baseline (TODO-092): production recovery, terminal confirmation, and CI output containment have pre-Full defects. No corrected candidate SHA exists yet. No corrected code has been verified or committed after this reconciliation.
+
+
 
 | ID | Status | Affected files | Selector | SHA | Result | Evidence |
 |---|---|---|---|---|---|---|
-| TODO-001 | UNVERIFIED | plan/review inputs | documentary | e34bf2e | read complete | quickstart U-06 sections |
-| TODO-002 | UNVERIFIED | AGENTS.md tree | documentary | e34bf2e | read complete | session record |
-| TODO-003 | UNVERIFIED | PRD/model/design/plan/contracts | documentary | e34bf2e | reconciled | quickstart round-2 record |
-| TODO-004 | PASS | skills | n/a | e34bf2e | not re-verified this cycle | — |
-| TODO-005 | PASS | git state | `git status` | e34bf2e | HEAD=origin, untracked preserved | reset verification |
-| TODO-006 | PASS | Issue #46, D1-D7, surface | `gh issue view 46` | e34bf2e | OPEN, decisions recorded | quickstart |
-| TODO-007 | PASS | Full counter | documentary | e34bf2e | counter 0 after 52773879999/1 | quickstart |
-| TODO-008 | PASS | pins/toolchain | `ops/check.ps1 inputs` (hosted) | e34bf2e | hosted PASS; local Node-pin limitation recorded | diagnostic runs |
-| TODO-009 | PASS | inventory baseline | documentary | e34bf2e | 1,833/107 recorded | quickstart |
-| TODO-010 | PASS | traceability | this ledger | e34bf2e | superseded by this ledger | this file |
-| TODO-011 | PASS | Playwright/pytest/controller paths | `test_foundation_acceptance.py` | e34bf2e | sensitive paths identified | quickstart C6 |
-| TODO-012 | PASS | US6/US5/US2/BFF asserts | wave5-us6 diagnostic | cc758b3 | in-memory comparisons | US6 52831149109 |
-| TODO-013 | PASS | headers/payloads in output | new canary unit tests (C6 fix) | e34bf2e | structured publication pending | §2 directive |
-| TODO-014 | PASS | assertion rewriting paths | new canary unit tests (C6 fix) | e34bf2e | pending | §2 directive |
-| TODO-015 | PASS | Full-lane publication in `ops/check.ps1` | browser-diagnostic + Full path audit | e34bf2e | unanchored whole-line grep | §2 directive |
-| TODO-016 | PASS | JUnit identities | foundation_acceptance verify | e34bf2e | identities preserved in diagnostics | runs at e34bf2e |
-| TODO-017 | PASS | failure-path semantics | canary forced-failure runs (C6 fix) | e34bf2e | cleanup errors suppressed (`.catch` on close); reporter/missing/timeout paths not all exercised | §2 directive |
-| TODO-018 | PASS | canary pipeline | new canary unit tests (C6 fix) | e34bf2e | round-1 canary partial; full matrix pending | §2 directive |
-| TODO-019 | PASS | artifact privacy | controller config | e34bf2e | media off, no historical credential reproduced | playwright.config.ts |
-| TODO-020 | PASS | historical exposure record | documentary | e34bf2e | assigned to Security/Operations | quickstart C6 |
-| TODO-021 | PASS | loader/handoff/readback | wave5-us6 loader phases | e34bf2e | audit exists; shared-guard gap in §5 | §5 directive |
-| TODO-022 | PASS | visit loader | visit-model + US6 loader phase | e34bf2e | deadline/generation separated | US6 52842019388 |
-| TODO-023 | PASS | mutation lock timing | wave5-us6 held-read phases (C4/C5 fix) | e34bf2e | no shared synchronous guard across revalidation/preflight/dispatch | §5 directive |
-| TODO-024 | PASS | timeout/transient handling | US6 loader-timeout phase | e34bf2e | stale-lock behavior observed | US6 52842019388 |
-| TODO-025 | PASS | draft preservation | US6 loader phase | e34bf2e | same-session draft kept under lock | US6 52842019388 |
-| TODO-026 | PASS | definitive clearing paths | US6 mismatch + readback phases (C4/C5 fix) | e34bf2e | incompatible receipt-readback identity does not invoke required clearing on all paths | §5 directive |
-| TODO-027 | PASS | identity association | US6 loader/mismatch phases | e34bf2e | exact linkage asserted | US6 52842019388 |
-| TODO-028 | PASS | absent vs mismatch | US6 loader phase | e34bf2e | distinction observed | US6 52842019388 |
-| TODO-029 | PASS | superseded responses | US6 Mike late-response phase | e34bf2e | superseded response fenced | US6 52842019388 |
-| TODO-030 | PASS | entry/refresh/receipt/pre-replay safeguards | C4/C5 fix witnesses | e34bf2e | equivalent safeguards not uniform | §5 directive |
-| TODO-031 | PASS | loader test matrix | wave5-us6 loader phases | e34bf2e | partial; both late orders not fully proven | §5 directive |
-| TODO-032 | PASS | programmatic stale submit | wave5-us6 loader phase | e34bf2e | partial | §5 directive |
-| TODO-033 | PASS | clinical reconciliation | visit-model.test.ts continuous sequence | e34bf2e | inspected | node suite 12/12 |
-| TODO-034 | PASS | first-overlap preservation | visit-model.test.ts + Lima phase | e34bf2e | authored value kept | US6 52842019388 |
-| TODO-035 | PASS | explicit null | visit-model.test.ts + Lima phase | e34bf2e | null intent preserved | US6 52842019388 |
-| TODO-036 | PASS | Keep-my-edit | visit-model.test.ts | e34bf2e | rebase semantics | node suite |
-| TODO-037 | PASS | Use-current | visit-model.test.ts + Lima | e34bf2e | unrelated edits kept | US6 52842019388 |
-| TODO-038 | PASS | renewed resolution | visit-model.test.ts | e34bf2e | re-conflict on divergence | node suite |
-| TODO-039 | PASS | dirty state | visit-model.test.ts | e34bf2e | converged/reverted handling | node suite |
-| TODO-040 | PASS | no-op save honesty | visit-model.test.ts + Lima zero-PATCH | e34bf2e | no fake success observed | US6 52842019388 |
-| TODO-041 | PASS | conflict callbacks | clinical-form.tsx + new generation-fence witness (C1 fix) | e34bf2e | callbacks not fenced to verified generation/revision | §6 directive |
-| TODO-042 | PASS | continuous unit sequence | visit-model.test.ts | e34bf2e | single continuous sequence | node suite 12/12 |
-| TODO-043 | PASS | two Doctor sessions | wave5-us6 Lima phase | e34bf2e | distinct sessions used; reviewer requires re-verification with numeric revision assertions | §6 directive |
-| TODO-044 | PASS | PATCH/null/revision/audit | wave5-us6 Lima phase (strengthened) | e34bf2e | numeric expected_visit_revision + actor audit not asserted | §6 directive |
-| TODO-045 | PASS | continuation binding | completion.tsx + gateCombo oracle (C3 fix) | e34bf2e | another intent can silently replace authorized continuation | §4 directive |
-| TODO-046 | PASS | gate-entry invalidation | wave5-us6 gateCombo | e34bf2e | attestation/reason invalidated | US6 52842019388 |
-| TODO-047 | PASS | terminal locking | wave5-us6 gate matrix | e34bf2e | locked during gate/stale/pending | US6 52842019388 |
-| TODO-048 | PASS | gate action gating | wave5-us6 gateCombo | e34bf2e | no circular disabling observed | US6 52842019388 |
-| TODO-049 | PASS | continuation refresh | wave5-us6 gate phases | e34bf2e | single composed refresh observed | US6 52842019388 |
-| TODO-050 | PASS | selected-confirmation-only exposure | completion.tsx (C3 fix) | e34bf2e | only-selected surface not enforced; oracle permits switch | §4 directive |
-| TODO-051 | PASS | gate variants both intents | wave5-us6 Uniform/Victor/gateCombo | e34bf2e | partial; re-verify after C3 fix | §4 directive |
-| TODO-052 | PASS | gate matrix | wave5-us6 gateCombo | e34bf2e | combos run; oracle correction pending | §4 directive |
-| TODO-053 | PASS | held GET attempts | wave5-us6 gate phases | e34bf2e | partial | §4 directive |
-| TODO-054 | PASS | concurrent terminal + authority loss | wave5-us6 Whiskey/Xray | e34bf2e | behavior observed; oracle/numeric assertions pending C3 fix | §4 directive |
-| TODO-055 | PASS | History capture | wave5-us6 History phases | e34bf2e | exact appointment/claim captured | US6 52842019388 |
-| TODO-056 | PASS | preflight single-flight | claim-extension.tsx + US6 preflight | e34bf2e | synchronous lock present | US6 52842019388 |
-| TODO-057 | PASS | fresh preflight reads | C4/C5 shared-guard fix | e34bf2e | reads exist; generation fencing missing | §5 directive |
-| TODO-058 | PASS | source verification | claim-extension readPreflightPair | e34bf2e | ownership/linkage checks present | code + US6 |
-| TODO-059 | PASS | target linkage/can_extend/floor | claim-extension + contract fix | e34bf2e | latest_extension nullability gap | §7 directive |
-| TODO-060 | PASS | six-token cross-check | claim-extension + strengthened asserts | e34bf2e | tokens sent; numeric cross-checks incomplete | §7 directive |
-| TODO-061 | PASS | freeze at dispatch | claim-extension.tsx | e34bf2e | frozen command at dispatch | code |
-| TODO-062 | PASS | material-change block | US6 preflight phase + C4/C5 fix | e34bf2e | observed for intervening extension; generation fencing pending | §5 directive |
-| TODO-063 | PASS | claim replacement witness | wave5-us6 Zulu (rework) | e34bf2e | Zulu proved release-by-cancel, not claim replacement; lifecycle transition required | §7 directive |
-| TODO-064 | PASS | failed/coherent preflight proof | wave5-us6 preflight variants | e34bf2e | partial | §5/§7 directives |
-| TODO-065 | PASS | signed shapes inspection | test_followup_decisions.py | e34bf2e | dedicated vs outer distinguished | FOL runs |
-| TODO-066 | PASS | dedicated deadline consistency | claim-extension/visit-model (C2 fix) | e34bf2e | capture consistent; production historical reachability broken | §3 directive |
-| TODO-067 | PASS | T009 preservation | test_booking.py legacy tests + B-18 suites | e34bf2e | predecessor behavior retained | unit/FOL |
-| TODO-068 | PASS | one settlement predicate production reachability | claim-extension.tsx verifyEvidence (C2 fix) | e34bf2e | valid terminal targets rejected when dedicated evidence null on production paths | §3 directive |
-| TODO-069 | PASS | equal-revision bindings | visit-model.test.ts + FOL suite | e34bf2e | exact event/deadline/claim asserted | node/FOL |
-| TODO-070 | PASS | later covering event | visit-model.test.ts + FOL suite | e34bf2e | covering-event attribution asserted | node/FOL |
-| TODO-071 | PASS | outcome distinction in production | claim-extension.tsx (C2 fix) | e34bf2e | historical-only unreachable via attached/detached production paths | §3 directive |
-| TODO-072 | PASS | terminal-history corroboration | visit-model.test.ts (C2 browser proof) | e34bf2e | predicate-level only; browser recovery not exercised | §3 directive |
-| TODO-073 | PASS | historical feedback via refresh | claim-extension/page refresh (C2 fix) | e34bf2e | legitimate terminal refresh handling not proven production-reachable | §3 directive |
-| TODO-074 | PASS | Booked/Waiting/InExam real shapes | w3-followup-decisions + US6 admission | e34bf2e | signed-stack stages pass; browser extension-then-admission witness pending | §3 directive |
-| TODO-075 | PASS | terminal/replaced/rebook browser settlement | wave5-us6 historical witness (new) | e34bf2e | only predicate + DB-seeded proofs; no complete browser recovery path | §3 directive |
-| TODO-076 | PASS | malformed/legacy/B-18 proof | unit + B-10/B-18 suites | e34bf2e | unit/DB proof exists; browser-level malformed not required to fabricate — reviewer re-verification pending | §7 directive |
-| TODO-077 | PASS | durable event/audit/no-duplicate | w3-followup-decisions + browser witness | e34bf2e | signed-stack effects pass; browser settlement duplicate check pending C2 fix | §3 directive |
-| TODO-078 | UNVERIFIED | SC map | this ledger + quickstart map | e34bf2e | mapping recorded; reviewer re-audit required after corrections | §8 directive |
-| TODO-079 | PASS | four-pair BFF enforcement | test_w3_visit_bff.py | e34bf2e | diagnostic PASS at cc758b3; re-verify at final SHA | FOL/BFF runs |
-| TODO-080 | PASS | marker denial classes | test_w3_visit_bff.py + test_sessions.py | e34bf2e | partial re-verification pending | §9 directive |
-| TODO-081 | PASS | browser replacement after reconciliation | wave5-us6 Romeo (strengthen) | e34bf2e | Romeo exists; reviewer requires exact-order proof re-check | §8 directive |
-| TODO-082 | PASS | other-staff replacement | wave5-us6 Sierra | e34bf2e | exists; re-verify boundaries | §8 directive |
-| TODO-083 | PASS | lost-response across families | wave5-us6 Julia + new complete/cancel/extend witnesses | e34bf2e | clinical+decision only | §8 directive |
-| TODO-084 | PASS | revocation between reconciliation and replay | wave5-us6 Yonder (rework) | e34bf2e | held-GET ordering not proven to reviewer standard; late-after-loss incomplete | §8 directive |
-| TODO-085 | PASS | original cookie on wire | wave5-us6 India phase | e34bf2e | in-memory wire-cookie assertions | US6 52842019388 |
-| TODO-086 | PASS | role/tenant/Manager privacy | US6 + BFF suites | e34bf2e | partial re-verification pending | §8 directive |
-| TODO-087 | UNVERIFIED | navigation/BFCache | wave5-us6 bfcache phase | e34bf2e | genuine non-restoration published; Dec-13 decision scope for U-06 disputed — do not extend | §8 directive |
-| TODO-088 | PASS | source-decision fresh review | followup-decisions.tsx (contract fix) | e34bf2e | stale intent can rebind to newly fetched tokens without fresh explicit review; Visit/decision revisions not cross-checked pre-dispatch | §7 directive |
-| TODO-089 | PASS | local checks | pinned local commands | e34bf2e | rerun at final SHA | §10 |
-| TODO-090 | PASS | focused diagnostics | w3-visit-bff + wave5-us6 + w3-followup-decisions | e34bf2e | PASS at e34bf2e; rerun at corrected final SHA | runs above |
-| TODO-091 | PASS | pre-Full delivery | this ledger + quickstart | e34bf2e | superseded by reset; redeliver at corrected SHA | §10 |
+| TODO-001 | UNVERIFIED | plan/review inputs | documentary | ef6f203 | PO-disposed limitation; not a verified execution pass | TODO-092 disposition |
+| TODO-002 | UNVERIFIED | AGENTS.md tree | documentary | ef6f203 | PO-disposed limitation; not a verified execution pass | TODO-092 disposition |
+| TODO-003 | UNVERIFIED | PRD/model/design/plan/contracts | documentary | ef6f203 | PO-disposed limitation; not a verified execution pass | TODO-092 disposition |
+| TODO-004 | UNVERIFIED | skills | n/a | ef6f203 | TODO-092 unverified at ef6f203 | TODO-092 independent review |
+| TODO-005 | PASS | git state | `git status` | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-006 | PASS | Issue #46, D1-D7, surface | `gh issue view 46` | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-007 | PASS | Full counter | documentary | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-008 | PASS | pins/toolchain | `ops/check.ps1 inputs` (hosted) | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-009 | PASS | inventory baseline | documentary | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-010 | UNVERIFIED | traceability | this ledger | ef6f203 | TODO-092 unverified at ef6f203 | TODO-092 independent review |
+| TODO-011 | PASS | Playwright/pytest/controller paths | `test_foundation_acceptance.py` | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-012 | FAIL | US6/US5/US2/BFF asserts | wave5-us6 diagnostic | ef6f203 | TODO-092 failed at ef6f203 | TODO-092 independent review |
+| TODO-013 | FAIL | headers/payloads in output | new canary unit tests (C6 fix) | ef6f203 | TODO-092 failed at ef6f203 | TODO-092 independent review |
+| TODO-014 | FAIL | assertion rewriting paths | new canary unit tests (C6 fix) | ef6f203 | TODO-092 failed at ef6f203 | TODO-092 independent review |
+| TODO-015 | FAIL | Full-lane publication in `ops/check.ps1` | browser-diagnostic + Full path audit | ef6f203 | TODO-092 failed at ef6f203 | TODO-092 independent review |
+| TODO-016 | PASS | JUnit identities | foundation_acceptance verify | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-017 | UNVERIFIED | failure-path semantics | canary forced-failure runs (C6 fix) | ef6f203 | TODO-092 unverified at ef6f203 | TODO-092 independent review |
+| TODO-018 | UNVERIFIED | canary pipeline | new canary unit tests (C6 fix) | ef6f203 | TODO-092 unverified at ef6f203 | TODO-092 independent review |
+| TODO-019 | PASS | artifact privacy | controller config | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-020 | PASS | historical exposure record | documentary | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-021 | PASS | loader/handoff/readback | wave5-us6 loader phases | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-022 | PASS | visit loader | visit-model + US6 loader phase | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-023 | FAIL | mutation lock timing | wave5-us6 held-read phases (C4/C5 fix) | ef6f203 | TODO-092 failed at ef6f203 | TODO-092 independent review |
+| TODO-024 | PASS | timeout/transient handling | US6 loader-timeout phase | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-025 | PASS | draft preservation | US6 loader phase | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-026 | FAIL | definitive clearing paths | US6 mismatch + readback phases (C4/C5 fix) | ef6f203 | TODO-092 failed at ef6f203 | TODO-092 independent review |
+| TODO-027 | PASS | identity association | US6 loader/mismatch phases | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-028 | FAIL | absent vs mismatch | US6 loader phase | ef6f203 | TODO-092 failed at ef6f203 | TODO-092 independent review |
+| TODO-029 | PASS | superseded responses | US6 Mike late-response phase | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-030 | FAIL | entry/refresh/receipt/pre-replay safeguards | C4/C5 fix witnesses | ef6f203 | TODO-092 failed at ef6f203 | TODO-092 independent review |
+| TODO-031 | UNVERIFIED | loader test matrix | wave5-us6 loader phases | ef6f203 | TODO-092 unverified at ef6f203 | TODO-092 independent review |
+| TODO-032 | PASS | programmatic stale submit | wave5-us6 loader phase | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-033 | PASS | clinical reconciliation | visit-model.test.ts continuous sequence | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-034 | PASS | first-overlap preservation | visit-model.test.ts + Lima phase | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-035 | PASS | explicit null | visit-model.test.ts + Lima phase | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-036 | PASS | Keep-my-edit | visit-model.test.ts | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-037 | PASS | Use-current | visit-model.test.ts + Lima | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-038 | PASS | renewed resolution | visit-model.test.ts | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-039 | PASS | dirty state | visit-model.test.ts | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-040 | FAIL | no-op save honesty | visit-model.test.ts + Lima zero-PATCH | ef6f203 | TODO-092 failed at ef6f203 | TODO-092 independent review |
+| TODO-041 | FAIL | conflict callbacks | clinical-form.tsx + new generation-fence witness (C1 fix) | ef6f203 | TODO-092 failed at ef6f203 | TODO-092 independent review |
+| TODO-042 | PASS | continuous unit sequence | visit-model.test.ts | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-043 | PASS | two Doctor sessions | wave5-us6 Lima phase | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-044 | UNVERIFIED | PATCH/null/revision/audit | wave5-us6 Lima phase (strengthened) | ef6f203 | TODO-092 unverified at ef6f203 | TODO-092 independent review |
+| TODO-045 | FAIL | continuation binding | completion.tsx + gateCombo oracle (C3 fix) | ef6f203 | TODO-092 failed at ef6f203 | TODO-092 independent review |
+| TODO-046 | PASS | gate-entry invalidation | wave5-us6 gateCombo | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-047 | PASS | terminal locking | wave5-us6 gate matrix | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-048 | PASS | gate action gating | wave5-us6 gateCombo | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-049 | PASS | continuation refresh | wave5-us6 gate phases | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-050 | PASS | selected-confirmation-only exposure | completion.tsx (C3 fix) | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-051 | UNVERIFIED | gate variants both intents | wave5-us6 Uniform/Victor/gateCombo | ef6f203 | TODO-092 unverified at ef6f203 | TODO-092 independent review |
+| TODO-052 | PASS | gate matrix | wave5-us6 gateCombo | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-053 | UNVERIFIED | held GET attempts | wave5-us6 gate phases | ef6f203 | TODO-092 unverified at ef6f203 | TODO-092 independent review |
+| TODO-054 | PASS | concurrent terminal + authority loss | wave5-us6 Whiskey/Xray | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-055 | PASS | History capture | wave5-us6 History phases | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-056 | PASS | preflight single-flight | claim-extension.tsx + US6 preflight | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-057 | PASS | fresh preflight reads | C4/C5 shared-guard fix | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-058 | PASS | source verification | claim-extension readPreflightPair | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-059 | PASS | target linkage/can_extend/floor | claim-extension + contract fix | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-060 | PASS | six-token cross-check | claim-extension + strengthened asserts | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-061 | PASS | freeze at dispatch | claim-extension.tsx | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-062 | PASS | material-change block | US6 preflight phase + C4/C5 fix | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-063 | UNVERIFIED | claim replacement witness | wave5-us6 Zulu (rework) | ef6f203 | TODO-092 unverified at ef6f203 | TODO-092 independent review |
+| TODO-064 | PASS | failed/coherent preflight proof | wave5-us6 preflight variants | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-065 | PASS | signed shapes inspection | test_followup_decisions.py | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-066 | PASS | dedicated deadline consistency | claim-extension/visit-model (C2 fix) | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-067 | PASS | T009 preservation | test_booking.py legacy tests + B-18 suites | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-068 | PASS | one settlement predicate production reachability | claim-extension.tsx verifyEvidence (C2 fix) | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-069 | PASS | equal-revision bindings | visit-model.test.ts + FOL suite | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-070 | PASS | later covering event | visit-model.test.ts + FOL suite | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-071 | PASS | outcome distinction in production | claim-extension.tsx (C2 fix) | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-072 | FAIL | terminal-history corroboration | visit-model.test.ts (C2 browser proof) | ef6f203 | TODO-092 failed at ef6f203 | TODO-092 independent review |
+| TODO-073 | PASS | historical feedback via refresh | claim-extension/page refresh (C2 fix) | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-074 | PASS | Booked/Waiting/InExam real shapes | w3-followup-decisions + US6 admission | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-075 | UNVERIFIED | terminal/replaced/rebook browser settlement | wave5-us6 historical witness (new) | ef6f203 | TODO-092 unverified at ef6f203 | TODO-092 independent review |
+| TODO-076 | PASS | malformed/legacy/B-18 proof | unit + B-10/B-18 suites | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-077 | PASS | durable event/audit/no-duplicate | w3-followup-decisions + browser witness | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-078 | PASS | SC map | this ledger + quickstart map | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-079 | PASS | four-pair BFF enforcement | test_w3_visit_bff.py | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-080 | PASS | marker denial classes | test_w3_visit_bff.py + test_sessions.py | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-081 | PASS | browser replacement after reconciliation | wave5-us6 Romeo (strengthen) | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-082 | UNVERIFIED | other-staff replacement | wave5-us6 Sierra | ef6f203 | TODO-092 unverified at ef6f203 | TODO-092 independent review |
+| TODO-083 | UNVERIFIED | lost-response across families | wave5-us6 Julia + new complete/cancel/extend witnesses | ef6f203 | TODO-092 unverified at ef6f203 | TODO-092 independent review |
+| TODO-084 | FAIL | revocation between reconciliation and replay | wave5-us6 Yonder (rework) | ef6f203 | TODO-092 failed at ef6f203 | TODO-092 independent review |
+| TODO-085 | PASS | original cookie on wire | wave5-us6 India phase | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-086 | PASS | role/tenant/Manager privacy | US6 + BFF suites | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-087 | UNVERIFIED | navigation/BFCache | wave5-us6 bfcache phase | ef6f203 | PO-disposed limitation; not a verified execution pass | TODO-092 disposition |
+| TODO-088 | UNVERIFIED | source-decision fresh review | followup-decisions.tsx (contract fix) | ef6f203 | TODO-092 unverified at ef6f203 | TODO-092 independent review |
+| TODO-089 | UNVERIFIED | local checks | pinned local commands | ef6f203 | TODO-092 unverified at ef6f203 | TODO-092 independent review |
+| TODO-090 | PASS | focused diagnostics | w3-visit-bff + wave5-us6 + w3-followup-decisions | ef6f203 | TODO-092 verified at ef6f203 | TODO-092 independent review |
+| TODO-091 | UNVERIFIED | pre-Full delivery | this ledger + quickstart | ef6f203 | TODO-092 unverified at ef6f203 | TODO-092 independent review |
 | TODO-092 | PENDING | independent dispositions | external reviewers | — | review directives received; findings tracked here | attached directives |
 | TODO-093 | PENDING | exact-SHA Full | foundation.yml full | — | requires 092 + PO authorization | gated |
 | TODO-094 | PENDING | independent acceptance | external reviewers | — | gated | — |
@@ -105,6 +108,10 @@ Independent TODO-092 review verified **53/100**; the prior 91/100 declaration at
 | TODO-098 | BLOCKED | Windows NVDA | separate gate | — | gated | — |
 | TODO-099 | PENDING | native/Impeccable dispositions | external reviewers | — | gated | — |
 | TODO-100 | PENDING | PO acceptance | PO | — | gated; stop before U-07 | — |
+
+## Superseded historical cycle record (not accepted evidence)
+
+The sections below record earlier candidate claims that TODO-092 rejected or superseded; they are retained for traceability only and are not acceptance evidence.
 
 ## U-06 root-cause closure cycle (2026-12-31, candidate on baseline `1c48db0`)
 

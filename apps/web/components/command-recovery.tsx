@@ -5,7 +5,6 @@ import { useLocale, useTranslations } from "next-intl";
 import { ApiError, bindProtectedRequest, type ApiEnvelope, type RecoveryCommand, type Session } from "../lib/api";
 import { formatCairoDate } from "../lib/format";
 import { validateReceipt, verifyFrozenSnapshot, type BookingBody, type BookingReceipt } from "./appointments/booking-model";
-import { isDeniedTargetError } from "./visits/visit-model";
 import type { DetachedGuardedRecovery, GuardedEvidence } from "./appointments/guarded-recovery";
 import { ServiceSnapshot } from "./appointments/service-price";
 import type { PatientFields, ReadPatient } from "./patients/patient-model";
@@ -160,15 +159,13 @@ export function useCommandRecovery(session: Session, signal: AbortSignal, pathna
       if (!evidence) throw new ApiError(503, "UNAVAILABLE");
       requestSignal.throwIfAborted();
       if (current.current === recovery) publish({ ...recovery, busy: false, evidence });
-    } catch (error) {
+    } catch {
       if (current.current !== recovery || signal.aborted || attempt.signal.aborted) return;
-      // Definitive identity/authorization denial on the detached
-      // pre-replay path clears the pending command; it is never a
-      // retryable unknown outcome against retained protected state.
-      const definitive = isDeniedTargetError(error) ||
-        (error instanceof ApiError && [401, 403, 404].includes(error.status));
-      if (definitive) clear();
-      else publish({ ...recovery, busy: false, error: true });
+      // A recovery denial (including 401/403/404) never proves the original
+      // write failed. Genuine authority loss aborts the shell signal and
+      // clears this entry; otherwise keep the unresolved obligation with
+      // its original command context for same-session recovery.
+      publish({ ...recovery, busy: false, error: true });
     }
   }
 

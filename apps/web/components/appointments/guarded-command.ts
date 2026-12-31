@@ -51,6 +51,9 @@ export function useGuardedCommand<T>() {
     try {
       if (retry && confirmed === undefined) {
         await options.reconcile(requestSignal, request);
+        requestSignal.throwIfAborted();
+        options.beforeReplay?.();
+        requestSignal.throwIfAborted();
       }
       if (confirmed === undefined) {
         const { data } = await request<ApiEnvelope<T>>(command.path, {
@@ -68,13 +71,17 @@ export function useGuardedCommand<T>() {
       setUnknown(null);
     } catch (error) {
       if (controller.signal.aborted || signal.aborted || attempt.aborted) return;
-      // A definitive identity denial discovered during readback must clear
-      // the command instead of being retained as an unknown outcome, even
-      // though a receipt was received.
       const definitiveIdentity = options.classifyDefinitive
         ? options.classifyDefinitive(error)
         : isDeniedTargetError(error);
-      if (!definitiveIdentity && (retainLock || timeout.aborted || isUnknownOutcome(error) ||
+      // A recovery denial for an unresolved original write does not establish
+      // that the write failed: clear protected state through the callback but
+      // preserve the unresolved obligation for same-session recovery.
+      if (definitiveIdentity && retry && confirmed === undefined) {
+        retainLock = true;
+        setUnknown({ command });
+        options.onDefinitiveError(error);
+      } else if (!definitiveIdentity && (retainLock || timeout.aborted || isUnknownOutcome(error) ||
           (error instanceof ApiError && error.code === "IDEMPOTENCY_CONFLICT"))) {
         retainLock = true;
         setUnknown({ command, receipt: confirmed });

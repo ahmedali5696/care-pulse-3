@@ -1512,27 +1512,18 @@ PY
     fi
     return 0
   fi
-  # C6: capture raw Playwright output privately; publish only allowlisted
-  # phase/await markers and the sanitized failure projection, never raw
-  # assertion payloads (cookies, markers, bodies) to the job log.
+  # C6: capture raw Playwright output and artifacts privately; publish only
+  # allowlisted markers and the sanitized failure projection after scanning
+  # the private output and JUnit reports.
+  browser_suite="$suite"; browser_story="$story"; browser_label="${story^^}"
+  browser_setup_phase=playwright-output
+  mkdir -m 0700 "$private/$story-playwright-output"
   playwright_status=0
   env "CP_WAVE5_${story^^}_INVITE_LINK_FILE=$private/$suite-invite-link" CP_WAVE5_COMPOSE_CONFIG_PATH="$private/compose.json" \
     PLAYWRIGHT_JUNIT_OUTPUT_FILE="$private/foundation-results/$suite.xml" \
-    pnpm --filter @carepulse/web "test:$suite" --reporter=line,junit \
+    pnpm --filter @carepulse/web "test:$suite" --reporter=line,junit --output "$private/$story-playwright-output" \
     > "$private/$story-playwright.log" 2>&1 || playwright_status=$?
-  python3 -m ops.foundation_acceptance publish-browser-markers \
-    "$private/$story-playwright.log" "$private/$story-bfcache-outcome.log" || true
-  if [ "$playwright_status" -ne 0 ]; then
-    printf 'FAIL U-%s Playwright (exit %s)\n' "$unit" "$playwright_status"
-    browser_story="$story"; browser_label="${story^^}"
-    if [[ "$story" = us2 || "$story" = us4 || "$story" = us6 ]]; then
-      browser_failure_location || echo "U-$unit failure location unavailable"
-    else
-      echo "U-$unit failure location unavailable"
-    fi
-    exit "$playwright_status"
-  fi
-  echo "PASS visible U-$unit dated queue, placement and admission"
+  finish_full_browser_run "$playwright_status" "$unit"
 }
 browser_setup_phase=stack-startup
 docker compose up -d --no-build db api worker web
@@ -1789,17 +1780,12 @@ browser_failure_location() {
   python3 -m ops.foundation_acceptance browser-failure-projection \
     "$browser_story" "$private/$browser_story-playwright.log"
 }
-browser_setup_phase=mail-readiness
-export CP_MAIL_ENABLED=true CP_SMTP_HOST=mail CP_SMTP_PORT=1025
-docker compose --profile mail up -d --no-build --no-deps --force-recreate mail web
-if [ "$foundation_browser" = true ]; then
-  worker_state 0
-  await_stack_health
-  : > "$private/denials.log"
-  run_wave5_browser
-  restore_browser_setup_output
-  echo "PASS $browser_label synthetic setup and provisioning completed"
-  scan_failed=0
+publish_browser_output() {
+  python3 -m ops.foundation_acceptance publish-browser-markers \
+    "$private/$browser_story-playwright.log" "$private/$browser_story-bfcache-outcome.log"
+}
+scan_browser_output() {
+  local scan_failed=0
   if ! scan_runtime_logs; then scan_failed=1; fi
   if ! scan_browser_diagnostic_files; then scan_failed=1; fi
   if [ "$scan_failed" -eq 0 ] && [ "$browser_story" = us2 ]; then
@@ -1817,13 +1803,53 @@ except OSError:
 PY
     then scan_failed=1; fi
   fi
-  # Privacy scans above run before any marker publication; the projector
-  # itself validates each line against the explicit allowlist first.
-  if [ -f "$private/$browser_story-bfcache-outcome.log" ]; then
-    python3 -m ops.foundation_acceptance publish-browser-markers \
-      "$private/$browser_story-playwright.log" "$private/$browser_story-bfcache-outcome.log" || true
-  else
-    echo "BFCACHE_NATIVE_FILE_ABSENT"
+  return "$scan_failed"
+}
+finish_full_browser_run() {
+  local playwright_status="$1" unit="$2"
+  local pass_text="${3:-PASS visible U-$unit dated queue, placement and admission}"
+  if [ "$playwright_status" -ne 0 ]; then
+    printf 'FAIL U-%s Playwright (exit %s)\n' "$unit" "$playwright_status"
+    if scan_browser_output; then
+      if ! publish_browser_output; then echo "FAIL U-$unit failure output publication"; fi
+      if [[ "$browser_story" = us2 || "$browser_story" = us4 || "$browser_story" = us6 ]]; then
+        browser_failure_location || echo "U-$unit failure location unavailable"
+      else
+        echo "U-$unit failure location unavailable"
+      fi
+    else
+      echo "FAIL U-$unit failure output containment scan"
+    fi
+    exit "$playwright_status"
+  fi
+  if ! scan_browser_output; then
+    echo "FAIL U-$unit failure output containment scan"
+    exit 1
+  fi
+  if [ ! -s "$private/foundation-results/$browser_suite.xml" ]; then
+    echo "FAIL U-$unit Playwright report unavailable"
+    exit 1
+  fi
+  if ! publish_browser_output; then
+    echo "FAIL U-$unit failure output publication"
+    exit 1
+  fi
+  echo "$pass_text"
+}
+finish_browser_diagnostic() {
+  local scan_failed=0
+  if ! scan_browser_output; then scan_failed=1; fi
+  # Privacy scans run before any marker publication; the projector itself
+  # validates each line against the explicit allowlist first.
+  if [ "$scan_failed" -eq 0 ]; then
+    if [ -f "$private/$browser_story-bfcache-outcome.log" ]; then
+      if ! publish_browser_output; then
+        echo "FAIL $browser_label marker publication"
+        scan_failed=1
+      fi
+    else
+      echo "BFCACHE_NATIVE_FILE_ABSENT"
+    fi
   fi
   if [ "$browser_status" -ne 0 ]; then
     printf 'FAIL %s Playwright (exit %s)\n' "$browser_label" "$browser_status"
@@ -1836,6 +1862,18 @@ PY
   python3 -m ops.foundation_acceptance "verify-$browser_story-diagnostic" "$private/foundation-results/$browser_suite.xml"
   browser_verified=true
   exit 0
+}
+browser_setup_phase=mail-readiness
+export CP_MAIL_ENABLED=true CP_SMTP_HOST=mail CP_SMTP_PORT=1025
+docker compose --profile mail up -d --no-build --no-deps --force-recreate mail web
+if [ "$foundation_browser" = true ]; then
+  worker_state 0
+  await_stack_health
+  : > "$private/denials.log"
+  run_wave5_browser
+  restore_browser_setup_output
+  echo "PASS $browser_label synthetic setup and provisioning completed"
+  finish_browser_diagnostic
 fi
 health_case healthy tests/integration/test_health.py
 worker_state 0
@@ -2295,10 +2333,15 @@ docker compose --profile test run --rm --no-deps -T \
 if ! grep -Eq '^http://127\.0\.0\.1:3000/auth/invite-accept#' "$private/invite-link"; then
   echo 'FAIL private Mailpit invitation artifact'; exit 1
 fi
-CP_INVITE_LINK_FILE="$private/invite-link" CP_INVITE_OWNER_EMAIL=first-owner@example.invalid \
+# C6: capture privately; finish_full_browser_run scans before publishing.
+browser_suite=owner-invite; browser_story=owner; browser_label=OWNER
+mkdir -m 0700 "$private/owner-playwright-output"
+playwright_status=0
+env CP_INVITE_LINK_FILE="$private/invite-link" CP_INVITE_OWNER_EMAIL=first-owner@example.invalid \
   PLAYWRIGHT_JUNIT_OUTPUT_FILE="$private/foundation-results/owner-invite.xml" \
-  pnpm --filter @carepulse/web test:owner-invite --reporter=line,junit
-echo 'PASS real restricted operator, post-commit one-shot sender and browser Owner activation/login'
+  pnpm --filter @carepulse/web test:owner-invite --reporter=line,junit --output "$private/owner-playwright-output" \
+  > "$private/owner-playwright.log" 2>&1 || playwright_status=$?
+finish_full_browser_run "$playwright_status" owner-invite 'PASS real restricted operator, post-commit one-shot sender and browser Owner activation/login'
 docker compose exec -T -e CI=true -e CP_CI_PROJECT="$CP_CI_PROJECT" \
   -e CP_ADAPTER_TEST_CLINIC="$clinic_id" web \
   node --no-warnings --experimental-strip-types --test --test-reporter=tap auth/postgres-adapter.integration.test.ts | tee "$private/foundation-results/web-adapter.tap"
@@ -2319,11 +2362,15 @@ if [ "$foundation_lane" = ordinary-stack ]; then
   if ! grep -Eq '^http://127\.0\.0\.1:3000/auth/invite-accept#' "$private/wave5-invite-link"; then
     echo 'FAIL private U-01 invitation artifact'; exit 1
   fi
-  CP_WAVE5_INVITE_LINK_FILE="$private/wave5-invite-link" CP_WAVE5_OWNER_EMAIL=wave5-owner@example.invalid \
+  browser_suite=wave5-us1; browser_story=us1; browser_label=US1
+  mkdir -m 0700 "$private/us1-playwright-output"
+  playwright_status=0
+  env CP_WAVE5_INVITE_LINK_FILE="$private/wave5-invite-link" CP_WAVE5_OWNER_EMAIL=wave5-owner@example.invalid \
     CP_WAVE5_COMPOSE_CONFIG_PATH="$private/compose.json" \
     PLAYWRIGHT_JUNIT_OUTPUT_FILE="$private/foundation-results/wave5-us1.xml" \
-    pnpm --filter @carepulse/web test:wave5-us1 --reporter=line,junit
-  echo 'PASS visible U-01 authentication, localization and live authority'
+    pnpm --filter @carepulse/web test:wave5-us1 --reporter=line,junit --output "$private/us1-playwright-output" \
+    > "$private/us1-playwright.log" 2>&1 || playwright_status=$?
+  finish_full_browser_run "$playwright_status" 01 'PASS visible U-01 authentication, localization and live authority'
   # Independent U-02 clinic, with actual invitation and live authorized patient operations.
   docker compose --profile operator run --rm --no-deps -T operator clinics create \
     --operator-id "$operator_id" --reason synthetic-wave5-u02-acceptance \
@@ -2339,10 +2386,14 @@ if [ "$foundation_lane" = ordinary-stack ]; then
   if ! grep -Eq '^http://127\.0\.0\.1:3000/auth/invite-accept#' "$private/wave5-us2-invite-link"; then
     echo 'FAIL private U-02 invitation artifact'; exit 1
   fi
-  CP_WAVE5_US2_INVITE_LINK_FILE="$private/wave5-us2-invite-link" CP_WAVE5_COMPOSE_CONFIG_PATH="$private/compose.json" \
+  browser_suite=wave5-us2; browser_story=us2; browser_label=US2
+  mkdir -m 0700 "$private/us2-playwright-output"
+  playwright_status=0
+  env CP_WAVE5_US2_INVITE_LINK_FILE="$private/wave5-us2-invite-link" CP_WAVE5_COMPOSE_CONFIG_PATH="$private/compose.json" \
     PLAYWRIGHT_JUNIT_OUTPUT_FILE="$private/foundation-results/wave5-us2.xml" \
-    pnpm --filter @carepulse/web test:wave5-us2 --reporter=line,junit
-  echo 'PASS visible U-02 patient registry, revision recovery and role-safe history'
+    pnpm --filter @carepulse/web test:wave5-us2 --reporter=line,junit --output "$private/us2-playwright-output" \
+    > "$private/us2-playwright.log" 2>&1 || playwright_status=$?
+  finish_full_browser_run "$playwright_status" 02 'PASS visible U-02 patient registry, revision recovery and role-safe history'
   # Independent U-03 clinic for real calendar, booking and quote/snapshot proof.
   docker compose --profile operator run --rm --no-deps -T operator clinics create \
     --operator-id "$operator_id" --reason synthetic-wave5-u03-acceptance \
@@ -2358,10 +2409,14 @@ if [ "$foundation_lane" = ordinary-stack ]; then
   if ! grep -Eq '^http://127\.0\.0\.1:3000/auth/invite-accept#' "$private/wave5-us3-invite-link"; then
     echo 'FAIL private U-03 invitation artifact'; exit 1
   fi
-  CP_WAVE5_US3_INVITE_LINK_FILE="$private/wave5-us3-invite-link" CP_WAVE5_COMPOSE_CONFIG_PATH="$private/compose.json" \
+  browser_suite=wave5-us3; browser_story=us3; browser_label=US3
+  mkdir -m 0700 "$private/us3-playwright-output"
+  playwright_status=0
+  env CP_WAVE5_US3_INVITE_LINK_FILE="$private/wave5-us3-invite-link" CP_WAVE5_COMPOSE_CONFIG_PATH="$private/compose.json" \
     PLAYWRIGHT_JUNIT_OUTPUT_FILE="$private/foundation-results/wave5-us3.xml" \
-    pnpm --filter @carepulse/web test:wave5-us3 --reporter=line,junit
-  echo 'PASS visible U-03 calendar, server slots and booking price evidence'
+    pnpm --filter @carepulse/web test:wave5-us3 --reporter=line,junit --output "$private/us3-playwright-output" \
+    > "$private/us3-playwright.log" 2>&1 || playwright_status=$?
+  finish_full_browser_run "$playwright_status" 03 'PASS visible U-03 calendar, server slots and booking price evidence'
   run_wave5_browser
   wave5_us4_clinic_id="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["organization_id"])' "$private/wave5-us4-clinic.json")"
   [[ "$wave5_us4_clinic_id" =~ ^[a-f0-9-]{36}$ ]]
