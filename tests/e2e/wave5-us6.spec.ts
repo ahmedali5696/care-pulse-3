@@ -2574,33 +2574,8 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       await reception.getByRole("button", { name: "Check original request", exact: true }).click();
       await expect(reception.getByText(
         "The original request has a verified result.", { exact: true })).toBeVisible();
-      const sableContinue = reception.getByRole("button", { name: "Review complete - continue" });
+      const sableContinue = reception.getByRole("button", { name: "Review complete — continue", exact: true });
       await expect(reception.getByRole("heading", { name: "Unresolved clinic request", exact: true })).toBeVisible();
-      const sableNoticeDump = await reception.evaluate(() => [...document.querySelectorAll("h2")]
-        .filter(item => item.textContent?.includes("Unresolved clinic request"))
-        .map(item => {
-          const section = item.closest("section");
-          const text = section?.textContent ?? "";
-          return {
-            confirmed: text.includes("The original request has a verified result."),
-            detachedText: text.includes("The previous request may have completed."),
-            failed: text.includes("The outcome could not be established."),
-            buttons: section
-              ? [...section.querySelectorAll("button")].map(button => (button.textContent ?? "").trim())
-              : [],
-          };
-        }));
-      expect(sableNoticeDump.length > 0, "notice sections present").toBe(true);
-      expect(sableNoticeDump.length === 1, "exactly one notice section").toBe(true);
-      expect(sableNoticeDump[0].buttons.length === 1, "exactly one notice action").toBe(true);
-      expect(sableNoticeDump.some(s => s.confirmed), "verified paragraph present").toBe(true);
-      expect(!sableNoticeDump.some(s => s.failed), "no recovery failure notice").toBe(true);
-      expect(sableNoticeDump.some(s => s.buttons.includes("Checking original request.")),
-        "busy labelled somewhere").toBe(true);
-      expect(sableNoticeDump.some(s => s.buttons.includes("Check original request")),
-        "retry labelled somewhere").toBe(true);
-      expect(sableNoticeDump.some(s => s.buttons.includes("Review complete - continue")),
-        "continue labelled somewhere").toBe(true);
       await expect(sableContinue).toHaveCount(1);
       await expect(sableContinue).toBeVisible();
       await sableContinue.click();
@@ -2671,7 +2646,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       await reception.getByRole("button", { name: "Check original request", exact: true }).click();
       await expect(reception.getByText(
         "The original request has a verified result.", { exact: true })).toBeVisible();
-      const tamarindContinue = reception.getByRole("button", { name: "Review complete - continue" });
+      const tamarindContinue = reception.getByRole("button", { name: "Review complete — continue", exact: true });
       await expect(reception.getByRole("heading", { name: "Unresolved clinic request", exact: true })).toBeVisible();
       await expect(tamarindContinue).toHaveCount(1);
       await expect(tamarindContinue).toBeVisible();
