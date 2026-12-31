@@ -2728,7 +2728,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       const vesperControlNow = (await request<Appointment>(
         owner, "/api/appointments/" + confirmedAppt.id)).data.followup_control!;
       await request(owner, "/api/visits/" + admitted.visitId, "PATCH", {
-        followup_decision: { kind: "OPTED_OUT" },
+        followup_decision: { kind: "OPTED_OUT", reason: "Synthetic Vesper concurrent decision" },
         expected_visit_revision: vesperControlNow.visit_revision,
         expected_source_decision_revision: vesperControlNow.source_decision_revision,
         expected_followup_revision: vesperControlNow.followup_revision,
