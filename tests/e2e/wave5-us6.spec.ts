@@ -2575,7 +2575,8 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       await expect(reception.getByText(
         "The original request has a verified result.", { exact: true })).toBeVisible();
       const sableContinue = reception.getByRole("button", { name: "Review complete - continue" });
-      await expect(sableContinue).toHaveCount(1);
+      expect(await sableContinue.count() > 0, "shell continue action present").toBe(true);
+      expect(await sableContinue.count() === 1, "exactly one shell continue action").toBe(true);
       await expect(sableContinue).toBeVisible();
       await sableContinue.click();
       await expect(reception.getByRole("heading", { name: "Unresolved clinic request", exact: true })).toHaveCount(0);
@@ -2646,7 +2647,8 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       await expect(reception.getByText(
         "The original request has a verified result.", { exact: true })).toBeVisible();
       const tamarindContinue = reception.getByRole("button", { name: "Review complete - continue" });
-      await expect(tamarindContinue).toHaveCount(1);
+      expect(await tamarindContinue.count() > 0, "shell continue action present").toBe(true);
+      expect(await tamarindContinue.count() === 1, "exactly one shell continue action").toBe(true);
       await expect(tamarindContinue).toBeVisible();
       await tamarindContinue.click();
       await expect(reception.getByRole("heading", { name: "Unresolved clinic request", exact: true })).toHaveCount(0);
