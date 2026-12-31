@@ -2252,7 +2252,7 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
         if (route.request().method() === "POST" && !onyxSuppressed) {
           onyxSuppressed = true;
           const upstream = await route.fetch();
-          expect(upstream.status()).toBe(200);
+          expect(upstream.status()).toBe(201);
           await route.abort("failed");
         } else await route.continue();
       });
