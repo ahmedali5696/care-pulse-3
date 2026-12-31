@@ -101,7 +101,7 @@ def _shim_bin(tmp_path: Path) -> Path:
     target.chmod(0o755)
     docker = shim / "docker"
     docker.write_text(
-        '#!/bin/sh\n'
+        "#!/bin/sh\n"
         'if [ "${1:-}" = compose ] && [ "${2:-}" = logs ]; then\n'
         '  if [ -n "${FAKE_RUNTIME_LOG:-}" ] && [ -f "$FAKE_RUNTIME_LOG" ]; then cat "$FAKE_RUNTIME_LOG"; fi\n'
         "  exit 0\n"
@@ -392,7 +392,7 @@ def test_full_scan_to_publication_gates_markers_and_failure_projection(tmp_path)
             functions,
             status=0,
             foundation_browser=False,
-            call='finish_full_browser_run 0 06',
+            call="finish_full_browser_run 0 06",
             runtime_log=runtime_log,
         ),
         env,
@@ -418,7 +418,7 @@ def test_full_scan_to_publication_gates_markers_and_failure_projection(tmp_path)
             functions,
             status=1,
             foundation_browser=False,
-            call='finish_full_browser_run 1 06',
+            call="finish_full_browser_run 1 06",
             runtime_log=runtime_log,
         ),
         env,
@@ -754,9 +754,7 @@ def test_controller_missing_junit_fails_despite_success_status(tmp_path):
     functions, _, _ = _controller_fragments()
     shim = _shim_bin(tmp_path)
     private = tmp_path / "foundation-ci-private"
-    _prepare_private(
-        private, log_lines=["US6_PHASE extension-preflight"], outcome=True
-    )
+    _prepare_private(private, log_lines=["US6_PHASE extension-preflight"], outcome=True)
     runtime_log = tmp_path / "runtime.log"
     runtime_log.write_text("", encoding="utf-8")
     result = _run_driver(
