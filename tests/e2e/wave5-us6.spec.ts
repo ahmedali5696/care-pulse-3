@@ -50,6 +50,7 @@ type Queue = {
 type Visit = {
   visit_id: string; appointment_id: string; status: string;
   diagnosis?: string | null; findings?: string | null;
+  visit_revision?: number; appointment_revision?: number; claim_revision?: number | null;
   completion_attestation: { actor_role: string } | null;
 };
 
@@ -2046,8 +2047,12 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
           { exact: true })).toBeVisible();
         const committed = await request<Visit>(owner, "/api/visits/" + admitted.visitId);
         expect(committed.data.status).toBe(intent === "complete" ? "Completed" : "Cancelled");
-        // Exactly one durable revision advance from the committed POST.
-        expect(committed.revision).toBe(beforeTerminal.revision + 1);
+        // Exactly one durable revision advance from the committed POST:
+        // appointment revision +1 (visit revision unchanged by terminal
+        // receipt semantics, claim revision +1 when a claim is bound).
+        expect(committed.data.appointment_revision)
+          .toBe(beforeTerminal.data.appointment_revision! + 1);
+        expect(committed.data.visit_revision).toBe(beforeTerminal.data.visit_revision);
         await owner.getByRole("button", { name: "Check original request", exact: true }).click();
         await expect(owner.getByText(intent === "complete"
           ? "Visit completed and verified."
@@ -2063,6 +2068,8 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
         expect(typeof attempts[0].body).toBe("string");
         const after = await request<Visit>(owner, "/api/visits/" + admitted.visitId);
         expect(after.data.status).toBe(committed.data.status);
+        expect(after.data.appointment_revision).toBe(committed.data.appointment_revision);
+        expect(after.data.visit_revision).toBe(committed.data.visit_revision);
         expect(after.revision).toBe(committed.revision);
         await owner.unroute("**/api/visits/" + admitted.visitId + endpoint);
       };
