@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
+import { expect, test, type BrowserContext, type Locator, type Page, type Route } from "@playwright/test";
 import { persistedHistoryReturn } from "./session-continuity";
 
 const origin = "http://127.0.0.1:3000";
@@ -157,15 +157,21 @@ async function expectAuthorityLoss(page: Page) {
   // Observe the actual Cookie on the outgoing revalidation request that
   // the shell dispatches after authority loss: it must carry the
   // invalidated cookie unchanged. Compared in memory only; the value is
-  // never printed, logged or asserted in output.
-  const wireCookies: string[] = [];
-  const observeWire = (outgoing: { url(): string; headers(): Record<string, string> }) => {
-    if (outgoing.url().endsWith("/api/session")) {
-      const header = outgoing.headers()["cookie"] ?? "";
-      wireCookies.push(header);
+  // never printed, logged or asserted in output. Route interception is
+  // used because it exposes the wire Cookie header (request events do
+  // not reliably surface it for fetch), as the India phase proves.
+  const sessionName = oldSessionCookie!.name;
+  let wireCookieHeader = "";
+  const observeWire = async (route: Route) => {
+    if (route.request().url().endsWith("/api/session")) {
+      const header = route.request().headers()["cookie"] ?? "";
+      if (!wireCookieHeader && header.includes(`${sessionName}=`)) {
+        wireCookieHeader = header;
+      }
     }
+    await route.continue().catch(() => undefined);
   };
-  page.on("request", observeWire);
+  await page.route("**/api/session", observeWire);
   try {
     if (new URL(page.url()).pathname !== "/auth/login") {
       // If the redirect is already in flight this evaluate can lose its
@@ -174,11 +180,10 @@ async function expectAuthorityLoss(page: Page) {
     }
     await page.waitForURL(origin + "/auth/login");
   } finally {
-    page.off("request", observeWire);
+    await page.unroute("**/api/session", observeWire);
   }
-  const sessionName = oldSessionCookie!.name;
-  expect(wireCookies.some(header => header.split("; ").some(pair =>
-    pair === `${sessionName}=${oldSessionCookie!.value}`)),
+  expect(wireCookieHeader.split("; ").some(pair =>
+    pair === `${sessionName}=${oldSessionCookie!.value}`),
   "outgoing request carried the invalidated session cookie").toBe(true);
   const denied = await request<unknown>(page, "/api/session", "GET", undefined, 401) as unknown as
     { error: { code: string } };
