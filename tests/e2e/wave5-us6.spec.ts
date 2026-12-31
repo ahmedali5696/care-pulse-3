@@ -2576,17 +2576,27 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
         "The original request has a verified result.", { exact: true })).toBeVisible();
       const sableContinue = reception.getByRole("button", { name: "Review complete - continue" });
       await expect(reception.getByRole("heading", { name: "Unresolved clinic request", exact: true })).toBeVisible();
-      const sableNoticeButtons = await reception.evaluate(() => {
-        const heading = [...document.querySelectorAll("h2")]
-          .find(item => item.textContent?.includes("Unresolved clinic request"));
-        const section = heading?.closest("section");
-        return section
-          ? [...section.querySelectorAll("button")].map(button => (button.textContent ?? "").trim())
-          : [];
-      });
-      expect(sableNoticeButtons.length > 0, "shell notice actions present").toBe(true);
-      expect(sableNoticeButtons.includes("Review complete - continue"), "continue action labelled").toBe(true);
-      expect(sableNoticeButtons.includes("Check original request"), "retry action labelled").toBe(true);
+      const sableNoticeDump = await reception.evaluate(() => [...document.querySelectorAll("h2")]
+        .filter(item => item.textContent?.includes("Unresolved clinic request"))
+        .map(item => {
+          const section = item.closest("section");
+          return {
+            hidden: section instanceof HTMLElement &&
+              (section.hidden || section.closest("[hidden]") !== null),
+            buttons: section
+              ? [...section.querySelectorAll("button")].map(button => (button.textContent ?? "").trim())
+              : [],
+          };
+        }));
+      expect(sableNoticeDump.length > 0, "notice sections present").toBe(true);
+      expect(sableNoticeDump.length === 1, "exactly one notice section").toBe(true);
+      expect(sableNoticeDump.some(s => s.buttons.includes("Review complete - continue")),
+        "continue labelled somewhere").toBe(true);
+      expect(sableNoticeDump.some(s => s.buttons.includes("Check original request")),
+        "retry labelled somewhere").toBe(true);
+      expect(sableNoticeDump.some(s => s.buttons.includes("Checking original request.")),
+        "busy labelled somewhere").toBe(true);
+      expect(sableNoticeDump.some(s => !s.hidden), "a visible notice section exists").toBe(true);
       await expect(sableContinue).toHaveCount(1);
       await expect(sableContinue).toBeVisible();
       await sableContinue.click();
