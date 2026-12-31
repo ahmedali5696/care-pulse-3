@@ -1393,6 +1393,16 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       await owner.unroute("**/api/appointments/" + zephyrVisit.appointment.id);
       await owner.getByRole("button", { name: "Revalidate visit", exact: true }).click();
       await expect(owner.getByRole("button", { name: "Complete visit", exact: true })).toBeEnabled();
+      // Release the examination slot lawfully so later admissions in this
+      // shared clinic are not capacity-blocked by this witness.
+      const zephyrDetail = await request<Appointment>(owner, "/api/appointments/" + zephyrVisit.appointment.id);
+      const zephyrCurrent = await request<Visit>(owner, "/api/visits/" + zephyrVisit.visitId);
+      await request(owner, "/api/visits/" + zephyrVisit.visitId + "/complete", "POST", {
+        examination_occurred: true,
+        expected_appointment_revision: zephyrDetail.data.revision,
+        expected_visit_revision: zephyrCurrent.revision,
+      });
+      expect((await request<Visit>(owner, "/api/visits/" + zephyrVisit.visitId)).data.status).toBe("Completed");
     }
 
     console.log("US6_PHASE terminal-gate-variants");
