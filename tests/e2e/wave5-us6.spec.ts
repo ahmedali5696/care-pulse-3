@@ -138,6 +138,7 @@ async function login(page: Page, email: string, password: string) {
     }
   }
   await page.waitForLoadState("load");
+  await expect(page.getByRole("heading", { name: "Sign in to your clinic", exact: true })).toBeVisible();
   await request(page, "/api/auth/login", "POST", { email, password });
   await page.goto("/reception");
   await expect(page.getByRole("heading", { name: "Reception queue", exact: true })).toBeVisible();
