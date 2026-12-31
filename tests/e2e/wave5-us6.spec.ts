@@ -2486,6 +2486,383 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       });
     }
 
+    {
+      // Recovery ordering (attached -> detached): while the attached
+      // reconciliation response is held, Refresh is locked out and
+      // navigating away aborts the attempt with zero replay. After the
+      // remount publication, the detached obligation reconciles fresh
+      // facts and replays the exact original command lawfully, once.
+      if (privateFixture(["clear-source"]) !== "SOURCE_RESET") throw new Error("Synthetic U-06 source reset unavailable");
+      await login(reception, receptionEmail, password);
+      const sable = await patient(owner, "Sable");
+      const sableVisit = await admitEmergency(owner, sable);
+      const sableDetail0 = await request<Appointment>(owner, "/api/appointments/" + sableVisit.appointment.id);
+      const sableCurrent0 = await request<Visit>(owner, "/api/visits/" + sableVisit.visitId);
+      await request(owner, "/api/visits/" + sableVisit.visitId + "/complete", "POST", {
+        examination_occurred: true,
+        expected_appointment_revision: sableDetail0.data.revision,
+        expected_visit_revision: sableCurrent0.revision,
+      });
+      const sableControl0 = (await request<Appointment>(
+        owner, "/api/appointments/" + sableVisit.appointment.id)).data.decision_control!;
+      await openHistoryAppointment(reception, sable, sableVisit.appointment.id);
+      await reception.getByRole("link", { name: "Open visit", exact: true }).click();
+      const sableDecision = section(reception, "Follow-up source decision");
+      await expect(sableDecision).toBeVisible();
+      await sableDecision.getByLabel("Decision", { exact: true }).selectOption("OPTED_OUT");
+      await sableDecision.getByLabel("Reason", { exact: true }).fill("Synthetic Sable decision");
+      const sableAttempts: Array<{
+        method: string; path: string; body: string | null;
+        key: string | undefined; marker: string | undefined;
+      }> = [];
+      reception.on("request", outgoing => {
+        if (outgoing.method() === "PATCH" && outgoing.url().includes("/api/visits/" + sableVisit.visitId)) {
+          sableAttempts.push({
+            method: outgoing.method(),
+            path: new URL(outgoing.url()).pathname,
+            body: outgoing.postData(),
+            key: outgoing.headers()["idempotency-key"],
+            marker: outgoing.headers()["x-carepulse-expected-session"],
+          });
+        }
+      });
+      let sableSuppressed = false;
+      let releaseSable: () => void = () => undefined;
+      const sableHold = new Promise<void>(resolve => { releaseSable = resolve; });
+      let sableHeld = false;
+      let sableReconciled = false;
+      await reception.route("**/api/visits/" + sableVisit.visitId, async route => {
+        const method = route.request().method();
+        if (method === "PATCH" && !sableSuppressed) {
+          sableSuppressed = true;
+          const upstream = await route.fetch();
+          expect(upstream.status()).toBe(200);
+          await route.abort("failed");
+        } else if (method === "GET" && sableSuppressed && !sableHeld) {
+          sableHeld = true;
+          const upstream = await route.fetch();
+          expect(upstream.status()).toBe(200);
+          sableReconciled = true;
+          await sableHold;
+          await route.fulfill({ response: upstream }).catch(() => undefined);
+        } else await route.continue();
+      });
+      await sableDecision.getByRole("button", { name: "Save source decision", exact: true }).click();
+      await expect(sableDecision.getByText(
+        "The outcome is not yet confirmed. Check the original request before making another change.",
+        { exact: true })).toBeVisible();
+      const sableCommitted = (await request<Appointment>(
+        owner, "/api/appointments/" + sableVisit.appointment.id)).data;
+      expect(sableCommitted.decision_control?.kind).toBe("OPTED_OUT");
+      expect(sableCommitted.decision_control?.source_decision_revision)
+        .toBe(sableControl0.source_decision_revision + 1);
+      await sableDecision.getByRole("button", { name: "Check original request", exact: true }).click();
+      await expect.poll(() => sableReconciled).toBe(true);
+      await expect(reception.getByRole("button", { name: "Refresh visit", exact: true })).toBeDisabled();
+      await reception.goBack();
+      await expect(reception.getByText(
+        "The previous request may have completed. Check its outcome before making another change.",
+        { exact: true })).toBeVisible();
+      releaseSable();
+      await reception.waitForTimeout(800);
+      expect(sableAttempts.length, "zero replay after navigation abort").toBe(1);
+      await reception.goForward();
+      await expect(section(reception, "Follow-up source decision")
+        .locator("dd").filter({ hasText: /^Opted out$/ })).toBeVisible();
+      await reception.getByRole("button", { name: "Check original request", exact: true }).click();
+      await expect(reception.getByText(
+        "The original request has a verified result.", { exact: true })).toBeVisible();
+      await reception.getByRole("button", { name: "Review complete - continue", exact: true }).click();
+      await expect(reception.getByRole("heading", { name: "Unresolved clinic request", exact: true })).toHaveCount(0);
+      expect(sableAttempts.length, "original and lawful detached replay recorded").toBe(2);
+      const [sableOriginal, sableReplay] = sableAttempts;
+      expect(sableReplay.method === sableOriginal.method &&
+        sableReplay.path === sableOriginal.path &&
+        sableReplay.body === sableOriginal.body &&
+        sableReplay.key === sableOriginal.key &&
+        sableReplay.marker === sableOriginal.marker,
+      "detached replay preserves exact original method, path, body, key and marker").toBe(true);
+      const sableAfter = (await request<Appointment>(
+        owner, "/api/appointments/" + sableVisit.appointment.id)).data;
+      expect(sableAfter.decision_control?.source_decision_revision)
+        .toBe(sableCommitted.decision_control!.source_decision_revision);
+      await reception.unroute("**/api/visits/" + sableVisit.visitId);
+    }
+
+    {
+      // Recovery ordering (detached replay): the extension POST commits
+      // but its response is lost; after detachment and remount the shell
+      // obligation reconciles the frozen pair fresh and replays the
+      // exact original command once under the original session.
+      const { admitted, confirmedAppt, before, ext } = await buildHistorical("Tamarind");
+      const chosen = dayAfter(before.followup_control!.extension_evidence!.effective_deadline, 2);
+      const tamarindAttempts: Array<{
+        method: string; path: string; body: string | null;
+        key: string | undefined; marker: string | undefined;
+      }> = [];
+      reception.on("request", outgoing => {
+        if (outgoing.method() === "POST" && outgoing.url().endsWith("/extend-followup") &&
+            outgoing.url().includes(admitted.visitId)) {
+          tamarindAttempts.push({
+            method: outgoing.method(),
+            path: new URL(outgoing.url()).pathname,
+            body: outgoing.postData(),
+            key: outgoing.headers()["idempotency-key"],
+            marker: outgoing.headers()["x-carepulse-expected-session"],
+          });
+        }
+      });
+      let tamarindSuppressed = false;
+      await reception.route("**/api/visits/" + admitted.visitId + "/extend-followup", async route => {
+        if (route.request().method() === "POST" && !tamarindSuppressed) {
+          tamarindSuppressed = true;
+          const upstream = await route.fetch();
+          expect(upstream.status()).toBe(201);
+          await route.abort("failed");
+        } else await route.continue();
+      });
+      await ext.getByLabel("New deadline date (Cairo)", { exact: true }).fill(chosen);
+      await ext.getByLabel("Reason for extension", { exact: true }).fill("Synthetic Tamarind extension");
+      await ext.getByRole("button", { name: "Extend Follow-up deadline", exact: true }).click();
+      await expect(ext.getByText(
+        "The outcome is not yet confirmed. Check the original request before making another change.",
+        { exact: true })).toBeVisible();
+      const tamarindCommitted = (await request<Appointment>(owner, "/api/appointments/" + confirmedAppt.id)).data;
+      expect(tamarindCommitted.followup_control?.current_extension?.extended_deadline).toBe(chosen);
+      expect(tamarindCommitted.followup_control?.authorization_revision)
+        .toBe(before.followup_control!.authorization_revision + 1);
+      await reception.goBack();
+      await expect(reception.getByText(
+        "The previous request may have completed. Check its outcome before making another change.",
+        { exact: true })).toBeVisible();
+      await reception.goForward();
+      await expect(section(reception, "Follow-up source decision")).toBeVisible();
+      await reception.getByRole("button", { name: "Check original request", exact: true }).click();
+      await expect(reception.getByText(
+        "The original request has a verified result.", { exact: true })).toBeVisible();
+      await reception.getByRole("button", { name: "Review complete - continue", exact: true }).click();
+      await expect(reception.getByRole("heading", { name: "Unresolved clinic request", exact: true })).toHaveCount(0);
+      expect(tamarindAttempts.length, "original and detached replay attempts recorded").toBe(2);
+      const [tamarindOriginal, tamarindReplay] = tamarindAttempts;
+      expect(tamarindReplay.method === tamarindOriginal.method &&
+        tamarindReplay.path === tamarindOriginal.path &&
+        tamarindReplay.body === tamarindOriginal.body &&
+        tamarindReplay.key === tamarindOriginal.key &&
+        tamarindReplay.marker === tamarindOriginal.marker,
+      "detached extension replay preserves exact original method, path, body, key and marker").toBe(true);
+      const tamarindAfter = (await request<Appointment>(owner, "/api/appointments/" + confirmedAppt.id)).data;
+      expect(tamarindAfter.followup_control?.current_extension?.extended_deadline).toBe(chosen);
+      expect(tamarindAfter.followup_control?.authorization_revision)
+        .toBe(tamarindCommitted.followup_control!.authorization_revision);
+      await reception.unroute("**/api/visits/" + admitted.visitId + "/extend-followup");
+    }
+
+    {
+      // Recovery ordering (detached refusal): a concurrent authorized
+      // decision change lands while the detached reconciliation response
+      // is held and the visit remounts. The frozen replay is obsolete:
+      // the server fences it (409) and no extension effect is added.
+      const { admitted, confirmedAppt, before, ext } = await buildHistorical("Vesper");
+      const chosen = dayAfter(before.followup_control!.extension_evidence!.effective_deadline, 2);
+      let vesperPosts = 0;
+      let vesperReplayStatus = 0;
+      reception.on("request", outgoing => {
+        if (outgoing.method() === "POST" && outgoing.url().endsWith("/extend-followup") &&
+            outgoing.url().includes(admitted.visitId)) vesperPosts += 1;
+      });
+      let vesperSuppressed = false;
+      await reception.route("**/api/visits/" + admitted.visitId + "/extend-followup", async route => {
+        if (route.request().method() !== "POST") { await route.continue(); return; }
+        if (!vesperSuppressed) {
+          vesperSuppressed = true;
+          const upstream = await route.fetch();
+          expect(upstream.status()).toBe(201);
+          await route.abort("failed");
+        } else {
+          const upstream = await route.fetch();
+          vesperReplayStatus = upstream.status();
+          await route.fulfill({ response: upstream });
+        }
+      });
+      let releaseVesper: () => void = () => undefined;
+      const vesperHold = new Promise<void>(resolve => { releaseVesper = resolve; });
+      let vesperHeld = false;
+      let vesperReconciled = false;
+      await reception.route("**/api/visits/" + admitted.visitId, async route => {
+        if (route.request().method() !== "GET" || !vesperSuppressed || vesperHeld) {
+          await route.continue();
+          return;
+        }
+        vesperHeld = true;
+        const upstream = await route.fetch();
+        expect(upstream.status()).toBe(200);
+        vesperReconciled = true;
+        await vesperHold;
+        await route.fulfill({ response: upstream }).catch(() => undefined);
+      });
+      await ext.getByLabel("New deadline date (Cairo)", { exact: true }).fill(chosen);
+      await ext.getByLabel("Reason for extension", { exact: true }).fill("Synthetic Vesper extension");
+      await ext.getByRole("button", { name: "Extend Follow-up deadline", exact: true }).click();
+      await expect(ext.getByText(
+        "The outcome is not yet confirmed. Check the original request before making another change.",
+        { exact: true })).toBeVisible();
+      const vesperCommitted = (await request<Appointment>(owner, "/api/appointments/" + confirmedAppt.id)).data;
+      expect(vesperCommitted.followup_control?.current_extension?.extended_deadline).toBe(chosen);
+      await reception.goBack();
+      await expect(reception.getByText(
+        "The previous request may have completed. Check its outcome before making another change.",
+        { exact: true })).toBeVisible();
+      await reception.getByRole("button", { name: "Check original request", exact: true }).click();
+      await expect.poll(() => vesperReconciled).toBe(true);
+      await reception.goForward();
+      const vesperControlNow = (await request<Appointment>(
+        owner, "/api/appointments/" + confirmedAppt.id)).data.followup_control!;
+      await request(owner, "/api/visits/" + admitted.visitId, "PATCH", {
+        followup_decision: { kind: "OPTED_OUT" },
+        expected_visit_revision: vesperControlNow.visit_revision,
+        expected_source_decision_revision: vesperControlNow.source_decision_revision,
+        expected_followup_revision: vesperControlNow.followup_revision,
+      });
+      releaseVesper();
+      await expect(reception.getByText(
+        "The outcome could not be established. Keep the original request and try again.",
+        { exact: true })).toBeVisible();
+      expect(vesperPosts, "original and fenced replay attempts").toBe(2);
+      expect(vesperReplayStatus, "obsolete replay fenced by server revisions").toBe(409);
+      const vesperAfter = (await request<Appointment>(owner, "/api/appointments/" + confirmedAppt.id)).data;
+      expect(vesperAfter.followup_control?.current_extension?.extended_deadline).toBe(chosen);
+      expect(vesperAfter.followup_control?.authorization_revision)
+        .toBe(vesperCommitted.followup_control!.authorization_revision);
+      await reception.unroute("**/api/visits/" + admitted.visitId + "/extend-followup");
+      await reception.unroute("**/api/visits/" + admitted.visitId);
+      // Authority loss clears the retained unresolved entry; a fresh
+      // login restores a clean session for the remaining phases.
+      const vesperStaffRoute = "/api/staff/receptionists/" + staffId;
+      const vesperStaff = (await request<{ revision: number; security_revision: number }>(owner, vesperStaffRoute)).data;
+      await request(owner, vesperStaffRoute + "/permissions", "PATCH", {
+        reason,
+        expected_revision: vesperStaff.revision,
+        expected_security_revision: vesperStaff.security_revision,
+        operational_manager: true,
+      });
+      await reception.evaluate(() => window.dispatchEvent(new Event("focus"))).catch(() => undefined);
+      await reception.waitForURL(origin + "/auth/login");
+      if (privateFixture(["clear-source"]) !== "SOURCE_RESET") throw new Error("Synthetic U-06 source reset unavailable");
+      await login(reception, receptionEmail, password);
+      await reception.goto("/visits/" + admitted.visitId);
+      await expect(reception.getByRole("heading", { name: "Unresolved clinic request", exact: true })).toHaveCount(0);
+      const vesperStaff2 = (await request<{ revision: number; security_revision: number }>(owner, vesperStaffRoute)).data;
+      await request(owner, vesperStaffRoute + "/permissions", "PATCH", {
+        reason,
+        expected_revision: vesperStaff2.revision,
+        expected_security_revision: vesperStaff2.security_revision,
+        operational_manager: false,
+      });
+      if (privateFixture(["clear-source"]) !== "SOURCE_RESET") throw new Error("Synthetic U-06 source reset unavailable");
+      await login(reception, receptionEmail, password);
+    }
+
+    {
+      // Recovery ordering (detached authority loss): revocation lands
+      // while the detached reconciliation response is held. The entry
+      // clears with the shell signal, zero replay is dispatched, and a
+      // fresh login sees the single committed effect unadopted.
+      const umbra = await patient(owner, "Umbra");
+      const umbraVisit = await admitEmergency(owner, umbra);
+      const umbraDetail0 = await request<Appointment>(owner, "/api/appointments/" + umbraVisit.appointment.id);
+      const umbraCurrent0 = await request<Visit>(owner, "/api/visits/" + umbraVisit.visitId);
+      await request(owner, "/api/visits/" + umbraVisit.visitId + "/complete", "POST", {
+        examination_occurred: true,
+        expected_appointment_revision: umbraDetail0.data.revision,
+        expected_visit_revision: umbraCurrent0.revision,
+      });
+      const umbraControl0 = (await request<Appointment>(
+        owner, "/api/appointments/" + umbraVisit.appointment.id)).data.decision_control!;
+      await openHistoryAppointment(reception, umbra, umbraVisit.appointment.id);
+      await reception.getByRole("link", { name: "Open visit", exact: true }).click();
+      const umbraDecision = section(reception, "Follow-up source decision");
+      await expect(umbraDecision).toBeVisible();
+      await umbraDecision.getByLabel("Decision", { exact: true }).selectOption("OPTED_OUT");
+      await umbraDecision.getByLabel("Reason", { exact: true }).fill("Synthetic Umbra decision");
+      let umbraPatches = 0;
+      reception.on("request", outgoing => {
+        if (outgoing.method() === "PATCH" && outgoing.url().includes("/api/visits/" + umbraVisit.visitId)) {
+          umbraPatches += 1;
+        }
+      });
+      let umbraSuppressed = false;
+      let releaseUmbra: () => void = () => undefined;
+      const umbraHold = new Promise<void>(resolve => { releaseUmbra = resolve; });
+      let umbraHeld = false;
+      let umbraReconciled = false;
+      await reception.route("**/api/visits/" + umbraVisit.visitId, async route => {
+        const method = route.request().method();
+        if (method === "PATCH" && !umbraSuppressed) {
+          umbraSuppressed = true;
+          const upstream = await route.fetch();
+          expect(upstream.status()).toBe(200);
+          await route.abort("failed");
+        } else if (method === "GET" && umbraSuppressed && !umbraHeld) {
+          umbraHeld = true;
+          const upstream = await route.fetch();
+          expect(upstream.status()).toBe(200);
+          umbraReconciled = true;
+          await umbraHold;
+          await route.fulfill({ response: upstream }).catch(() => undefined);
+        } else await route.continue();
+      });
+      await umbraDecision.getByRole("button", { name: "Save source decision", exact: true }).click();
+      await expect(umbraDecision.getByText(
+        "The outcome is not yet confirmed. Check the original request before making another change.",
+        { exact: true })).toBeVisible();
+      const umbraCommitted = (await request<Appointment>(
+        owner, "/api/appointments/" + umbraVisit.appointment.id)).data;
+      expect(umbraCommitted.decision_control?.kind).toBe("OPTED_OUT");
+      expect(umbraCommitted.decision_control?.source_decision_revision)
+        .toBe(umbraControl0.source_decision_revision + 1);
+      await reception.goBack();
+      await expect(reception.getByText(
+        "The previous request may have completed. Check its outcome before making another change.",
+        { exact: true })).toBeVisible();
+      await reception.getByRole("button", { name: "Check original request", exact: true }).click();
+      await expect.poll(() => umbraReconciled).toBe(true);
+      const umbraStaffRoute = "/api/staff/receptionists/" + staffId;
+      const umbraStaff = (await request<{ revision: number; security_revision: number }>(owner, umbraStaffRoute)).data;
+      await request(owner, umbraStaffRoute + "/permissions", "PATCH", {
+        reason,
+        expected_revision: umbraStaff.revision,
+        expected_security_revision: umbraStaff.security_revision,
+        operational_manager: true,
+      });
+      releaseUmbra();
+      await reception.evaluate(() => window.dispatchEvent(new Event("focus"))).catch(() => undefined);
+      await reception.waitForURL(origin + "/auth/login");
+      expect(umbraPatches, "zero replay after detached authority loss").toBe(1);
+      const umbraAfter = (await request<Appointment>(
+        owner, "/api/appointments/" + umbraVisit.appointment.id)).data;
+      expect(umbraAfter.decision_control?.kind).toBe("OPTED_OUT");
+      expect(umbraAfter.decision_control?.source_decision_revision)
+        .toBe(umbraCommitted.decision_control!.source_decision_revision);
+      await reception.unroute("**/api/visits/" + umbraVisit.visitId);
+      if (privateFixture(["clear-source"]) !== "SOURCE_RESET") throw new Error("Synthetic U-06 source reset unavailable");
+      await login(reception, receptionEmail, password);
+      await reception.goto("/visits/" + umbraVisit.visitId);
+      await expect(section(reception, "Follow-up source decision")
+        .locator("dd").filter({ hasText: /^Opted out$/ })).toBeVisible();
+      await expect(reception.getByRole("heading", { name: "Unresolved clinic request", exact: true })).toHaveCount(0);
+      await expect(section(reception, "Follow-up source decision")
+        .getByRole("button", { name: "Check original request", exact: true })).toHaveCount(0);
+      const umbraStaff2 = (await request<{ revision: number; security_revision: number }>(owner, umbraStaffRoute)).data;
+      await request(owner, umbraStaffRoute + "/permissions", "PATCH", {
+        reason,
+        expected_revision: umbraStaff2.revision,
+        expected_security_revision: umbraStaff2.security_revision,
+        operational_manager: false,
+      });
+      if (privateFixture(["clear-source"]) !== "SOURCE_RESET") throw new Error("Synthetic U-06 source reset unavailable");
+      await login(reception, receptionEmail, password);
+    }
+
     console.log("US6_PHASE older-active-reopen-arabic");
     const golf = await patient(owner, "Golf");
     const golfVisit = await admitEmergency(owner, golf);
