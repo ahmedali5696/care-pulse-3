@@ -205,15 +205,15 @@ export default function VisitPage() {
       let confirmed: AppointmentContext | null = null;
       if (handoff?.confirmedAppointmentId) {
         try {
-          const read = await readConfirmedContext(request, visit, handoff, signal);
-          confirmed = read.context;
-          // Identity-matched but current extension evidence unavailable:
-          // retain the verified source workspace, stale-lock mutations.
-          if (read.evidenceUnavailable) stale = true;
+          confirmed = (await readConfirmedContext(request, visit, handoff, signal)).context;
+          // Null/malformed/unavailable extension evidence disables only the
+          // T013 form inside ClaimExtension; the independently verified
+          // source workspace keeps its own coherent actions.
         }
         catch (error) {
           if (isDefinitive(error)) throw error;
-          stale = true;
+          // A transient confirmed-read failure likewise leaves only the
+          // extension selection unavailable, never the verified source.
         }
       }
       if (!fenced()) { endRevalidation(); return null; }

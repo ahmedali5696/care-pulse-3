@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError, isUnknownOutcome, type ApiEnvelope, type Command } from "../../lib/api";
 import { useProtectedSession } from "../clinic-shell";
 import { createGuardedRecovery, type GuardedEvidence, type GuardedReadback } from "./guarded-recovery";
-import { isDeniedTargetError } from "../visits/visit-model";
+import { MalformedReceiptError, isDeniedTargetError } from "../visits/visit-model";
 
 export type GuardedCommand = Command & { method: "POST" | "PATCH" };
 export type GuardedOptions<T> = GuardedReadback<T> & {
@@ -48,10 +48,14 @@ export function useGuardedCommand<T>() {
     const requestSignal = AbortSignal.any([commandScope, timeout]);
     let retainLock = !!retry;
     let confirmed = retry?.receipt;
+    let stage: "reconcile" | "dispatch" | "validate" | "verify" =
+      retry && confirmed === undefined ? "reconcile" : "dispatch";
     try {
       if (retry && confirmed === undefined) {
+        stage = "reconcile";
         await options.reconcile(requestSignal, request);
         requestSignal.throwIfAborted();
+        stage = "dispatch";
         options.beforeReplay?.();
         requestSignal.throwIfAborted();
       }
@@ -61,8 +65,14 @@ export function useGuardedCommand<T>() {
         });
         retainLock = true;
         requestSignal.throwIfAborted();
-        confirmed = options.validate(data);
+        stage = "validate";
+        // Any receipt-validation failure is malformed: unresolved, never an
+        // identity denial, and no receipt becomes available for read-only proof.
+        try { confirmed = options.validate(data); } catch { throw new MalformedReceiptError(); }
         detached.remember(confirmed);
+        stage = "verify";
+      } else {
+        stage = "verify";
       }
       const evidence = await options.verify(confirmed, requestSignal, request);
       requestSignal.throwIfAborted();
@@ -71,13 +81,27 @@ export function useGuardedCommand<T>() {
       setUnknown(null);
     } catch (error) {
       if (controller.signal.aborted || signal.aborted || attempt.aborted) return;
-      const definitiveIdentity = options.classifyDefinitive
+      const malformed = error instanceof MalformedReceiptError || stage === "validate";
+      const definitiveIdentity = !malformed && (options.classifyDefinitive
         ? options.classifyDefinitive(error)
-        : isDeniedTargetError(error);
-      // A recovery denial for an unresolved original write does not establish
-      // that the write failed: clear protected state through the callback but
-      // preserve the unresolved obligation for same-session recovery.
-      if (definitiveIdentity && retry && confirmed === undefined) {
+        : isDeniedTargetError(error));
+      if (malformed) {
+        // The server answered but its receipt cannot be trusted. The write
+        // may have committed, so retain the unresolved obligation without
+        // clearing protected state or pretending a receipt was validated.
+        retainLock = true;
+        setUnknown({ command });
+      } else if (definitiveIdentity && confirmed !== undefined) {
+        // Denial after a validated receipt: clear protected state through
+        // the callback, but keep the immutable receipt so recovery can
+        // verify read-only without replaying the write.
+        retainLock = true;
+        setUnknown({ command, receipt: confirmed });
+        options.onDefinitiveError(error);
+      } else if (definitiveIdentity && retry && confirmed === undefined) {
+        // Recovery denial for an unresolved original write does not establish
+        // that the write failed: clear protected state through the callback
+        // but preserve the obligation for same-session recovery.
         retainLock = true;
         setUnknown({ command });
         options.onDefinitiveError(error);

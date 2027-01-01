@@ -20,6 +20,14 @@ export function isDeniedTargetError(error: unknown): boolean {
   return error instanceof DeniedTargetError;
 }
 
+/** A receipt whose shape/identity cannot be trusted: unresolved, never a definitive denial. */
+export class MalformedReceiptError extends Error {
+  constructor() {
+    super("UNAVAILABLE");
+    this.name = "MalformedReceiptError";
+  }
+}
+
 export type CompletionAttestation = {
   actor_staff_id: string; actor_role: string; completed_at: string; examination_occurred: true;
 };
@@ -69,6 +77,10 @@ export type AppointmentContext = {
 };
 
 const denied = () => new DeniedTargetError();
+const malformed = () => new MalformedReceiptError();
+const eventId = (value: unknown): value is string =>
+  typeof value === "string" &&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const revision = (value: unknown): value is number =>
@@ -270,7 +282,7 @@ export type MutationReceipt = {
 export function readTerminalReceipt(
   value: unknown, visit: VisitDetail, completing: boolean,
 ): MutationReceipt {
-  if (!record(value)) throw denied();
+  if (!record(value)) throw malformed();
   const fields = ["visit_id", "appointment_id", "status", "visit_revision",
     "appointment_revision", "claim_revision",
     ...(completing ? ["completion_attestation"] : [])];
@@ -280,8 +292,13 @@ export function readTerminalReceipt(
       value.visit_revision !== visit.visit_revision ||
       value.appointment_revision !== visit.appointment_revision + 1 ||
       value.claim_revision !==
-        (visit.claim_revision === null ? null : visit.claim_revision + 1)) throw denied();
-  if (completing && readAttestation(value.completion_attestation) === null) throw denied();
+        (visit.claim_revision === null ? null : visit.claim_revision + 1)) throw malformed();
+  if (completing) {
+    let attestation: CompletionAttestation | null = null;
+    try { attestation = readAttestation(value.completion_attestation); }
+    catch { throw malformed(); }
+    if (attestation === null) throw malformed();
+  }
   return value as unknown as MutationReceipt;
 }
 
@@ -292,7 +309,7 @@ export function readClinicalReceipt(value: unknown, visit: VisitDetail): Mutatio
       value.visit_id !== visit.visit_id || value.appointment_id !== visit.appointment_id ||
       value.status !== visit.status ||
       value.visit_revision !== visit.visit_revision + 1 ||
-      value.appointment_revision !== visit.appointment_revision) throw denied();
+      value.appointment_revision !== visit.appointment_revision) throw malformed();
   return { ...(value as unknown as MutationReceipt), claim_revision: visit.claim_revision };
 }
 
@@ -320,7 +337,7 @@ export function readDecisionControl(value: unknown): DecisionControl | null {
 function readLatestExtension(value: unknown, enclosingRevision: number): LatestExtension | null {
   if (value === null) return null;
   if (!record(value) || !keysMatch(value, LATEST_EXTENSION_FIELDS) ||
-      !uuid(value.event_id) || value.authorization_revision !== enclosingRevision ||
+      !eventId(value.event_id) || value.authorization_revision !== enclosingRevision ||
       typeof value.authorization_revision !== "number" ||
       !Number.isSafeInteger(value.authorization_revision) || value.authorization_revision < 1 ||
       !canonicalDate(value.extended_deadline)) return null;
@@ -370,7 +387,7 @@ export function readFollowupControl(value: unknown): FollowupControl | null {
   if (value.current_extension !== null) {
     const candidate = value.current_extension;
     if (!record(candidate) || !keysMatch(candidate, ["event_id", "extended_deadline"]) ||
-        !uuid(candidate.event_id) ||
+        !eventId(candidate.event_id) ||
         !canonicalDate(candidate.extended_deadline)) throw denied();
     extension = candidate as FollowupControl["current_extension"];
   }
@@ -444,10 +461,10 @@ export function readDecisionReceipt(
       value.revision !== expected.sourceDecisionRevision + 1 ||
       value.source_decision_revision !== expected.sourceDecisionRevision + 1 ||
       value.visit_revision !== expected.visitRevision ||
-      value.followup_revision !== expected.followupRevision || !uuid(value.event_id) ||
+      value.followup_revision !== expected.followupRevision || !eventId(value.event_id) ||
       (value.actor_role !== "DOCTOR_OWNER" && value.actor_role !== "RECEPTIONIST") ||
       !record(value.followup_decision) || value.followup_decision.kind !== kind) {
-    throw denied();
+    throw malformed();
   }
   return value as unknown as DecisionReceipt;
 }
@@ -485,8 +502,8 @@ export function readExtensionReceipt(value: unknown, expected: ExtensionExpectat
       value.visit_revision !== expected.visitRevision ||
       value.followup_revision !== expected.followupRevision ||
       value.appointment_revision !== expected.appointmentRevision ||
-      !uuid(value.event_id) || value.actor_role !== expected.actorRole) {
-    throw denied();
+      !eventId(value.event_id) || value.actor_role !== expected.actorRole) {
+    throw malformed();
   }
   return value as unknown as ExtensionReceipt;
 }
@@ -568,6 +585,23 @@ function legalTerminalHistory(target: AppointmentContext): boolean {
   return false;
 }
 
+/**
+ * Corroborated terminal transition relative to the revisions frozen before
+ * the original extension dispatch: terminal status at a newer appointment
+ * revision, the one-step claim-revision advance and the exact legal
+ * terminal-history row. Identity/linkage is established by the caller.
+ */
+export function corroboratedTerminalTransition(
+  target: AppointmentContext, expectedClaimRevision: number, expectedAppointmentRevision: number,
+): boolean {
+  const control = target.followup_control;
+  return control !== null &&
+    ["Completed", "Cancelled", "No-show"].includes(target.status) &&
+    target.revision > expectedAppointmentRevision &&
+    control.claim_revision === expectedClaimRevision + 1 &&
+    legalTerminalHistory(target);
+}
+
 /** Owning-Appoint­ment coherence: the exact Visit revision on a lawful Completed source. */
 export function sourceAppointmentCoherent(
   source: AppointmentContext, visit: VisitDetail,
@@ -607,10 +641,8 @@ export function extensionSettlement(input: ExtensionSettlementInput):
       visit.visit_revision < receipt.visit_revision ||
       target.revision < receipt.appointment_revision) return "unresolved";
   if (control.claim_revision !== receipt.claim_revision) {
-    return ["Completed", "Cancelled", "No-show"].includes(target.status) &&
-      target.revision > receipt.appointment_revision &&
-      control.claim_revision === receipt.claim_revision + 1 &&
-      legalTerminalHistory(target) ? "historical" : "unresolved";
+    return corroboratedTerminalTransition(
+      target, receipt.claim_revision, receipt.appointment_revision) ? "historical" : "unresolved";
   }
   if (evidence === null || evidence.approved_deadline !== frozenApprovedDeadline) {
     return "unresolved";
@@ -710,14 +742,18 @@ export function guardMatchesVisit(guard: VisitSnapshotGuard, visit: VisitDetail)
 }
 
 /**
- * Replay fence for an unresolved original command: evaluate the CURRENT
- * generation synchronously after reconciliation and immediately before the
- * write. A coherent refresh of the same target may lawfully allow the exact
- * replay; revalidating, incomplete, invalidated or retargeted states suppress it.
+ * Replay fence evaluated synchronously after a fresh reconciliation under
+ * the original session and immediately before the exact write. A coherent
+ * publication of the same target allows replay. A definitively cleared
+ * guard (invalidation with no load in flight that can publish) also allows
+ * it: the reconciliation just re-established identity under the original
+ * authority and the server fences marker/revisions, so a cleared workspace
+ * cannot strand the unresolved obligation forever. A revalidation in
+ * flight, an incomplete unpublished read or a retargeted guard suppresses it.
  */
 export function guardAllowsReplay(guard: VisitSnapshotGuard, expectedTargetKey: string): boolean {
-  return guardAllowsDispatch(guard, guard.generation) &&
-    guard.targetKey === expectedTargetKey;
+  return !guard.revalidating && guard.targetKey === expectedTargetKey &&
+    (guard.complete || guard.invalidated);
 }
 
 /** A conflict choice is valid only against its recorded snapshot and generation. */

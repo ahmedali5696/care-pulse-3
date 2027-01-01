@@ -6,8 +6,9 @@ import { ApiError, bindProtectedRequest, type ApiEnvelope } from "../../lib/api"
 import { formatCairoDate } from "../../lib/format";
 import { useProtectedSession } from "../clinic-shell";
 import {
-  DeniedTargetError, canonicalDate, extensionSettlement, guardAllowsDispatch,
-  readAppointmentContext, readExtensionReceipt, readVisitDetail, sourceAppointmentCoherent, validReason,
+  DeniedTargetError, canonicalDate, corroboratedTerminalTransition, extensionSettlement,
+  guardAllowsDispatch, readAppointmentContext, readExtensionReceipt, readVisitDetail,
+  sourceAppointmentCoherent, validReason,
   type AppointmentContext, type ExtensionReceipt, type VisitDetail, type VisitSnapshotGuard,
 } from "./visit-model";
 import { useVisitCommand } from "./visit-command";
@@ -323,6 +324,16 @@ export function ClaimExtension({
           if (!sourceAppointmentCoherent(frozen.sourceAppointment, frozen.visit)) {
             throw new ApiError(503, "UNAVAILABLE");
           }
+          // A terminal target may be replayed against only with a
+          // corroborated lawful transition from the frozen revisions; any
+          // other terminal observation stays unresolved without a replay.
+          if (["Completed", "Cancelled", "No-show"].includes(frozen.target.status) &&
+              !corroboratedTerminalTransition(
+                frozen.target,
+                expected.target.followup_control!.claim_revision,
+                expected.target.revision)) {
+            throw new ApiError(503, "UNAVAILABLE");
+          }
         },
         verifyEvidence: async (receipt, signal, request) => {
           const { visit: currentVisit, target: currentTarget, sourceAppointment } =
@@ -362,6 +373,9 @@ export function ClaimExtension({
       // a 409 refreshes verified facts; transient failure keeps the rendered
       // facts for a fresh explicit submit.
       if (!sessionSignal.aborted && !controller.signal.aborted) {
+        // Same generation fence as the success path: a delayed denial from
+        // a superseded preflight cannot clear the newer verified workspace.
+        if (!guardAllowsDispatch(guard, capturedGeneration)) return;
         const definitive = error instanceof DeniedTargetError ||
           (error instanceof ApiError && [401, 403, 404].includes(error.status));
         if (definitive) {

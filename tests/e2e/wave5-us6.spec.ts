@@ -1837,6 +1837,59 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
         .toBe(dayAfter(extendedDeadline, 8));
     }
     {
+      // Stale preflight denial: a delayed 403, 404 or linkage-denial
+      // response from a superseded preflight must not clear the newer
+      // verified workspace or discard the drafts it preserved.
+      for (const denial of ["status403", "status404", "linkage"] as const) {
+        await expect(preflightExtension.getByLabel("New deadline date (Cairo)", { exact: true }))
+          .toBeEnabled({ timeout: 30_000 });
+        const draftDeadline = dayAfter(extendedDeadline, 10);
+        const draftReason = "Synthetic stale-preflight " + denial;
+        await preflightExtension.getByLabel("New deadline date (Cairo)", { exact: true })
+          .fill(draftDeadline);
+        await preflightExtension.getByLabel("Reason for extension", { exact: true })
+          .fill(draftReason);
+        let releaseDenial: () => void = () => undefined;
+        const denialHold = new Promise<void>(resolve => { releaseDenial = resolve; });
+        let denialHeld = false;
+        await reception.route("**/api/appointments/" + confirmed.id, async route => {
+          if (route.request().method() !== "GET" || denialHeld) { await route.continue(); return; }
+          denialHeld = true;
+          await denialHold;
+          if (denial === "linkage") {
+            const upstream = await route.fetch();
+            const payload = await upstream.json() as { data: Record<string, unknown> };
+            payload.data.patient_id = randomUUID();
+            await route.fulfill({ status: 200, contentType: "application/json",
+              body: JSON.stringify(payload) }).catch(() => undefined);
+            return;
+          }
+          await route.fulfill({ status: denial === "status403" ? 403 : 404,
+            contentType: "application/json",
+            body: JSON.stringify({ error: { code: denial === "status403" ? "FORBIDDEN" : "NOT_FOUND",
+              message: "Synthetic stale denial", request_id: randomUUID() } }) })
+            .catch(() => undefined);
+        });
+        const beforeStale = preflightPosts;
+        await preflightExtension.getByRole("button", { name: "Extend Follow-up deadline", exact: true }).click();
+        await expect.poll(() => denialHeld).toBe(true);
+        await reception.getByRole("button", { name: "Refresh visit", exact: true }).click();
+        await expect(reception.getByRole("button", { name: "Refresh visit", exact: true })).toBeEnabled({ timeout: 30_000 });
+        releaseDenial();
+        await reception.waitForTimeout(800);
+        await expect(preflightExtension).toBeVisible();
+        await expect(preflightExtension.getByLabel("New deadline date (Cairo)", { exact: true }))
+          .toHaveValue(draftDeadline);
+        await expect(preflightExtension.getByLabel("Reason for extension", { exact: true }))
+          .toHaveValue(draftReason);
+        await expect(reception.getByText("This visit is unavailable.", { exact: true })).toHaveCount(0);
+        await expect(preflightExtension.getByRole("button", { name: "Check original request", exact: true }))
+          .toHaveCount(0);
+        expect(preflightPosts).toBe(beforeStale);
+        await reception.unroute("**/api/appointments/" + confirmed.id);
+      }
+    }
+    {
       // TODO-063 claim replacement: a second genuine confirmed claim is
       // released by cancelling its target appointment (owner API) while
       // its preflight target read is held. The freshly fetched cancelled
@@ -1911,6 +1964,10 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
         "Extension evidence is unavailable for the selected claim. No change was made.",
         { exact: true })).toBeVisible();
       await expect(reception.getByRole("heading", { name: "Operational visit view", exact: true })).toBeVisible();
+      // Unavailable extension evidence disables only T013: the verified
+      // source decision on the same workspace remains actionable.
+      await expect(section(reception, "Follow-up source decision")
+        .getByRole("button", { name: "Save source decision", exact: true })).toBeEnabled();
       expect(preflightPosts).toBe(beforeZulu);
       await reception.unroute("**/api/appointments/" + zuluConfirmed.id);
       const zuluAfter = (await request<Appointment>(owner, "/api/appointments/" + zuluConfirmed.id)).data;
@@ -2285,6 +2342,95 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       expect(onyxAfter.followup_control?.current_extension?.extended_deadline).toBe(chosen);
       expect(onyxAfter.followup_control?.authorization_revision)
         .toBe(onyxCommitted.followup_control!.authorization_revision);
+      await reception.unroute("**/api/visits/" + admitted.visitId + "/extend-followup");
+    }
+
+    {
+      // Malformed receipt: the extension commits upstream (201) but the
+      // receipt delivered to the client is altered. Rejection is unresolved
+      // (never a definitive denial): the workspace stays mounted, no receipt
+      // is remembered, and exact-key recovery replays once to settlement.
+      const { admitted, confirmedAppt, before, ext } = await buildHistorical("Malformed");
+      const chosen = dayAfter(before.followup_control!.extension_evidence!.effective_deadline, 2);
+      let posts = 0;
+      reception.on("request", outgoing => {
+        if (outgoing.method() === "POST" && outgoing.url().endsWith("/extend-followup") &&
+            outgoing.url().includes(admitted.visitId)) posts += 1;
+      });
+      let tampered = false;
+      await reception.route("**/api/visits/" + admitted.visitId + "/extend-followup", async route => {
+        if (route.request().method() !== "POST" || tampered) { await route.continue(); return; }
+        tampered = true;
+        const upstream = await route.fetch();
+        expect(upstream.status()).toBe(201);
+        const payload = await upstream.json() as { data: Record<string, unknown> };
+        payload.data.extended_deadline = dayAfter(chosen, 5);
+        await route.fulfill({ status: 201, contentType: "application/json",
+          body: JSON.stringify(payload) });
+      });
+      await ext.getByLabel("New deadline date (Cairo)", { exact: true }).fill(chosen);
+      await ext.getByLabel("Reason for extension", { exact: true }).fill("Synthetic malformed extension");
+      await ext.getByRole("button", { name: "Extend Follow-up deadline", exact: true }).click();
+      await expect(ext.getByText("The outcome is not yet confirmed. Check the original request before making another change.", { exact: true })).toBeVisible();
+      await expect(ext).toBeVisible();
+      expect(posts).toBe(1);
+      const committed = (await request<Appointment>(owner, "/api/appointments/" + confirmedAppt.id)).data;
+      expect(committed.followup_control?.authorization_revision)
+        .toBe(before.followup_control!.authorization_revision + 1);
+      await ext.getByRole("button", { name: "Check original request", exact: true }).click();
+      await expect(ext.getByText("Follow-up extension saved and verified. Frozen terms are unchanged.", { exact: true })).toBeVisible();
+      expect(posts).toBe(2);
+      const after = (await request<Appointment>(owner, "/api/appointments/" + confirmedAppt.id)).data;
+      expect(after.followup_control?.authorization_revision)
+        .toBe(committed.followup_control!.authorization_revision);
+      await reception.unroute("**/api/visits/" + admitted.visitId + "/extend-followup");
+    }
+
+    {
+      // Definitive readback denial after a validated receipt: protected
+      // state clears, but the immutable receipt survives in shell recovery
+      // and verifies read-only with no replay POST.
+      const { admitted, confirmedAppt, before, ext } = await buildHistorical("Readback");
+      const chosen = dayAfter(before.followup_control!.extension_evidence!.effective_deadline, 2);
+      let posts = 0;
+      reception.on("request", outgoing => {
+        if (outgoing.method() === "POST" && outgoing.url().endsWith("/extend-followup") &&
+            outgoing.url().includes(admitted.visitId)) posts += 1;
+      });
+      let posted = false;
+      let deniedOnce = false;
+      await reception.route("**/api/visits/" + admitted.visitId + "/extend-followup", async route => {
+        if (route.request().method() === "POST") posted = true;
+        await route.continue();
+      });
+      await reception.route("**/api/visits/" + admitted.visitId, async route => {
+        if (route.request().method() === "GET" && posted && !deniedOnce) {
+          deniedOnce = true;
+          const upstream = await route.fetch();
+          const payload = await upstream.json() as { data: Record<string, unknown> };
+          payload.data.patient_id = randomUUID();
+          await route.fulfill({ status: 200, contentType: "application/json",
+            body: JSON.stringify(payload) }).catch(() => undefined);
+        } else await route.continue();
+      });
+      await ext.getByLabel("New deadline date (Cairo)", { exact: true }).fill(chosen);
+      await ext.getByLabel("Reason for extension", { exact: true }).fill("Synthetic readback extension");
+      await ext.getByRole("button", { name: "Extend Follow-up deadline", exact: true }).click();
+      await expect(reception.getByText(
+        "The previous request may have completed. Check its outcome before making another change.",
+        { exact: true })).toBeVisible({ timeout: 30_000 });
+      expect(posts).toBe(1);
+      const committed = (await request<Appointment>(owner, "/api/appointments/" + confirmedAppt.id)).data;
+      expect(committed.followup_control?.authorization_revision)
+        .toBe(before.followup_control!.authorization_revision + 1);
+      await reception.unroute("**/api/visits/" + admitted.visitId);
+      await reception.getByRole("button", { name: "Check original request", exact: true }).click();
+      await expect(reception.getByText(
+        "The original request has a verified result.", { exact: true })).toBeVisible();
+      expect(posts).toBe(1);
+      const after = (await request<Appointment>(owner, "/api/appointments/" + confirmedAppt.id)).data;
+      expect(after.followup_control?.authorization_revision)
+        .toBe(committed.followup_control!.authorization_revision);
       await reception.unroute("**/api/visits/" + admitted.visitId + "/extend-followup");
     }
 

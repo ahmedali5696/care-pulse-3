@@ -1761,12 +1761,11 @@ for service in api web worker; do
 done
 }
 scan_runtime_logs() {
-if [ "$foundation_browser" = true ]; then
-  if ! docker compose logs --no-color web api worker > "$private/runtime-logs" 2>&1; then
-    echo "FAIL $browser_label runtime-log collection"; return 1
-  fi
-else
-  docker compose logs --no-color web api worker > "$private/runtime-logs"
+# Collection is fail-closed in both modes (this function runs in a shell
+# conditional, so errexit cannot be relied on): a failed or partial collect
+# must never let a later clean scan of the partial file gate publication.
+if ! timeout -k 5s 20s docker compose logs --no-color web api worker > "$private/runtime-logs" 2> "$private/runtime-logs.stderr"; then
+  echo "FAIL $browser_label runtime-log collection"; return 1
 fi
 if grep -aF -f "$private/canaries" "$private/runtime-logs" "$private/denials.log" > /dev/null; then
   echo 'FAIL synthetic key in runtime/denial logs'; return 1
@@ -1948,8 +1947,12 @@ t029_scan() {
   awk -v expected="$expected" 'length($0) < 24 || length($0) > 256 || $0 !~ /^[A-Za-z0-9._~%+\/=-]+$/ { malformed++ } seen[$0]++ { duplicates++ } END { if (NR != expected || malformed || duplicates) { printf "Continuity scan input counts: expected=%d observed=%d malformed=%d duplicate=%d\n", expected, NR, malformed, duplicates; exit 1 } }' "$private/t029-scan-input/canaries" || {
     echo 'FAIL continuity scan inputs'; return 1
   }
-  docker compose logs --no-color web > "$private/t029-$report-web.log" 2>&1
-  docker compose logs --no-color api > "$private/t029-$report-api.log" 2>&1
+  if ! docker compose logs --no-color web > "$private/t029-$report-web.log" 2> "$private/t029-$report-web.stderr"; then
+    echo 'FAIL continuity web runtime-log collection'; return 1
+  fi
+  if ! docker compose logs --no-color api > "$private/t029-$report-api.log" 2> "$private/t029-$report-api.stderr"; then
+    echo 'FAIL continuity api runtime-log collection'; return 1
+  fi
   test -s "$private/t029-$report-web.log" && test -s "$private/t029-$report-api.log" && test -s "$private/$report.log" && test -s "$private/foundation-results/$report.xml" || {
     echo 'FAIL missing continuity scan evidence'; return 1
   }
@@ -2026,7 +2029,9 @@ services:
     volumes:
       - $private/b21-policy-control:/run/b21-policy-control:ro
 YAML
-  docker compose logs --no-color web api > "$private/pre-b21-runtime-logs"
+  if ! docker compose logs --no-color web api > "$private/pre-b21-runtime-logs" 2> "$private/pre-b21-runtime-logs.stderr"; then
+    echo 'FAIL pre-B-21 runtime-log collection'; exit 1
+  fi
   if grep -Fq '__foundation_bff_must_not_forward__' "$private/pre-b21-runtime-logs"; then
     echo 'FAIL BFF forwarded a protected request before B-21'; exit 1
   else
@@ -2161,7 +2166,9 @@ YAML
     --junitxml=/tmp/foundation-results/w4_events_reset.xml \
     tests/integration/test_w4_events_bff.py -k backpressure_reset_revokes | tee "$private/w4_events_reset.log"
   b21_check_report w4_events_reset
-  docker compose logs --no-color web api > "$private/b23-runtime-logs"
+  if ! docker compose logs --no-color web api > "$private/b23-runtime-logs" 2> "$private/b23-runtime-logs.stderr"; then
+    echo 'FAIL B-23 runtime-log collection'; exit 1
+  fi
   if grep -aF -f "$private/canaries" "$private/b23-runtime-logs" "$private"/w4_events*.log "$private"/foundation-results/w4_events*.xml > /dev/null; then
     echo 'FAIL synthetic key in B-23 logs/reports'; exit 1
   else
@@ -2182,7 +2189,9 @@ YAML
   docker compose --profile test run --rm --no-deps "${b23_fixture_args[@]}" \
     test python -m pytest -q -ra --tb=short -p no:cacheprovider --junitxml=/tmp/foundation-results/w4_push.xml tests/integration/test_w4_push.py | tee "$private/w4_push.log"
   b21_check_report w4_push
-  docker compose logs --no-color web api > "$private/b24-runtime-logs"
+  if ! docker compose logs --no-color web api > "$private/b24-runtime-logs" 2> "$private/b24-runtime-logs.stderr"; then
+    echo 'FAIL B-24 runtime-log collection'; exit 1
+  fi
   if grep -aF -f "$private/canaries" "$private/b24-runtime-logs" "$private/w4_push.log" "$private/foundation-results/w4_push.xml" > /dev/null; then
     echo 'FAIL synthetic key in B-24 logs/reports'; exit 1
   else
@@ -2195,7 +2204,9 @@ YAML
   docker compose --profile test run --rm --no-deps "${b23_fixture_args[@]}" \
     test python -m pytest -q -ra --tb=short -p no:cacheprovider --junitxml=/tmp/foundation-results/w4_metrics_bff.xml tests/integration/test_w4_metrics_bff.py -k 'not missing_bound' | tee "$private/w4_metrics_bff.log"
   b21_check_report w4_metrics_bff
-  docker compose logs --no-color web api > "$private/b26-runtime-logs"
+  if ! docker compose logs --no-color web api > "$private/b26-runtime-logs" 2> "$private/b26-runtime-logs.stderr"; then
+    echo 'FAIL B-26 runtime-log collection'; exit 1
+  fi
   if grep -aF -f "$private/canaries" "$private/b26-runtime-logs" "$private/w4_metrics_bff.log" "$private/foundation-results/w4_metrics_bff.xml" > /dev/null; then
     echo 'FAIL synthetic key in B-26 logs/reports'; exit 1
   else
@@ -2215,7 +2226,9 @@ YAML
   docker compose --profile test run --rm --no-deps "${b23_fixture_args[@]}" \
     test python -m pytest -q -ra --tb=short -p no:cacheprovider --junitxml=/tmp/foundation-results/w4_metrics_missing_bound.xml tests/integration/test_w4_metrics_bff.py -k missing_bound | tee "$private/w4_metrics_missing_bound.log"
   b21_check_report w4_metrics_missing_bound
-  docker compose logs --no-color web api > "$private/b26-missing-runtime-logs"
+  if ! docker compose logs --no-color web api > "$private/b26-missing-runtime-logs" 2> "$private/b26-missing-runtime-logs.stderr"; then
+    echo 'FAIL B-26 missing-bound runtime-log collection'; exit 1
+  fi
   if grep -aF -f "$private/canaries" "$private/b26-missing-runtime-logs" "$private/w4_metrics_missing_bound.log" "$private/foundation-results/w4_metrics_missing_bound.xml" > /dev/null; then
     echo 'FAIL synthetic key in B-26 missing-bound logs/reports'; exit 1
   else
@@ -2423,7 +2436,9 @@ if [ "$foundation_lane" = ordinary-stack ]; then
   run_wave5_browser wave5-us5 us5 05
   run_wave5_browser wave5-us6 us6 06
 fi
-docker compose logs --no-color api > "$private/auth-logs"
+if ! docker compose logs --no-color api > "$private/auth-logs" 2> "$private/auth-logs.stderr"; then
+  echo 'FAIL auth runtime-log collection'; exit 1
+fi
 if grep -Fq '__foundation_bff_must_not_forward__' "$private/auth-logs"; then
   echo 'FAIL BFF forwarded a protected request'; exit 1
 else

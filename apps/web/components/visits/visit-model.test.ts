@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   beginGuardLoad, changedClinicalFields, clinicalEditPatch, conflictActionAllowed,
-  createVisitSnapshotGuard, decisionControlKey, draftFromVisit,
+  corroboratedTerminalTransition, createVisitSnapshotGuard, decisionControlKey, draftFromVisit,
   extensionReadbackMatches, extensionSettlement, guardAllowsDispatch,
-  guardAllowsReplay, guardMatchesVisit, invalidateGuard, isPriorDayOpen,
-  publishGuardSnapshot, readAppointmentContext, readExtensionEvidence,
-  readExtensionReceipt, readVisitDetail, reconcileClinicalEdits, sourceAppointmentCoherent,
-  terminalRevisions,
+  guardAllowsReplay, guardMatchesVisit, invalidateGuard, isDeniedTargetError, isPriorDayOpen,
+  MalformedReceiptError,
+  publishGuardSnapshot, readAppointmentContext, readClinicalReceipt, readExtensionEvidence,
+  readExtensionReceipt, readTerminalReceipt, readVisitDetail, reconcileClinicalEdits,
+  sourceAppointmentCoherent, terminalRevisions,
   visitRevisionKey, visitTargetKey,
   type AppointmentContext, type ClinicalField, type DecisionControl, type ExtensionEvidence,
   type ExtensionReceipt, type VisitDetail,
@@ -226,6 +227,14 @@ test("extension evidence enforces nested allowlists, canonical dates and enclosi
   assert.equal(readExtensionEvidence(extensionEvidence({
     approved_deadline: "2027-02-30",
   }), 2), null);
+  // Event IDs are canonical lowercase: an uppercase UUID is malformed
+  // evidence, never a distinct event by casing alone.
+  assert.equal(readExtensionEvidence(extensionEvidence({
+    latest_extension: {
+      event_id: "00000000-0000-4000-8000-00000000001A",
+      authorization_revision: 2, extended_deadline: "2027-01-08",
+    },
+  }), 2), null);
   // Missing C2-only key leaves the confirmed target usable with unavailable extension controls.
   const older = readAppointmentContext(contextWith(undefined), TARGET_ID);
   assert.equal(older.followup_control?.extension_evidence, null);
@@ -265,6 +274,23 @@ test("extension receipt binds the exact captured Claim ID and actor role", () =>
   assert.throws(() => readExtensionReceipt(
     extensionReceipt({ claim_id: "00000000-0000-4000-8000-000000000099" }), expected));
   assert.throws(() => readExtensionReceipt(extensionReceipt({ actor_role: "DOCTOR_OWNER" }), expected));
+  // A casing-only Event ID variant is a malformed receipt, and malformed
+  // receipts are never definitive identity denials.
+  assert.throws(() => readExtensionReceipt(
+    extensionReceipt({ event_id: "00000000-0000-4000-8000-00000000001A" }), expected),
+    MalformedReceiptError);
+});
+
+test("malformed clinical and terminal receipts are unresolved, not identity denials", () => {
+  const visit = readVisitDetail({ ...operational, ...clinical }, VISIT_ID, true);
+  const badClinical = {
+    appointment_id: operational.appointment_id, appointment_revision: 5,
+    status: "In Examination", visit_id: VISIT_ID, visit_revision: 99,
+  };
+  assert.throws(() => readClinicalReceipt(badClinical, visit), MalformedReceiptError);
+  assert.throws(
+    () => readTerminalReceipt({ ...badClinical, claim_revision: null }, visit, false),
+    (error: unknown) => error instanceof MalformedReceiptError && !isDeniedTargetError(error));
 });
 
 test("extension readback matches the exact event at equal revision and a verified later tail", () => {
@@ -504,7 +530,7 @@ test("replay and conflict fences require the current coherent generation and tar
   publishGuardSnapshot(guard, refreshed, null, true);
   // A coherent refresh of the same target may replay the exact frozen command.
   assert.equal(guardAllowsReplay(guard, targetKey), true);
-  // A retargeted publication, partial read or invalidation never does.
+  // A retargeted publication or partial read never does.
   const retargeted = readVisitDetail({
     ...operational, ...clinical, visit_id: "00000000-0000-4000-8000-000000000099",
   }, "00000000-0000-4000-8000-000000000099", true);
@@ -513,7 +539,13 @@ test("replay and conflict fences require the current coherent generation and tar
   publishGuardSnapshot(guard, visit, null, false);
   assert.equal(guardAllowsReplay(guard, targetKey), false);
   publishGuardSnapshot(guard, visit, null, true);
+  // Definitive invalidation blocks fresh dispatch, but does not strand an
+  // unresolved obligation: replay is fenced after a fresh reconciliation
+  // under the original session, and no load is then in flight to publish.
   invalidateGuard(guard);
+  assert.equal(guardAllowsDispatch(guard, guard.generation), false);
+  assert.equal(guardAllowsReplay(guard, targetKey), true);
+  beginGuardLoad(guard);
   assert.equal(guardAllowsReplay(guard, targetKey), false);
   // Conflict choices bind the recorded revision key and block during refresh.
   const conflictGuard = createVisitSnapshotGuard();
@@ -529,6 +561,35 @@ test("replay and conflict fences require the current coherent generation and tar
   assert.equal(
     conflictActionAllowed(conflictGuard, refreshed, visitRevisionKey(refreshed)),
     true);
+});
+
+test("corroborated terminal transition requires the exact lawful transition from frozen revisions", () => {
+  const legal = [{
+    action: "STATUS", old_status: "In Examination", new_status: "Completed",
+    new_service_date: "2026-12-29", appointment_revision: 6,
+  }];
+  const terminal = (overrides: Partial<AppointmentContext> = {},
+    control: Partial<NonNullable<AppointmentContext["followup_control"]>> = {}) =>
+    contextWith(null,
+      { claim_revision: 3, approved_deadline: null, current_extension: null, ...control },
+      { status: "Completed", revision: 6, history: legal, ...overrides });
+  // Frozen before dispatch at claim revision 2 / appointment revision 5.
+  assert.equal(corroboratedTerminalTransition(terminal(), 2, 5), true);
+  assert.equal(corroboratedTerminalTransition(
+    terminal({ history: [{ ...legal[0], action: "DOCTOR_EXCEPTION" }] }), 2, 5), false);
+  assert.equal(corroboratedTerminalTransition(
+    terminal({ history: [{ ...legal[0], old_status: "Booked" }] }), 2, 5), false);
+  assert.equal(corroboratedTerminalTransition(
+    terminal({}, { claim_revision: 2 }), 2, 5), false);
+  assert.equal(corroboratedTerminalTransition(
+    terminal({ revision: 5 }), 2, 5), false);
+  assert.equal(corroboratedTerminalTransition(
+    terminal({ status: "Cancelled",
+      history: [{ ...legal[0], action: "DOCTOR_EXCEPTION", new_status: "Cancelled" }] }), 2, 5), true);
+  assert.equal(corroboratedTerminalTransition(
+    terminal({ status: "Booked" }), 2, 5), false);
+  assert.equal(corroboratedTerminalTransition(
+    contextWith(null, { claim_revision: 3 }, { status: "Completed", revision: 6, history: legal }), 2, 5), true);
 });
 
 test("owning appointment coherence requires the exact revision on a Completed source", () => {

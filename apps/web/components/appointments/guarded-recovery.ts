@@ -1,4 +1,5 @@
 import type { ApiEnvelope, Command, bindProtectedRequest } from "../../lib/api";
+import { MalformedReceiptError } from "../visits/visit-model.ts";
 import type { AppointmentDetail, BookingReceipt } from "./booking-model";
 
 type ProtectedRequest = ReturnType<typeof bindProtectedRequest>;
@@ -37,7 +38,9 @@ export function createGuardedRecovery<T>(command: Command & { method: "POST" | "
           method: command.method, body: command.body, idempotencyKey: command.key, signal,
         });
         signal.throwIfAborted();
-        receipt = validate(data);
+        // Any receipt-validation failure is a malformed receipt: the outcome
+        // stays unresolved and no receipt is remembered for read-only proof.
+        try { receipt = validate(data); } catch { throw new MalformedReceiptError(); }
       }
       const evidence = await verify(receipt, signal, request);
       signal.throwIfAborted();

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { createGuardedRecovery, type GuardedReadback } from "./guarded-recovery.ts";
 import type { AppointmentDetail } from "./booking-model";
 import type { bindProtectedRequest } from "../../lib/api";
+import { MalformedReceiptError } from "../visits/visit-model.ts";
 import { reconcileControl } from "../queue/control-reconciliation.ts";
 
 test("detached recovery preserves exact command, rejects mismatched readback and retains the validated receipt", async () => {
@@ -106,6 +107,42 @@ test("detached recovery fences replay after reconciliation and before the exact 
     "GET /api/visits/00000000-0000-4000-8000-000000000001",
     "fence",
   ]);
+});
+
+test("detached recovery treats a rejected receipt as malformed and remembers nothing", async () => {
+  const command = {
+    path: "/api/visits/00000000-0000-4000-8000-000000000001/extend-followup",
+    key: "synthetic-original-key", method: "POST" as const, body: { reason: "Synthetic" },
+  };
+  type Receipt = { ok: boolean };
+  type Request = ReturnType<typeof bindProtectedRequest>;
+  let posts = 0;
+  let acceptsReceipt = false;
+  const request: Request = async <T>(path: string, options?: Parameters<Request>[1]) => {
+    if (options?.method === "POST") { posts++; return { data: { ok: true } } as T; }
+    return { data: { ok: true } } as T;
+  };
+  const readback: GuardedReadback<Receipt> = {
+    validate: candidate => {
+      if (!acceptsReceipt) throw new Error("receipt shape rejected");
+      return candidate;
+    },
+    reconcile: async (signal, request) => { await request(command.path, { signal }); },
+    verify: async confirmed => {
+      assert.deepEqual(confirmed, { ok: true });
+      return { kind: "visit", visitId: "visit", status: "Completed", serviceDate: "2026-12-29" };
+    },
+  };
+  const detached = createGuardedRecovery(command, readback);
+  const signal = new AbortController().signal;
+  await assert.rejects(detached.recover(request, signal), MalformedReceiptError);
+  assert.equal(posts, 1);
+  // Nothing was remembered: a later attempt reconciles and replays the exact
+  // original command instead of verifying a receipt that never validated.
+  acceptsReceipt = true;
+  assert.deepEqual(await detached.recover(request, signal),
+    { kind: "visit", visitId: "visit", status: "Completed", serviceDate: "2026-12-29" });
+  assert.equal(posts, 2);
 });
 
 test("control recovery keeps the committed transition and reports a newer authorized state", () => {

@@ -103,6 +103,11 @@ def _shim_bin(tmp_path: Path) -> Path:
     docker.write_text(
         "#!/bin/sh\n"
         'if [ "${1:-}" = compose ] && [ "${2:-}" = logs ]; then\n'
+        '  if [ "${FAKE_RUNTIME_LOG_FAIL:-}" = 1 ]; then\n'
+        '    if [ -n "${FAKE_RUNTIME_LOG:-}" ] && [ -f "$FAKE_RUNTIME_LOG" ]; then cat "$FAKE_RUNTIME_LOG"; fi\n'
+        '    echo "collection exploded" >&2\n'
+        "    exit 1\n"
+        "  fi\n"
         '  if [ -n "${FAKE_RUNTIME_LOG:-}" ] && [ -f "$FAKE_RUNTIME_LOG" ]; then cat "$FAKE_RUNTIME_LOG"; fi\n'
         "  exit 0\n"
         "fi\n"
@@ -214,6 +219,7 @@ def _driver_script(
     foundation_browser: bool,
     call: str,
     runtime_log: Path | None = None,
+    runtime_log_fail: bool = False,
 ) -> str:
     private = tmp_path / "foundation-ci-private"
     return (
@@ -225,6 +231,7 @@ def _driver_script(
         f"browser_status={status}\n"
         f"foundation_browser={'true' if foundation_browser else 'false'}\n"
         f"export FAKE_RUNTIME_LOG='{_posix(runtime_log) if runtime_log else ''}'\n"
+        f"export FAKE_RUNTIME_LOG_FAIL={'1' if runtime_log_fail else '0'}\n"
         f"{functions}\n"
         f"{call}\n"
     )
@@ -237,6 +244,7 @@ def _status_driver(
     status: int,
     *,
     runtime_log: Path | None = None,
+    runtime_log_fail: bool = False,
 ) -> str:
     return _driver_script(
         tmp_path,
@@ -246,6 +254,7 @@ def _status_driver(
         foundation_browser=True,
         call="finish_browser_diagnostic",
         runtime_log=runtime_log,
+        runtime_log_fail=runtime_log_fail,
     )
 
 
@@ -527,6 +536,64 @@ def test_controller_publication_failure_fails_successful_run(tmp_path, mode):
     assert "publication" in combined
     assert "PASS" not in combined
     assert "US6_PHASE extension-preflight" not in combined
+
+
+@pytest.mark.parametrize(
+    ("mode", "status"),
+    [("full", 0), ("full", 1), ("diagnostic", 0), ("diagnostic", 1)],
+)
+def test_runtime_log_collection_failure_suppresses_publication(tmp_path, mode, status):
+    """A failed/partial runtime-log collect fails closed before publication.
+
+    Both completion paths run inside shell conditionals where errexit is
+    suppressed, so collection success must be checked explicitly; the
+    partial file (with the canary) and the collector's stderr stay private.
+    """
+    functions, _, _ = _controller_fragments()
+    shim = _shim_bin(tmp_path)
+    private = tmp_path / "foundation-ci-private"
+    _prepare_private(
+        private,
+        log_lines=[
+            "US6_PHASE extension-preflight",
+            "  at Object.<anonymous> (/x/tests/e2e/wave5-us6.spec.ts:1479:12)",
+        ],
+        canaries=True,
+        junit="<testsuite><testcase name='clean'/></testsuite>",
+    )
+    runtime_log = tmp_path / "runtime.log"
+    runtime_log.write_text(SECRET_CANARY + "\n", encoding="utf-8")
+    env = _diagnostic_env(tmp_path)
+    if mode == "full":
+        env.pop("_PRIVATE")
+        driver = _driver_script(
+            tmp_path,
+            shim,
+            functions,
+            status=status,
+            foundation_browser=False,
+            call=f"finish_full_browser_run {status} 06",
+            runtime_log=runtime_log,
+            runtime_log_fail=True,
+        )
+    else:
+        driver = _status_driver(
+            tmp_path,
+            shim,
+            functions,
+            status,
+            runtime_log=runtime_log,
+            runtime_log_fail=True,
+        )
+    result = _run_driver(tmp_path, driver, env)
+    combined = result.stdout + result.stderr
+    assert result.returncode == 1, f"{mode}/{status}: {combined}"
+    assert "FAIL US6 runtime-log collection" in combined, f"{mode}/{status}: {combined}"
+    assert "US6_PHASE extension-preflight" not in combined
+    assert "US6 failure:" not in combined
+    assert "PASS visible U-06" not in combined
+    assert SECRET_CANARY not in combined
+    assert "collection exploded" not in combined
 
 
 def test_full_missing_junit_fails_despite_success_status(tmp_path):
