@@ -150,26 +150,37 @@ async function login(page: Page, email: string, password: string) {
 // focus event is the deterministic trigger; the redirect itself must still
 // be the app's own replace() to /auth/login, never a test goto. Afterwards
 // the old cookie must be denied by /api/session before any fresh login.
-async function expectAuthorityLoss(page: Page) {
+type SessionWireObservation = {
+  headers: string[];
+  handler: (route: Route) => Promise<void>;
+};
+
+// Install before the authority-changing request: the shell can learn of
+// the loss via any post-loss API dispatch and redirect before a helper
+// installed after the fact could observe the revalidation request.
+async function observeSessionWire(page: Page): Promise<SessionWireObservation> {
+  const headers: string[] = [];
+  const handler = async (route: Route) => {
+    if (route.request().url().endsWith("/api/session")) {
+      headers.push(route.request().headers()["cookie"] ?? "");
+    }
+    await route.continue().catch(() => undefined);
+  };
+  await page.route("**/api/session", handler);
+  return { headers, handler };
+}
+
+async function expectAuthorityLoss(page: Page, observed?: SessionWireObservation) {
   // C6/SC-11: confirm the old session cookie is present and unchanged in
   // the browser jar before re-login; compare in memory, report presence only.
   // Observe the actual Cookie on outgoing revalidation requests the shell
   // dispatches after authority loss: at least one must carry the
-  // invalidated cookie unchanged. The route is installed before the jar
-  // read and every observed header is retained, so a pre-dispatch already
-  // in flight or a later post-denial request cannot lose the proof.
-  // Compared in memory only; the value is never printed, logged or
-  // asserted in output. Route interception is used because it exposes the
-  // wire Cookie header (request events do not reliably surface it for
-  // fetch), as the India phase proves.
-  const wireCookieHeaders: string[] = [];
-  const observeWire = async (route: Route) => {
-    if (route.request().url().endsWith("/api/session")) {
-      wireCookieHeaders.push(route.request().headers()["cookie"] ?? "");
-    }
-    await route.continue().catch(() => undefined);
-  };
-  await page.route("**/api/session", observeWire);
+  // invalidated cookie unchanged. Compared in memory only; the value is
+  // never printed, logged or asserted in output. Route interception is
+  // used because it exposes the wire Cookie header (request events do not
+  // reliably surface it for fetch), as the India phase proves.
+  const wire = observed ?? await observeSessionWire(page);
+  const wireCookieHeaders = wire.headers;
   const jarBefore = await page.context().cookies();
   const oldSessionCookie = jarBefore.find(entry => entry.name.endsWith("session_token"));
   expect(oldSessionCookie !== undefined, "old session cookie present before re-login").toBe(true);
@@ -178,11 +189,12 @@ async function expectAuthorityLoss(page: Page) {
     if (new URL(page.url()).pathname !== "/auth/login") {
       // If the redirect is already in flight this evaluate can lose its
       // context; waitForURL below is the assertion that still must hold.
+      await page.bringToFront().catch(() => undefined);
       await page.evaluate(() => window.dispatchEvent(new Event("focus"))).catch(() => undefined);
     }
     await page.waitForURL(origin + "/auth/login");
   } finally {
-    await page.unroute("**/api/session", observeWire);
+    await page.unroute("**/api/session", wire.handler);
   }
   expect(wireCookieHeaders.length > 0,
     "revalidation request observed on the wire").toBe(true);
@@ -608,13 +620,14 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
     expect(JSON.stringify(operational)).not.toContain("Synthetic private narrative");
     const staffRoute = "/api/staff/receptionists/" + staffId;
     const staffCurrent = (await request<{ revision: number; security_revision: number }>(owner, staffRoute)).data;
+    const grantLossWire = await observeSessionWire(reception);
     await request(owner, staffRoute + "/permissions", "PATCH", {
       reason,
       expected_revision: staffCurrent.revision,
       expected_security_revision: staffCurrent.security_revision,
       operational_manager: true,
     });
-    await expectAuthorityLoss(reception);
+    await expectAuthorityLoss(reception, grantLossWire);
     await login(reception, receptionEmail, password);
     expect((await request<Session>(reception, "/api/session")).data.operational_manager).toBe(true);
     await reception.goto("/visits/" + echoVisit.visitId);
@@ -626,13 +639,14 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
     await reception.getByRole("button", { name: "Complete visit", exact: true }).click();
     await expect(reception.getByText("Visit completed and verified.", { exact: true }).first()).toBeVisible();
     const staffGranted = (await request<{ revision: number; security_revision: number }>(owner, staffRoute)).data;
+    const revokeLossWire = await observeSessionWire(reception);
     await request(owner, staffRoute + "/permissions", "PATCH", {
       reason,
       expected_revision: staffGranted.revision,
       expected_security_revision: staffGranted.security_revision,
       operational_manager: false,
     });
-    await expectAuthorityLoss(reception);
+    await expectAuthorityLoss(reception, revokeLossWire);
     await login(reception, receptionEmail, password);
     expect((await request<Session>(reception, "/api/session")).data.operational_manager).toBe(false);
 
