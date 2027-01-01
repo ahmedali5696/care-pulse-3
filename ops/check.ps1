@@ -629,7 +629,7 @@ scan_browser_diagnostic_files() {
   if ! [[ -s "$private/canaries" ]] || ! awk 'length($0) != 64 || $0 !~ /^[0-9a-f]+$/ || seen[$0]++ { invalid=1 } END { if (NR != 15 || invalid) exit 1 }' "$private/canaries"; then
     echo "FAIL $browser_label diagnostic canaries unavailable"; return 1
   fi
-  for path in "$private"/*.log "$private/runtime-logs" "$private/foundation-results" "$private/$browser_story-playwright-output" "$private/$browser_suite-operator-id" "$private/$browser_suite-clinic.json" "$private/$browser_suite-invite-link" "$private/compose.json" "$private"/native-*; do
+  for path in "$private"/*.log "$private"/*.stderr "$private/runtime-logs" "$private/foundation-results" "$private/$browser_story-playwright-output" "$private/$browser_suite-operator-id" "$private/$browser_suite-clinic.json" "$private/$browser_suite-invite-link" "$private/compose.json" "$private"/native-*; do
     if [[ -f "$path" || -d "$path" ]]; then scan_paths+=("$path"); fi
   done
   if [ "${#scan_paths[@]}" -eq 0 ]; then echo "FAIL $browser_label diagnostic scan inputs unavailable"; return 1; fi
@@ -1767,7 +1767,7 @@ scan_runtime_logs() {
 if ! timeout -k 5s 20s docker compose logs --no-color web api worker > "$private/runtime-logs" 2> "$private/runtime-logs.stderr"; then
   echo "FAIL $browser_label runtime-log collection"; return 1
 fi
-if grep -aF -f "$private/canaries" "$private/runtime-logs" "$private/denials.log" > /dev/null; then
+if grep -aF -f "$private/canaries" "$private/runtime-logs" "$private/runtime-logs.stderr" "$private/denials.log" > /dev/null; then
   echo 'FAIL synthetic key in runtime/denial logs'; return 1
 else
   code=$?; if [ "$code" -ne 1 ]; then echo 'FAIL runtime-log scan error'; return 1; fi
@@ -1956,7 +1956,7 @@ t029_scan() {
   test -s "$private/t029-$report-web.log" && test -s "$private/t029-$report-api.log" && test -s "$private/$report.log" && test -s "$private/foundation-results/$report.xml" || {
     echo 'FAIL missing continuity scan evidence'; return 1
   }
-  if grep -aF -f "$private/t029-scan-input/canaries" -f "$private/canaries" "$private/t029-$report-web.log" "$private/t029-$report-api.log" "$private/$report.log" "$private/foundation-results/$report.xml" > /dev/null; then
+  if grep -aF -f "$private/t029-scan-input/canaries" -f "$private/canaries" "$private/t029-$report-web.log" "$private/t029-$report-web.stderr" "$private/t029-$report-api.log" "$private/t029-$report-api.stderr" "$private/$report.log" "$private/foundation-results/$report.xml" > /dev/null; then
     echo 'FAIL continuity value in private runtime/report evidence'; return 1
   else
     code=$?; if [ "$code" -ne 1 ]; then echo 'FAIL continuity scan error'; return 1; fi
@@ -2032,12 +2032,12 @@ YAML
   if ! docker compose logs --no-color web api > "$private/pre-b21-runtime-logs" 2> "$private/pre-b21-runtime-logs.stderr"; then
     echo 'FAIL pre-B-21 runtime-log collection'; exit 1
   fi
-  if grep -Fq '__foundation_bff_must_not_forward__' "$private/pre-b21-runtime-logs"; then
+  if grep -Fq '__foundation_bff_must_not_forward__' "$private/pre-b21-runtime-logs" "$private/pre-b21-runtime-logs.stderr"; then
     echo 'FAIL BFF forwarded a protected request before B-21'; exit 1
   else
     code=$?; if [ "$code" -ne 1 ]; then echo 'FAIL API no-passthrough log scan'; exit 1; fi
   fi
-  if grep -aF -f "$private/canaries" "$private/pre-b21-runtime-logs" > /dev/null; then
+  if grep -aF -f "$private/canaries" "$private/pre-b21-runtime-logs" "$private/pre-b21-runtime-logs.stderr" > /dev/null; then
     echo 'FAIL synthetic key in pre-B-21 runtime logs'; exit 1
   else
     code=$?; if [ "$code" -ne 1 ]; then echo 'FAIL pre-B-21 runtime-log scan error'; exit 1; fi
@@ -2169,7 +2169,7 @@ YAML
   if ! docker compose logs --no-color web api > "$private/b23-runtime-logs" 2> "$private/b23-runtime-logs.stderr"; then
     echo 'FAIL B-23 runtime-log collection'; exit 1
   fi
-  if grep -aF -f "$private/canaries" "$private/b23-runtime-logs" "$private"/w4_events*.log "$private"/foundation-results/w4_events*.xml > /dev/null; then
+  if grep -aF -f "$private/canaries" "$private/b23-runtime-logs" "$private/b23-runtime-logs.stderr" "$private"/w4_events*.log "$private"/foundation-results/w4_events*.xml > /dev/null; then
     echo 'FAIL synthetic key in B-23 logs/reports'; exit 1
   else
     code=$?; if [ "$code" -ne 1 ]; then echo 'FAIL B-23 runtime-log scan error'; exit 1; fi
@@ -2192,7 +2192,7 @@ YAML
   if ! docker compose logs --no-color web api > "$private/b24-runtime-logs" 2> "$private/b24-runtime-logs.stderr"; then
     echo 'FAIL B-24 runtime-log collection'; exit 1
   fi
-  if grep -aF -f "$private/canaries" "$private/b24-runtime-logs" "$private/w4_push.log" "$private/foundation-results/w4_push.xml" > /dev/null; then
+  if grep -aF -f "$private/canaries" "$private/b24-runtime-logs" "$private/b24-runtime-logs.stderr" "$private/w4_push.log" "$private/foundation-results/w4_push.xml" > /dev/null; then
     echo 'FAIL synthetic key in B-24 logs/reports'; exit 1
   else
     code=$?; if [ "$code" -ne 1 ]; then echo 'FAIL B-24 runtime-log scan error'; exit 1; fi
@@ -2207,7 +2207,7 @@ YAML
   if ! docker compose logs --no-color web api > "$private/b26-runtime-logs" 2> "$private/b26-runtime-logs.stderr"; then
     echo 'FAIL B-26 runtime-log collection'; exit 1
   fi
-  if grep -aF -f "$private/canaries" "$private/b26-runtime-logs" "$private/w4_metrics_bff.log" "$private/foundation-results/w4_metrics_bff.xml" > /dev/null; then
+  if grep -aF -f "$private/canaries" "$private/b26-runtime-logs" "$private/b26-runtime-logs.stderr" "$private/w4_metrics_bff.log" "$private/foundation-results/w4_metrics_bff.xml" > /dev/null; then
     echo 'FAIL synthetic key in B-26 logs/reports'; exit 1
   else
     code=$?; if [ "$code" -ne 1 ]; then echo 'FAIL B-26 runtime-log scan error'; exit 1; fi
@@ -2229,7 +2229,7 @@ YAML
   if ! docker compose logs --no-color web api > "$private/b26-missing-runtime-logs" 2> "$private/b26-missing-runtime-logs.stderr"; then
     echo 'FAIL B-26 missing-bound runtime-log collection'; exit 1
   fi
-  if grep -aF -f "$private/canaries" "$private/b26-missing-runtime-logs" "$private/w4_metrics_missing_bound.log" "$private/foundation-results/w4_metrics_missing_bound.xml" > /dev/null; then
+  if grep -aF -f "$private/canaries" "$private/b26-missing-runtime-logs" "$private/b26-missing-runtime-logs.stderr" "$private/w4_metrics_missing_bound.log" "$private/foundation-results/w4_metrics_missing_bound.xml" > /dev/null; then
     echo 'FAIL synthetic key in B-26 missing-bound logs/reports'; exit 1
   else
     code=$?; if [ "$code" -ne 1 ]; then echo 'FAIL B-26 missing-bound runtime-log scan error'; exit 1; fi
@@ -2439,7 +2439,7 @@ fi
 if ! docker compose logs --no-color api > "$private/auth-logs" 2> "$private/auth-logs.stderr"; then
   echo 'FAIL auth runtime-log collection'; exit 1
 fi
-if grep -Fq '__foundation_bff_must_not_forward__' "$private/auth-logs"; then
+if grep -Fq '__foundation_bff_must_not_forward__' "$private/auth-logs" "$private/auth-logs.stderr"; then
   echo 'FAIL BFF forwarded a protected request'; exit 1
 else
   code=$?; if [ "$code" -ne 1 ]; then echo 'FAIL API no-passthrough log scan'; exit 1; fi

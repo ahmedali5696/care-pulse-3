@@ -1997,6 +1997,34 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       const zuluReplacement = section(reception, "Confirmed Follow-up extension");
       await expect(zuluReplacement).toBeVisible();
       await expect(zuluReplacement.getByLabel("New deadline date (Cairo)", { exact: true })).toBeVisible();
+      // Frozen-deadline inconsistency without identity/authority loss
+      // disables only T013: tamper the evidence approved deadline on the
+      // refresh read; the verified source workspace stays actionable.
+      let tamperFrozen = true;
+      await reception.route("**/api/appointments/" + zuluRebooked.id, async route => {
+        if (route.request().method() !== "GET" || !tamperFrozen) { await route.continue(); return; }
+        const upstream = await route.fetch();
+        const payload = await upstream.json() as {
+          data: { followup_control: { extension_evidence: { approved_deadline: string } } };
+        };
+        payload.data.followup_control.extension_evidence.approved_deadline =
+          dayAfter(payload.data.followup_control.extension_evidence.approved_deadline, 1);
+        await route.fulfill({ status: 200, contentType: "application/json",
+          body: JSON.stringify(payload) });
+      });
+      await reception.getByRole("button", { name: "Refresh visit", exact: true }).click();
+      await expect(reception.getByText(
+        "The selected confirmed claim could not be verified. Reopen it through Patient History; no change was made.",
+        { exact: true })).toBeVisible({ timeout: 30_000 });
+      await expect(reception.getByRole("heading", { name: "Operational visit view", exact: true })).toBeVisible();
+      await expect(section(reception, "Follow-up source decision")
+        .getByRole("button", { name: "Save source decision", exact: true })).toBeEnabled();
+      tamperFrozen = false;
+      await reception.getByRole("button", { name: "Refresh visit", exact: true }).click();
+      await expect(section(reception, "Confirmed Follow-up extension")
+        .getByLabel("New deadline date (Cairo)", { exact: true }))
+        .toBeVisible({ timeout: 30_000 });
+      await reception.unroute("**/api/appointments/" + zuluRebooked.id);
     }
 
     console.log("US6_PHASE historical-settlement-recovery");
@@ -2744,6 +2772,106 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       expect(sableAfter.decision_control?.source_decision_revision)
         .toBe(sableCommitted.decision_control!.source_decision_revision);
       await reception.unroute("**/api/visits/" + sableVisit.visitId);
+    }
+
+    {
+      // Recovery ordering (definitive invalidation -> detached replay):
+      // no validated receipt exists. The first attached reconciliation is
+      // denied definitively on the reconcile read (same session), which
+      // clears the workspace. The shell obligation then reconciles fresh
+      // under the original session and replays the exact original command
+      // once; a still-denied reconciliation dispatches zero replay.
+      if (privateFixture(["clear-source"]) !== "SOURCE_RESET") throw new Error("Synthetic U-06 source reset unavailable");
+      await login(reception, receptionEmail, password);
+      const widgeon = await patient(owner, "Widgeon");
+      const widgeonVisit = await admitEmergency(owner, widgeon);
+      const widgeonDetail0 = await request<Appointment>(owner, "/api/appointments/" + widgeonVisit.appointment.id);
+      const widgeonCurrent0 = await request<Visit>(owner, "/api/visits/" + widgeonVisit.visitId);
+      await request(owner, "/api/visits/" + widgeonVisit.visitId + "/complete", "POST", {
+        examination_occurred: true,
+        expected_appointment_revision: widgeonDetail0.data.revision,
+        expected_visit_revision: widgeonCurrent0.revision,
+      });
+      const widgeonControl0 = (await request<Appointment>(
+        owner, "/api/appointments/" + widgeonVisit.appointment.id)).data.decision_control!;
+      await openHistoryAppointment(reception, widgeon, widgeonVisit.appointment.id);
+      await reception.getByRole("link", { name: "Open visit", exact: true }).click();
+      const widgeonDecision = section(reception, "Follow-up source decision");
+      await expect(widgeonDecision).toBeVisible();
+      await widgeonDecision.getByLabel("Decision", { exact: true }).selectOption("OPTED_OUT");
+      await widgeonDecision.getByLabel("Reason", { exact: true }).fill("Synthetic Widgeon decision");
+      const widgeonAttempts: Array<{
+        method: string; path: string; body: string | null;
+        key: string | undefined; marker: string | undefined;
+      }> = [];
+      reception.on("request", outgoing => {
+        if (outgoing.method() === "PATCH" && outgoing.url().includes("/api/visits/" + widgeonVisit.visitId)) {
+          widgeonAttempts.push({
+            method: outgoing.method(),
+            path: new URL(outgoing.url()).pathname,
+            body: outgoing.postData(),
+            key: outgoing.headers()["idempotency-key"],
+            marker: outgoing.headers()["x-carepulse-expected-session"],
+          });
+        }
+      });
+      let widgeonSuppressed = false;
+      let denyGets = false;
+      await reception.route("**/api/visits/" + widgeonVisit.visitId, async route => {
+        const method = route.request().method();
+        if (method === "PATCH" && !widgeonSuppressed) {
+          widgeonSuppressed = true;
+          const upstream = await route.fetch();
+          expect(upstream.status()).toBe(200);
+          await route.abort("failed");
+        } else if (method === "GET" && denyGets) {
+          await route.fulfill({ status: 403, contentType: "application/json",
+            body: JSON.stringify({ error: { code: "FORBIDDEN",
+              message: "Synthetic reconciliation denial", request_id: randomUUID() } }) });
+        } else await route.continue();
+      });
+      await widgeonDecision.getByRole("button", { name: "Save source decision", exact: true }).click();
+      await expect(widgeonDecision.getByText(
+        "The outcome is not yet confirmed. Check the original request before making another change.",
+        { exact: true })).toBeVisible();
+      const widgeonCommitted = (await request<Appointment>(
+        owner, "/api/appointments/" + widgeonVisit.appointment.id)).data;
+      expect(widgeonCommitted.decision_control?.kind).toBe("OPTED_OUT");
+      expect(widgeonCommitted.decision_control?.source_decision_revision)
+        .toBe(widgeonControl0.source_decision_revision + 1);
+      denyGets = true;
+      await widgeonDecision.getByRole("button", { name: "Check original request", exact: true }).click();
+      await expect(reception.getByText(
+        "The previous request may have completed. Check its outcome before making another change.",
+        { exact: true })).toBeVisible({ timeout: 30_000 });
+      await expect(reception.getByText("This visit is unavailable.", { exact: true })).toBeVisible();
+      expect(widgeonAttempts.length, "no replay on the denied reconciliation").toBe(1);
+      await reception.getByRole("button", { name: "Check original request", exact: true }).click();
+      await expect(reception.getByText(
+        "The outcome could not be established. Keep the original request and try again.",
+        { exact: true })).toBeVisible();
+      expect(widgeonAttempts.length, "zero replay while reconciliation is denied").toBe(1);
+      denyGets = false;
+      await reception.getByRole("button", { name: "Check original request", exact: true }).click();
+      await expect(reception.getByText(
+        "The original request has a verified result.", { exact: true })).toBeVisible();
+      expect(widgeonAttempts.length, "original and lawful detached replay recorded").toBe(2);
+      const [widgeonOriginal, widgeonReplay] = widgeonAttempts;
+      expect(widgeonReplay.method === widgeonOriginal.method &&
+        widgeonReplay.path === widgeonOriginal.path &&
+        widgeonReplay.body === widgeonOriginal.body &&
+        widgeonReplay.key === widgeonOriginal.key &&
+        widgeonReplay.marker === widgeonOriginal.marker,
+      "detached replay after invalidation preserves exact original method, path, body, key and marker").toBe(true);
+      const widgeonAfter = (await request<Appointment>(
+        owner, "/api/appointments/" + widgeonVisit.appointment.id)).data;
+      expect(widgeonAfter.decision_control?.source_decision_revision)
+        .toBe(widgeonCommitted.decision_control!.source_decision_revision);
+      const widgeonContinue = reception.getByRole("button", { name: "Review complete — continue", exact: true });
+      await expect(widgeonContinue).toBeVisible();
+      await widgeonContinue.click();
+      await expect(reception.getByRole("heading", { name: "Unresolved clinic request", exact: true })).toHaveCount(0);
+      await reception.unroute("**/api/visits/" + widgeonVisit.visitId);
     }
 
     {

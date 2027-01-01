@@ -103,6 +103,7 @@ def _shim_bin(tmp_path: Path) -> Path:
     docker.write_text(
         "#!/bin/sh\n"
         'if [ "${1:-}" = compose ] && [ "${2:-}" = logs ]; then\n'
+        '  if [ -n "${FAKE_RUNTIME_STDERR_TEXT:-}" ]; then printf "%s\\n" "$FAKE_RUNTIME_STDERR_TEXT" >&2; fi\n'
         '  if [ "${FAKE_RUNTIME_LOG_FAIL:-}" = 1 ]; then\n'
         '    if [ -n "${FAKE_RUNTIME_LOG:-}" ] && [ -f "$FAKE_RUNTIME_LOG" ]; then cat "$FAKE_RUNTIME_LOG"; fi\n'
         '    echo "collection exploded" >&2\n'
@@ -220,6 +221,7 @@ def _driver_script(
     call: str,
     runtime_log: Path | None = None,
     runtime_log_fail: bool = False,
+    runtime_stderr_text: str = "",
 ) -> str:
     private = tmp_path / "foundation-ci-private"
     return (
@@ -232,6 +234,7 @@ def _driver_script(
         f"foundation_browser={'true' if foundation_browser else 'false'}\n"
         f"export FAKE_RUNTIME_LOG='{_posix(runtime_log) if runtime_log else ''}'\n"
         f"export FAKE_RUNTIME_LOG_FAIL={'1' if runtime_log_fail else '0'}\n"
+        f"export FAKE_RUNTIME_STDERR_TEXT='{runtime_stderr_text}'\n"
         f"{functions}\n"
         f"{call}\n"
     )
@@ -245,6 +248,7 @@ def _status_driver(
     *,
     runtime_log: Path | None = None,
     runtime_log_fail: bool = False,
+    runtime_stderr_text: str = "",
 ) -> str:
     return _driver_script(
         tmp_path,
@@ -255,6 +259,7 @@ def _status_driver(
         call="finish_browser_diagnostic",
         runtime_log=runtime_log,
         runtime_log_fail=runtime_log_fail,
+        runtime_stderr_text=runtime_stderr_text,
     )
 
 
@@ -594,6 +599,103 @@ def test_runtime_log_collection_failure_suppresses_publication(tmp_path, mode, s
     assert "PASS visible U-06" not in combined
     assert SECRET_CANARY not in combined
     assert "collection exploded" not in combined
+
+
+@pytest.mark.parametrize("mode", ["full", "diagnostic"])
+def test_runtime_log_stderr_canary_suppresses_publication(tmp_path, mode):
+    """A canary only in collector stderr fails the scan before publication.
+
+    Collection itself succeeds, so fail-closed collection alone is not
+    enough: the contained stderr sidecar is inside the canary boundary.
+    """
+    functions, _, _ = _controller_fragments()
+    shim = _shim_bin(tmp_path)
+    private = tmp_path / "foundation-ci-private"
+    _prepare_private(
+        private,
+        log_lines=["US6_PHASE extension-preflight"],
+        canaries=True,
+        junit="<testsuite><testcase name='clean'/></testsuite>",
+    )
+    runtime_log = tmp_path / "runtime.log"
+    runtime_log.write_text("", encoding="utf-8")
+    env = _diagnostic_env(tmp_path)
+    if mode == "full":
+        env.pop("_PRIVATE")
+        driver = _driver_script(
+            tmp_path,
+            shim,
+            functions,
+            status=0,
+            foundation_browser=False,
+            call="finish_full_browser_run 0 06",
+            runtime_log=runtime_log,
+            runtime_stderr_text=SECRET_CANARY,
+        )
+    else:
+        driver = _status_driver(
+            tmp_path,
+            shim,
+            functions,
+            0,
+            runtime_log=runtime_log,
+            runtime_stderr_text=SECRET_CANARY,
+        )
+    result = _run_driver(tmp_path, driver, env)
+    combined = result.stdout + result.stderr
+    assert result.returncode == 1, f"{mode}: {combined}"
+    assert "FAIL synthetic key in runtime/denial logs" in combined, combined
+    assert "US6_PHASE extension-preflight" not in combined
+    assert "PASS visible U-06" not in combined
+    assert SECRET_CANARY not in combined
+
+
+@pytest.mark.parametrize("mode", ["full", "diagnostic"])
+def test_runtime_log_clean_stderr_publishes_without_leaking_it(tmp_path, mode):
+    """Harmless collector stderr is contained: publication proceeds, text does not."""
+    functions, _, _ = _controller_fragments()
+    shim = _shim_bin(tmp_path)
+    private = tmp_path / "foundation-ci-private"
+    _prepare_private(
+        private,
+        log_lines=["US6_PHASE extension-preflight"],
+        canaries=True,
+        junit="<testsuite><testcase name='clean'/></testsuite>",
+    )
+    runtime_log = tmp_path / "runtime.log"
+    runtime_log.write_text("", encoding="utf-8")
+    env = _diagnostic_env(tmp_path)
+    if mode == "full":
+        env.pop("_PRIVATE")
+        driver = _driver_script(
+            tmp_path,
+            shim,
+            functions,
+            status=0,
+            foundation_browser=False,
+            call="finish_full_browser_run 0 06",
+            runtime_log=runtime_log,
+            runtime_stderr_text="collector note",
+        )
+    else:
+        # The diagnostic success path additionally verifies the real JUnit
+        # identity, which this fixture cannot supply; drive its failure
+        # path instead, which publishes only after the same clean scan.
+        driver = _status_driver(
+            tmp_path,
+            shim,
+            functions,
+            1,
+            runtime_log=runtime_log,
+            runtime_stderr_text="collector note",
+        )
+    result = _run_driver(tmp_path, driver, env)
+    combined = result.stdout + result.stderr
+    assert result.returncode == (0 if mode == "full" else 1), f"{mode}: {combined}"
+    assert "US6_PHASE extension-preflight" in combined
+    assert "collector note" not in combined
+    if mode == "diagnostic":
+        assert "US6 failure:" in combined
 
 
 def test_full_missing_junit_fails_despite_success_status(tmp_path):

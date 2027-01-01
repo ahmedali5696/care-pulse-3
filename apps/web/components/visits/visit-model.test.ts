@@ -337,6 +337,11 @@ test("extension settlement distinguishes current, historical and unresolved read
   assert.equal(extensionSettlement({
     ...input, target: contextWith(null, { claim_revision: 3 }),
   }), "unresolved");
+  // Contradictory dedicated frozen deadline: unresolved, never a settlement.
+  assert.equal(extensionSettlement({
+    ...input,
+    target: contextWith(extensionEvidence({ approved_deadline: "2027-01-06" })),
+  }), "unresolved");
   // Terminal target with null legacy/dedicated evidence: settlement needs
   // the exact retained claim, one-step claim advance, newer revision and
   // the corroborating terminal-history row at that revision.
@@ -350,6 +355,12 @@ test("extension settlement distinguishes current, historical and unresolved read
       { claim_revision: 3, approved_deadline: null, current_extension: null },
       { status: "Completed", revision: 6, history: terminalHistory }),
   }), "historical");
+  assert.equal(extensionSettlement({
+    ...input,
+    target: contextWith(extensionEvidence({ approved_deadline: "2027-01-06" }),
+      { claim_revision: 3, approved_deadline: null, current_extension: null },
+      { status: "Completed", revision: 6, history: terminalHistory }),
+  }), "unresolved");
   assert.equal(extensionSettlement({
     ...input,
     target: contextWith(null,

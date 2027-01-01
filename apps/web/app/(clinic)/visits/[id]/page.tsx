@@ -62,13 +62,14 @@ function readConfirmed(
     // Identity-matched target whose current extension evidence is
     // unavailable: a lawful terminal target retains claim identity for
     // historical feedback, and any other identity-matched target retains
-    // the verified source workspace with T013 unavailable. Neither is a
-    // definitive linkage denial; present contradictory evidence still is.
+    // the verified source workspace with T013 unavailable.
     return { context: confirmed, evidenceUnavailable: true };
   }
   if (handoff.confirmedApprovedDeadline &&
       frozen !== handoff.confirmedApprovedDeadline) {
-    throw new DeniedTargetError();
+    // Evidence inconsistency without identity/authority loss: disable only
+    // T013 (ClaimExtension selection), never clear the verified source.
+    return { context: confirmed, evidenceUnavailable: true };
   }
   return { context: confirmed, evidenceUnavailable: false };
 }

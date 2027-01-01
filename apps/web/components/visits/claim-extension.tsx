@@ -64,10 +64,8 @@ async function readPreflightPair(
   if (!sameSelectedIdentity(expected, target) || target.service_type !== "FOLLOW_UP") {
     throw new DeniedTargetError();
   }
-  const evidence = target.followup_control?.extension_evidence ?? null;
-  if (evidence !== null && evidence.approved_deadline !== expected.frozenApproved) {
-    throw new DeniedTargetError();
-  }
+  // A frozen-deadline inconsistency is not identity denial here: the
+  // caller's material-change check refuses dispatch and refreshes instead.
   return { visit, sourceAppointment, target };
 }
 
@@ -94,12 +92,9 @@ async function readFrozenPair(
   // Identity/linkage is always required. Dedicated current evidence is
   // required only when present: a lawful terminal target intentionally
   // carries null dedicated evidence, and settlement (not this read) decides
-  // historical corroboration. Present-but-contradictory evidence denies.
+  // historical corroboration. A frozen-deadline inconsistency likewise
+  // settles as unresolved in the caller, never as identity denial here.
   if (!sameSelectedIdentity(expected, target)) throw new DeniedTargetError();
-  const evidence = target.followup_control?.extension_evidence ?? null;
-  if (evidence !== null && evidence.approved_deadline !== expected.frozenApproved) {
-    throw new DeniedTargetError();
-  }
   return { visit, sourceAppointment, target };
 }
 
@@ -322,6 +317,13 @@ export function ClaimExtension({
         reconcileSelection: async (signal, request) => {
           const frozen = await readFrozenPair(expected, signal, request);
           if (!sourceAppointmentCoherent(frozen.sourceAppointment, frozen.visit)) {
+            throw new ApiError(503, "UNAVAILABLE");
+          }
+          // Contradictory dedicated evidence stays unresolved without a
+          // replay; identity/linkage denial above remains definitive.
+          const frozenEvidence = frozen.target.followup_control?.extension_evidence ?? null;
+          if (frozenEvidence !== null &&
+              frozenEvidence.approved_deadline !== expected.frozenApproved) {
             throw new ApiError(503, "UNAVAILABLE");
           }
           // A terminal target may be replayed against only with a

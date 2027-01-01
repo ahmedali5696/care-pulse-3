@@ -634,6 +634,9 @@ export function extensionSettlement(input: ExtensionSettlementInput):
       // outer field is null for admitted targets and must mirror it when set.
       (control.approved_deadline !== null &&
        control.approved_deadline !== frozenApprovedDeadline) ||
+      // Contradictory dedicated evidence is unresolved in every branch,
+      // including historical settlement; it is not identity denial.
+      (evidence !== null && evidence.approved_deadline !== frozenApprovedDeadline) ||
       control.source_decision_revision < receipt.source_decision_revision ||
       control.visit_revision < receipt.visit_revision ||
       control.followup_revision < receipt.followup_revision ||
