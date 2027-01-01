@@ -1840,6 +1840,10 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
       // Stale preflight denial: a delayed 403, 404 or linkage-denial
       // response from a superseded preflight must not clear the newer
       // verified workspace or discard the drafts it preserved.
+      // Yankee left the reception page at login; re-enter through History.
+      await openHistoryAppointment(reception, alpha, confirmed.id);
+      await reception.getByRole("link", { name: "Open source visit for confirmed Follow-up", exact: true }).click();
+      await expect(preflightExtension).toBeVisible();
       for (const denial of ["status403", "status404", "linkage"] as const) {
         await expect(preflightExtension.getByLabel("New deadline date (Cairo)", { exact: true }))
           .toBeEnabled({ timeout: 30_000 });
