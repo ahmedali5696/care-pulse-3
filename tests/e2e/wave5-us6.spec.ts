@@ -2007,8 +2007,11 @@ test("visit workspace, terminal actions and Follow-up decisions stay role-safe a
         const payload = await upstream.json() as {
           data: { followup_control: { extension_evidence: { approved_deadline: string } } };
         };
+        // Earlier, not later: a later approved deadline would make the
+        // evidence itself malformed (effective < approved) and exercise
+        // the unavailable-evidence branch instead of frozen mismatch.
         payload.data.followup_control.extension_evidence.approved_deadline =
-          dayAfter(payload.data.followup_control.extension_evidence.approved_deadline, 1);
+          dayAfter(payload.data.followup_control.extension_evidence.approved_deadline, -1);
         await route.fulfill({ status: 200, contentType: "application/json",
           body: JSON.stringify(payload) });
       });
